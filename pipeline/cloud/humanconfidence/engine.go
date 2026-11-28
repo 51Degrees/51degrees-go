@@ -65,13 +65,13 @@ const (
 // Active is the HumanConfidenceSource of every request that carries a sealed
 // result, redeemed or not, because the cloud service seals only an Active
 // Value.
-const Active = "Active"
+const Active = derivedproperty.SealedHumanConfidenceSource
 
 // NotRedeemed is the HumanConfidence of a request whose sealed result was not
 // redeemed. Human Confidence can't be worked out from a sealed result that
 // didn't redeem, so it is never High or Low.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
-const NotRedeemed = "Medium"
+const NotRedeemed = derivedproperty.SealedHumanConfidence
 
 // Engine is the Human Confidence Engine. Add it after the Cloud Request
 // Engine, and after any Derived Property Element, whose Element Data it

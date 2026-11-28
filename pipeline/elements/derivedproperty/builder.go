@@ -156,6 +156,9 @@ func (b *Builder) Build() (*Element, error) {
 		}
 		e.scripts = append(e.scripts, s)
 		e.metadata = append(e.metadata, m.metadata())
+		if strings.EqualFold(m.output.name, string(HumanConfidence)) && m.output.valueType == typeString {
+			e.writesHumanConfidence = true
+		}
 		category := ""
 		if m.output.category != nil {
 			category = *m.output.category

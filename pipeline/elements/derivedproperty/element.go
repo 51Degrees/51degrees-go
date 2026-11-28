@@ -36,6 +36,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core/typedmap"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
@@ -44,6 +45,21 @@ import (
 // DataKey is the Element Data key every Derived Property Element in a
 // Pipeline writes under.
 const DataKey = "derived"
+
+// SealedHumanConfidence is the HumanConfidence of a request whose sealed
+// Human Confidence result was not redeemed. Human Confidence can't be worked
+// out from a sealed result that didn't redeem, so it is never High or Low.
+// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+const SealedHumanConfidence = "Medium"
+
+// SealedHumanConfidenceSource is the HumanConfidenceSource of every request
+// that carries a sealed Human Confidence result, redeemed or not, because the
+// cloud service seals only an Active Value.
+const SealedHumanConfidenceSource = "Active"
+
+// humanConfidenceSource is the name of the Property that says how
+// HumanConfidence was worked out.
+const humanConfidenceSource = "HumanConfidenceSource"
 
 // Data is the Element Data of the Derived Property Elements, holding one
 // engines.AspectPropertyValue per script, keyed by the script's output
@@ -112,6 +128,9 @@ type Element struct {
 	reads    []sourceRead
 	keys     []string
 	metadata []ScriptMetaData
+	// writesHumanConfidence is whether a script produces HumanConfidence as
+	// text, which a request with a sealed result replaces.
+	writesHumanConfidence bool
 }
 
 // compiledScript is a script with each of its source properties resolved to
@@ -140,7 +159,12 @@ func (e *Element) Scripts() []ScriptMetaData {
 }
 
 // Process evaluates every script and writes one value, or one value with no
-// value carrying a message, per script.
+// value carrying a message, per script. On a request that carries a sealed
+// Human Confidence result, which this element can't redeem, an element that
+// writes HumanConfidence gives SealedHumanConfidence, with
+// HumanConfidenceSource SealedHumanConfidenceSource, in place of the value its
+// script works out.
+// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 func (e *Element) Process(fd core.FlowData) error {
 	stored := fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return newData() })
 	out, ok := stored.(*Data)
@@ -161,6 +185,10 @@ func (e *Element) Process(fd core.FlowData) error {
 	}
 	for _, s := range e.run {
 		e.processScript(s, slots, found, out)
+	}
+	if e.writesHumanConfidence && requestengine.CarriesSealedResult(fd) {
+		out.Set(string(HumanConfidence), engines.NewAspectPropertyValue(SealedHumanConfidence))
+		out.Set(humanConfidenceSource, engines.NewAspectPropertyValue(SealedHumanConfidenceSource))
 	}
 	return nil
 }
