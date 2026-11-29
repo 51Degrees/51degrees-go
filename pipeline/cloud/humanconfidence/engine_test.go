@@ -605,6 +605,50 @@ func TestNoKeptTransactionGivesMediumAndSendsNothing(t *testing.T) {
 	}
 }
 
+// A sealed result that is only white space is not a sealed result. It is not
+// sent, the two Properties are those of a request with no sealed result, and
+// the page's transaction is not used, so a sealed result from the page
+// redeems after it.
+func TestABlankSealedResultIsTreatedAsNone(t *testing.T) {
+	for name, blank := range map[string]string{"one space": " ", "a tab and a space": "\t "} {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeCloud(t)
+			p, engine := build(t, c, io.Discard)
+			id, transaction := issuePage(t, p)
+			c.madeWith["sealed-High-w"] = transaction
+			fd := p.CreateFlowData()
+			fd.AddEvidence("query.humanconfidence", blank)
+			fd.AddEvidence("query.humanconfidencepage", id)
+			fd.AddEvidence("query.transaction", "from-the-page")
+			if err := fd.Process(); err != nil {
+				t.Fatal(err)
+			}
+			want(t, fd, engine, "High", "Passive")
+			form := c.lastForm()
+			if form == nil {
+				t.Fatal("no call was made")
+			}
+			for field := range form {
+				if strings.EqualFold(field, "humanconfidence") || strings.EqualFold(field, "humanconfidencepage") {
+					t.Errorf("the call held %s = %q", field, form[field])
+				}
+			}
+			if form.Has("values") {
+				t.Errorf("the call named %q", form.Get("values"))
+			}
+			if got := form["transaction"]; len(got) != 1 || got[0] != "from-the-page" {
+				t.Errorf("the call held transaction %v, want the request's own", got)
+			}
+
+			fd = process(t, p, "sealed-High-w", "query.humanconfidencepage", id)
+			want(t, fd, engine, "High", humanconfidence.Active)
+			if got := c.lastForm()["transaction"]; len(got) != 1 || got[0] != transaction {
+				t.Errorf("the sealed result after it held transaction %v, want the page's", got)
+			}
+		})
+	}
+}
+
 // No log entry and no error message holds the transaction, in whole or in
 // part, where the cloud service writes it in a failed answer.
 func TestNoLogOrErrorHoldsTheTransaction(t *testing.T) {

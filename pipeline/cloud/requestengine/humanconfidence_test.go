@@ -212,4 +212,89 @@ func TestCarriesSealedResult(t *testing.T) {
 	if CarriesSealedResult(fd) {
 		t.Error("an empty value counts as a sealed result")
 	}
+	fd = p.CreateFlowData()
+	fd.AddEvidence(HumanConfidenceEvidence, nil)
+	if CarriesSealedResult(fd) {
+		t.Error("a nil value counts as a sealed result")
+	}
+}
+
+// A value that is empty or only white space, as .NET's
+// String.IsNullOrWhiteSpace has it, is not a sealed result, and any other
+// value is.
+func TestABlankValueIsNotASealedResult(t *testing.T) {
+	p, err := core.NewPipelineBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	// Every character .NET's Char.IsWhiteSpace counts as white space.
+	whiteSpace := []rune{'\t', '\n', '\v', '\f', '\r', ' ', '\u0085', ' ',
+		' ', ' ', ' ', ' ', ' ', ' ', ' ',
+		' ', ' ', ' ', ' ', ' ', ' ', ' ',
+		' ', ' ', '　'}
+	blank := []string{"", " ", "\t ", string(whiteSpace)}
+	for _, r := range whiteSpace {
+		blank = append(blank, string(r))
+	}
+	for _, value := range blank {
+		fd := p.CreateFlowData()
+		fd.AddEvidence(HumanConfidenceEvidence, value)
+		if CarriesSealedResult(fd) {
+			t.Errorf("%+q counts as a sealed result", value)
+		}
+	}
+	// Characters .NET does not count as white space, among them some that
+	// look blank, are a sealed result, alone or among white space.
+	for _, value := range []string{"sealed", " x ", "​", "᠎", "﻿",
+		"\u0000", "\u001c", " ​ ", "\xff", "sealed-result-0123456789ABCDEF"} {
+		fd := p.CreateFlowData()
+		fd.AddEvidence(HumanConfidenceEvidence, value)
+		if !CarriesSealedResult(fd) {
+			t.Errorf("%+q does not count as a sealed result", value)
+		}
+	}
+}
+
+// A request whose sealed result is only white space is sent as a request with
+// no sealed result: the value is not sent, derived.HumanConfidence is not
+// added, the request's own transaction goes as before, and the page's
+// transaction is not used, so a sealed result from the page still redeems.
+func TestABlankSealedResultIsNotSentAndKeepsThePagesTransaction(t *testing.T) {
+	for _, blank := range []string{" ", "\t "} {
+		pe := newPageEngine(t, &cloudServer{jsonBody: `{}`}, "test-license", func(b *Builder) {
+			b.SetRequestedProperties("device.IsMobile")
+		})
+		page := pe.e.IssueHumanConfidencePage()
+		kept := transactionIn(t, page.ScriptURL("https://cloud.example.com/api/v4/", "r"))
+		data := pe.request(HumanConfidenceEvidence, blank, HumanConfidencePageEvidence, page.ID,
+			"query.transaction", "from-the-page")
+		if held := heldUnder(pe.cs.lastForm, "humanconfidence", "humanconfidencepage"); len(held) > 0 {
+			t.Errorf("%+q: the call held %v", blank, held)
+		}
+		if got := pe.cs.lastForm.Get("values"); got != "device.IsMobile" {
+			t.Errorf("%+q: values is %q, want the configured list alone", blank, got)
+		}
+		if got := pe.cs.lastForm["transaction"]; len(got) != 1 || got[0] != "from-the-page" {
+			t.Errorf("%+q: the call held transaction %v, want the request's own", blank, got)
+		}
+		if data.RedeemsHumanConfidence() {
+			t.Errorf("%+q: the request redeems", blank)
+		}
+
+		data = pe.request(HumanConfidenceEvidence, "sealed-result-0123456789ABCDEF",
+			HumanConfidencePageEvidence, page.ID)
+		if got := pe.cs.lastForm["transaction"]; len(got) != 1 || got[0] != kept {
+			t.Errorf("%+q: the sealed result after it held transaction %v, want the page's", blank, got)
+		}
+		if got := pe.cs.lastForm.Get("humanconfidence"); got != "sealed-result-0123456789ABCDEF" {
+			t.Errorf("%+q: the sealed result after it was sent as %q", blank, got)
+		}
+		if got := pe.cs.lastForm.Get("values"); got != "device.IsMobile,derived.HumanConfidence" {
+			t.Errorf("%+q: the sealed result after it named %q", blank, got)
+		}
+		if !data.RedeemsHumanConfidence() {
+			t.Errorf("%+q: the sealed result after it does not redeem", blank)
+		}
+	}
 }

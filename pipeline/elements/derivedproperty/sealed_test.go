@@ -88,13 +88,16 @@ func TestASealedResultGivesMediumAndActive(t *testing.T) {
 	}
 }
 
-// With no sealed result, an empty query.humanconfidence, or a value named
-// humanconfidence under another key, the script's value stands and no
-// HumanConfidenceSource is written.
+// With no sealed result, a query.humanconfidence that is empty or only white
+// space, or a value named humanconfidence under another key, the script's
+// value stands and no HumanConfidenceSource is written.
 func TestWithoutASealedResultTheScriptsValueStands(t *testing.T) {
 	for _, request := range [][2]string{
 		{"", ""},
 		{"query.humanconfidence", ""},
+		{"query.humanconfidence", " "},
+		{"query.humanconfidence", "\t "},
+		{"query.HumanConfidence", " 　"},
 		{"header.humanconfidence", sealedValue},
 	} {
 		data := processSealed(t, humanConfidence(t), humanValues, request[0], request[1])

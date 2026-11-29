@@ -291,7 +291,8 @@ func heldUnder(form url.Values, names ...string) []string {
 	return held
 }
 
-// Only a query.humanconfidence that is not empty is a sealed result. A value
+// Only a query.humanconfidence that is not empty or only white space is a
+// sealed result. A value
 // named humanconfidence under a header, a cookie, server. or no prefix, in
 // any letter case, is not sent, and nor is any transaction or challenge from
 // the request, so the cloud service can't redeem it with a transaction the
@@ -300,7 +301,7 @@ func TestAHumanConfidenceValueUnderAnotherKeyIsNotSent(t *testing.T) {
 	pe := newPageEngine(t, &cloudServer{jsonBody: `{}`}, "test-license")
 	for _, other := range []string{"header.humanconfidence", "cookie.HumanConfidence",
 		"server.humanconfidence", "HUMANCONFIDENCE"} {
-		for _, query := range []string{"absent", ""} {
+		for _, query := range []string{"absent", "", " "} {
 			evidence := []string{other, "made-up-sealed-value",
 				"query.transaction", "from-the-page", "header.Transaction", "from-a-header",
 				"cookie.challenge", "from-a-cookie"}

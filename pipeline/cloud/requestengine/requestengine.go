@@ -40,6 +40,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
@@ -659,10 +660,32 @@ const humanConfidenceProperty = "derived.HumanConfidence"
 
 // CarriesSealedResult reports whether fd's Evidence holds a sealed Human
 // Confidence result, being HumanConfidenceEvidence with a value that is not
-// empty.
+// empty or only white space. A request whose value is empty or only white
+// space is treated in every way as one with no sealed result.
 func CarriesSealedResult(fd core.FlowData) bool {
 	value, ok := fd.Evidence().Get(HumanConfidenceEvidence)
-	return ok && valueToString(value) != ""
+	return ok && isSealedResult(value)
+}
+
+// isSealedResult reports whether raw, a value of HumanConfidenceEvidence, is
+// a sealed result: not nil, and not empty or only white space.
+func isSealedResult(raw any) bool {
+	return raw != nil && !isBlank(valueToString(raw))
+}
+
+// isBlank reports whether s is empty or holds only white space, the test the
+// cloud service applies to a sealed result, which is .NET's
+// String.IsNullOrWhiteSpace. White space is as .NET's Char.IsWhiteSpace has
+// it: U+0009 to U+000D, U+0085, and the Unicode categories Zs, Zl and Zp,
+// which hold U+0020 and U+00A0.
+func isBlank(s string) bool {
+	for _, r := range s {
+		if !(r >= '\t' && r <= '\r' || r == '\u0085' ||
+			unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp)) {
+			return false
+		}
+	}
+	return true
 }
 
 // humanConfidenceField and humanConfidencePageField are the names the sealed
@@ -724,7 +747,9 @@ func (e *CloudRequestEngine) HasLicenseKey() bool { return e.licenseKey != "" }
 // needs a call with a License Key to name its Properties. The name is added
 // to the form only, so the report of Properties not returned is still made
 // for the configured list alone. With no kept transaction, or no License
-// Key, the sealed result is not sent and is not redeemed. A value named
+// Key, the sealed result is not sent and is not redeemed. A
+// HumanConfidenceEvidence value that is empty or only white space is not a
+// sealed result, takes no transaction and is not sent. A value named
 // humanconfidence under any other key is never sent, and a request that has
 // one, but no sealed result, leaves out its transaction and challenge too.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
@@ -772,7 +797,8 @@ func evidenceText(fd core.FlowData, key string) string {
 // challenge where dropTransactions is true. Where dropHumanConfidence is
 // true, every value named humanconfidence is left out too, under any prefix
 // and in any letter case, but for the sealed result itself where
-// keepSealed is true.
+// keepSealed is true. A HumanConfidenceEvidence value that is not a sealed
+// result, being empty or only white space, is always left out.
 // The keys the cloud service
 // accepts do not limit it, as what the service uses changes and the other
 // Evidence helps it improve. Conflicts between prefixes are resolved using
@@ -795,6 +821,7 @@ func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, dropTransactions,
 		}
 		name := strings.ToLower(field)
 		if engineFields[name] || name == humanConfidencePageField ||
+			(strings.EqualFold(key, HumanConfidenceEvidence) && !isSealedResult(raw)) ||
 			(dropTransactions && transactionFields[name]) ||
 			(dropHumanConfidence && name == humanConfidenceField &&
 				!(keepSealed && strings.EqualFold(key, HumanConfidenceEvidence))) {
