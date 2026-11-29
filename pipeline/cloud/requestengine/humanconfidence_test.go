@@ -229,10 +229,10 @@ func TestABlankValueIsNotASealedResult(t *testing.T) {
 	}
 	defer p.Close()
 	// Every character .NET's Char.IsWhiteSpace counts as white space.
-	whiteSpace := []rune{'\t', '\n', '\v', '\f', '\r', ' ', '\u0085', ' ',
-		' ', ' ', ' ', ' ', ' ', ' ', ' ',
-		' ', ' ', ' ', ' ', ' ', ' ', ' ',
-		' ', ' ', '　'}
+	whiteSpace := []rune{'\t', '\n', '\v', '\f', '\r', ' ', '\u0085', '\u00a0',
+		'\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005',
+		'\u2006', '\u2007', '\u2008', '\u2009', '\u200a', '\u2028', '\u2029',
+		'\u202f', '\u205f', '\u3000'}
 	blank := []string{"", " ", "\t ", string(whiteSpace)}
 	for _, r := range whiteSpace {
 		blank = append(blank, string(r))
@@ -246,8 +246,8 @@ func TestABlankValueIsNotASealedResult(t *testing.T) {
 	}
 	// Characters .NET does not count as white space, among them some that
 	// look blank, are a sealed result, alone or among white space.
-	for _, value := range []string{"sealed", " x ", "​", "᠎", "﻿",
-		"\u0000", "\u001c", " ​ ", "\xff", "sealed-result-0123456789ABCDEF"} {
+	for _, value := range []string{"sealed", " x ", "\u200b", "\u180e", "\ufeff",
+		"\u0000", "\u001c", " \u200b ", "\xff", "sealed-result-0123456789ABCDEF"} {
 		fd := p.CreateFlowData()
 		fd.AddEvidence(HumanConfidenceEvidence, value)
 		if !CarriesSealedResult(fd) {
