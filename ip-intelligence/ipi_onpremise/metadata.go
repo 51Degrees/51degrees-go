@@ -67,7 +67,8 @@ func (e *Engine) Components() ([]ipi_interop.ComponentMetadata, error) {
 }
 
 // PublishedDate is the date the data file in use was published, or the zero
-// time before a data file is loaded.
+// time before a data file is loaded or when the header's date is not a day
+// of the calendar.
 func (e *Engine) PublishedDate() time.Time {
 	return e.publishedDate()
 }
