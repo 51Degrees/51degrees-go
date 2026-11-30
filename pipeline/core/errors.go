@@ -189,4 +189,9 @@ var (
 	// write it have finished processing.
 	ErrElementDataFinished = errors.New(
 		"the Flow Element that writes this Element Data has finished processing")
+	// ErrElementDataClosed is what a read of Element Data gives, wrapped in
+	// an error that names what was read, once the Flow Data that held it is
+	// closed. Get returns it, and AsMap and Set panic with it.
+	ErrElementDataClosed = errors.New(
+		"the Flow Data that held this Element Data has been closed")
 )

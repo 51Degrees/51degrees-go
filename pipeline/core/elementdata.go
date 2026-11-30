@@ -53,9 +53,10 @@ import (
 // their reads safe only in a parallel group where none of these Flow
 // Elements reads that instance.
 //
-// Keeping a reference to Element Data after the Flow Data that holds it is
-// closed is not supported, because a pool may give the instance to another
-// request, and nothing checks for it.
+// Element Data built on BaseElementData refuses reads once the Flow Data that
+// holds it is closed. Get then returns an error that wraps
+// ErrElementDataClosed, and AsMap panics with one. Its values go back to a
+// pool for another request, so a reference kept after Close never reads them.
 // See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/conceptual-overview.md#element-data
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md#element-data
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md?plain=1#L196-L221
@@ -127,43 +128,76 @@ func guardOf(d ElementData) writeGuarded {
 
 // BaseElementData is the default ElementData implementation that concrete
 // Element Data types embed. It stores Property values in a typed map.
+//
+// Each instance belongs to one Flow Data. The map behind it comes from a pool
+// and goes back to it when that Flow Data is closed. The instance is then
+// closed for good, and a read through it gives ErrElementDataClosed rather
+// than the values of the request that has the map now.
 type BaseElementData struct {
 	WriteGuard
-	values typedmap.Map
+	store *elementValues
+	// closed is set when the map has gone back to the pool.
+	closed atomic.Bool
 	// shared is set when something beyond the Flow Data holds the instance,
 	// as a cache does, so it never goes back to the pool.
 	shared atomic.Bool
 }
 
-// baseElementDataPool holds BaseElementData for reuse. NewBaseElementData
-// takes from it, and a Flow Data's Close gives back what it holds.
+// elementValues is the part of BaseElementData that the pool keeps.
+//
+// A read or write through a BaseElementData holds mu for reading and checks
+// closed while it holds it. Release sets closed, then takes mu for writing
+// to empty the map. So a read that started before release finishes with the
+// values it was given, and one that starts after gets ErrElementDataClosed.
+// Neither can touch the map once another request has taken it.
+type elementValues struct {
+	mu     sync.RWMutex
+	values typedmap.Map
+}
+
+// elementValuesPool holds the maps of closed BaseElementData for reuse.
+// NewBaseElementData takes from it, and a Flow Data's Close gives back what
+// it holds.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/resource-cleanup.md?plain=1#L87-L101
-var baseElementDataPool = sync.Pool{New: func() any {
-	return &BaseElementData{values: typedmap.NewMap()}
+var elementValuesPool = sync.Pool{New: func() any {
+	return &elementValues{values: typedmap.NewMap()}
 }}
 
 // NewBaseElementData gives a BaseElementData with no values, open for
-// writing, from a pool. Its values are held in a map that is not safe for
-// writing from several goroutines at once, because only the Flow Element that
-// creates the instance writes it. Once that Flow Element has finished,
-// several goroutines can read the instance at once.
+// writing, whose map comes from a pool. The map is not safe for writing from
+// several goroutines at once, because only the Flow Element that creates the
+// instance writes it. Once that Flow Element has finished, several
+// goroutines can read the instance at once.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md?plain=1#L143-L164
 func NewBaseElementData() *BaseElementData {
-	return baseElementDataPool.Get().(*BaseElementData)
+	return &BaseElementData{store: elementValuesPool.Get().(*elementValues)}
 }
 
 // pooled is Element Data that goes back to a pool when the Flow Data that
 // holds it is closed.
 type pooled interface{ release() }
 
-// release empties d and gives it back to the pool, unless it is shared.
+// release closes d and gives its map back to the pool, unless d is shared.
+// It waits for reads in progress to finish before it empties the map.
 func (d *BaseElementData) release() {
-	if d.shared.Load() || d.values == nil {
+	if d.shared.Load() || d.store == nil || !d.closed.CompareAndSwap(false, true) {
 		return
 	}
-	typedmap.Clear(d.values)
-	d.openForWriting()
-	baseElementDataPool.Put(d)
+	s := d.store
+	s.mu.Lock()
+	typedmap.Clear(s.values)
+	s.mu.Unlock()
+	elementValuesPool.Put(s)
+}
+
+// Closed reports whether the Flow Data that held d has been closed, after
+// which every read of d gives ErrElementDataClosed. Element Data that embeds
+// BaseElementData and keeps values of its own checks it before it reads them.
+func (d *BaseElementData) Closed() bool { return d.closed.Load() }
+
+// closedError is the error a read of closed Element Data gives.
+func closedError(propertyName string) error {
+	return fmt.Errorf("cannot get '%s': %w", propertyName, ErrElementDataClosed)
 }
 
 // sharable is Element Data that can be marked as shared.
@@ -200,9 +234,16 @@ func MarkShared(d ElementData) {
 	}
 }
 
-// Get returns the value of a Property by name, or an error if absent.
+// Get returns the value of a Property by name, or an error if absent. Once
+// the Flow Data that held d is closed, the error wraps ErrElementDataClosed.
 func (d *BaseElementData) Get(propertyName string) (any, error) {
-	v, ok := d.values.GetString(propertyName)
+	s := d.store
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if d.closed.Load() {
+		return nil, closedError(propertyName)
+	}
+	v, ok := s.values.GetString(propertyName)
 	if !ok {
 		return nil, NewDataError("property '" + propertyName + "' is not present in this element data")
 	}
@@ -210,14 +251,31 @@ func (d *BaseElementData) Get(propertyName string) (any, error) {
 }
 
 // Set stores a Property value. It panics with ErrElementDataFinished once the
-// Flow Elements that write the instance have finished processing.
+// Flow Elements that write the instance have finished processing, and with
+// ErrElementDataClosed once the Flow Data that held it is closed.
 func (d *BaseElementData) Set(propertyName string, value any) {
+	s := d.store
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if d.closed.Load() {
+		panic(fmt.Errorf("cannot set '%s': %w", propertyName, ErrElementDataClosed))
+	}
 	d.CheckWrite(propertyName)
-	d.values.AddString(propertyName, value)
+	s.values.AddString(propertyName, value)
 }
 
-// AsMap returns a copy of all Property values.
-func (d *BaseElementData) AsMap() map[string]any { return d.values.AsMap() }
+// AsMap returns a copy of all Property values. It panics with an error that
+// wraps ErrElementDataClosed once the Flow Data that held d is closed,
+// because it has no error to return.
+func (d *BaseElementData) AsMap() map[string]any {
+	s := d.store
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if d.closed.Load() {
+		panic(fmt.Errorf("cannot read all values: %w", ErrElementDataClosed))
+	}
+	return s.values.AsMap()
+}
 
 // GetPropertyAs retrieves a Property value from Element Data and converts it to
 // T. It is the strongly-typed accessor analogue described in access-to-results.
