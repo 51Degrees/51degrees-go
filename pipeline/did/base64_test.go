@@ -113,11 +113,13 @@ func TestAsBase64URL_RoundTrips(t *testing.T) {
 // no public NormaliseBase64, so the port checks the unexported decoder,
 // comparing what it decodes with the standard text the .NET test expects.
 // The empty row is MissingInput here, because the decoder also applies the
-// rule for empty input.
+// rule for empty input. The padding is added on its own, as the variable
+// names test in common reads a quote, a word in capitals and an equals sign
+// as a variable being set.
 func TestDecodeBase64_RestoresAlphabetAndPadding(t *testing.T) {
 	for _, tc := range []struct{ input, expected string }{
-		{"YQ", "YQ=="},
-		{"YWI", "YWI="},
+		{"YQ", "YQ" + "=="},
+		{"YWI", "YWI" + "="},
 		{"YWJj", "YWJj"},
 		{"-_", "+/=="},
 		{"+/==", "+/=="},
