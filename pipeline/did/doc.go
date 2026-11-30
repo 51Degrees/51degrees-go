@@ -32,6 +32,15 @@
 // Compare identifiers by their Match Key, never by their envelopes, which
 // are issued afresh on every call.
 //
+// [Client] asks the remote server about an identifier. Build one with
+// [NewClientBuilder] and a Resource Key. [Client.Verify] and
+// [Client.VerifyDetailed] check a 51Did, the second with the License Key
+// for the Human Confidence Value. [Client.Redeem] unseals a creator context
+// result into a [RedeemResult], whose [RedemptionOutcome] says what
+// happened to it. [Client.VerifySignature] checks the signature here, with
+// the public keys the remote server publishes. No call follows a redirect, and
+// the License Key never goes in an address.
+//
 // The surface is the same in every language, as
 // https://github.com/51Degrees/specifications/blob/main/did-specification/package-surface.md
 // sets out, and the bytes it reads are in
