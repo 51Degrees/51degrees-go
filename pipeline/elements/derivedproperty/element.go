@@ -52,10 +52,34 @@ const DataKey = "derived"
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 const SealedHumanConfidence = "Medium"
 
-// SealedHumanConfidenceSource is the HumanConfidenceSource of every request
-// that carries a sealed Human Confidence result, redeemed or not, because the
-// cloud service seals only an Active Value.
-const SealedHumanConfidenceSource = "Active"
+// The messages HumanConfidenceSource gives where a sealed Human Confidence
+// result was not redeemed, one for each case. HumanConfidenceSource then has
+// no value and HumanConfidence is SealedHumanConfidence. Where the cloud
+// service's answer holds humanconfidencesource as null, its null reason is
+// the message in place of these. Where more than one case applies, the
+// message is for the first of them in this list.
+// See https://github.com/51Degrees/specifications/blob/47d65cb/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+const (
+	NotRedeemedNothingRedeems = "No value: nothing in the Pipeline redeems the sealed result. " +
+		"Add a Cloud Request Engine with a License Key valid for Human Confidence, " +
+		"as the package documentation shows."
+	NotRedeemedNoLicenseKey = "No value: the Cloud Request Engine has no License Key. " +
+		"Give it a License Key valid for Human Confidence."
+	NotRedeemedNoTransaction = "No value: no transaction is kept for this page. " +
+		"Send the sealed result once, with its page id, to the server that served the page."
+	NotRedeemedNoRequest = "No value: the Cloud Request Engine made no request, " +
+		"because it is in a recovery period. Try again later."
+	NotRedeemedRequestFailed = "No value: the request to the remote server failed or timed out. " +
+		"Check the connection to the remote server and try again."
+	NotRedeemedNotCovered = "No value: the License Key does not cover HumanConfidence. " +
+		"Use a License Key valid for Human Confidence."
+	NotRedeemedNoLevel = "No value: the remote server returned no HumanConfidence. " +
+		"Check that the cloud endpoint supports Human Confidence."
+	NotRedeemedNotALevel = "No value: the remote server returned a HumanConfidence " +
+		"this package does not know. Update the package."
+	NotRedeemedNoSource = "No value: the remote server returned a HumanConfidenceSource " +
+		"this package does not know. Update the package."
+)
 
 // humanConfidenceSource is the name of the Property that says how
 // HumanConfidence was worked out.
@@ -162,8 +186,9 @@ func (e *Element) Scripts() []ScriptMetaData {
 // value carrying a message, per script. On a request that carries a sealed
 // Human Confidence result, which this element can't redeem, an element that
 // writes HumanConfidence gives SealedHumanConfidence, with
-// HumanConfidenceSource SealedHumanConfidenceSource, in place of the value its
-// script works out.
+// HumanConfidenceSource no value and a message that says why, in place of the
+// value its script works out. The Human Confidence Engine, where the Pipeline
+// has one, replaces both with what the redemption gave.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 func (e *Element) Process(fd core.FlowData) error {
 	stored := fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return newData() })
@@ -187,8 +212,12 @@ func (e *Element) Process(fd core.FlowData) error {
 		e.processScript(s, slots, found, out)
 	}
 	if e.writesHumanConfidence && requestengine.CarriesSealedResult(fd) {
+		// This element redeems nothing, so the message is that nothing in the
+		// Pipeline redeems the sealed result, whether or not it has a Cloud
+		// Request Engine. That case comes first, so it holds with or without
+		// a License Key.
 		out.Set(string(HumanConfidence), engines.NewAspectPropertyValue(SealedHumanConfidence))
-		out.Set(humanConfidenceSource, engines.NewAspectPropertyValue(SealedHumanConfidenceSource))
+		out.Set(humanConfidenceSource, engines.NoValue[string](NotRedeemedNothingRedeems))
 	}
 	return nil
 }

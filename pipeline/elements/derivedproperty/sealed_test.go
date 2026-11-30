@@ -23,8 +23,12 @@
 package derivedproperty
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
@@ -73,18 +77,77 @@ func textOf(t *testing.T, data *Data, name string) string {
 	return got
 }
 
-// A request with a sealed result gives HumanConfidence Medium and
-// HumanConfidenceSource Active, never the High the script works out, and the
-// Evidence key's letter case does not matter.
-func TestASealedResultGivesMediumAndActive(t *testing.T) {
+// wantNothingRedeems fails the test unless HumanConfidence is Medium and
+// HumanConfidenceSource has no value, with the message that nothing in the
+// Pipeline redeems the sealed result.
+func wantNothingRedeems(t *testing.T, data *Data, name string) {
+	t.Helper()
+	if got := textOf(t, data, "HumanConfidence"); got != "Medium" {
+		t.Errorf("%s: HumanConfidence is %q, want Medium", name, got)
+	}
+	source, err := GetAs[engines.AspectPropertyValue[string]](data, "HumanConfidenceSource")
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if source.HasValue() || source.NoValueMessage() != NotRedeemedNothingRedeems {
+		got, _ := source.Value()
+		t.Errorf("%s: HumanConfidenceSource is %q with message %q, want no value and %q",
+			name, got, source.NoValueMessage(), NotRedeemedNothingRedeems)
+	}
+}
+
+// A request with a sealed result gives HumanConfidence Medium, never the High
+// the script works out, and HumanConfidenceSource no value, with the message
+// that nothing in the Pipeline redeems the sealed result. The element never
+// gives a source word itself. The Evidence key's letter case does not matter.
+func TestASealedResultGivesMediumAndNoSource(t *testing.T) {
 	for _, key := range []string{"query.humanconfidence", "query.HumanConfidence"} {
-		data := processSealed(t, humanConfidence(t), humanValues, key, sealedValue)
-		if got := textOf(t, data, "HumanConfidence"); got != "Medium" {
-			t.Errorf("%s: HumanConfidence is %q, want Medium", key, got)
+		wantNothingRedeems(t, processSealed(t, humanConfidence(t), humanValues, key, sealedValue), key)
+	}
+}
+
+// Beside a Cloud Request Engine, with or without a License Key, the element
+// still redeems nothing, so the message is that nothing in the Pipeline
+// redeems the sealed result.
+func TestBesideACloudRequestEngineNothingRedeems(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"device":{}}`)
+	}))
+	t.Cleanup(server.Close)
+	for name, license := range map[string]string{
+		"with a License Key": "made-up-license", "with no License Key": "",
+	} {
+		cre, err := requestengine.NewBuilder().
+			SetResourceKey("made-up-resource").SetLicenseKey(license).
+			SetDataEndpoint(server.URL + "/json").SetHTTPClient(server.Client()).
+			SetDiscoveryState(&requestengine.DiscoveryState{
+				EvidenceKeys: []string{"header.user-agent", requestengine.HumanConfidenceEvidence},
+				Products:     map[string]requestengine.ProductMeta{},
+			}).
+			Build()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := textOf(t, data, "HumanConfidenceSource"); got != "Active" {
-			t.Errorf("%s: HumanConfidenceSource is %q, want Active", key, got)
+		e := humanConfidence(t)
+		b := core.NewPipelineBuilder().AddFlowElement(cre)
+		for _, source := range sourcesFor(e, humanValues) {
+			b.AddFlowElement(source)
 		}
+		p, err := b.AddFlowElement(e).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { p.Close() })
+		fd := p.CreateFlowData()
+		fd.AddEvidence("query.humanconfidence", sealedValue)
+		if err := fd.Process(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := core.Get[*Data](fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantNothingRedeems(t, data, name)
 	}
 }
 

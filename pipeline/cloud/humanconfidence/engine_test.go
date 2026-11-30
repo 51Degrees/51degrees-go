@@ -58,12 +58,15 @@ const (
 
 // fakeCloud stands in for the cloud service's JSON call. A sealed result
 // named sealed-<Value>-... redeems to that Value once, and is replayed after
-// that. sealed-expired-... and sealed-unconfirmed-... give those statuses,
-// and any other sealed result is unreadable. Every answer to a call that
-// holds a sealed result is 200, with HumanConfidence Medium on any status but
-// success and HumanConfidenceSource Active. status and body, where set,
-// replace the answer. With stall set, the call answers nothing until the
-// client gives up on it, or until the test releases it.
+// that. It carries the source Passive where its name ends in -passive, and
+// Active otherwise. sealed-expired-... and sealed-unconfirmed-... give those
+// statuses, and any other sealed result is unreadable. Every answer to a call
+// that holds a sealed result is 200. On success it gives the Value and the
+// source the sealed result carries. On any other status it gives
+// HumanConfidence Medium and HumanConfidenceSource null, with a null reason
+// that names the status. status and body, where set, replace the answer.
+// With stall set, the call answers nothing until the client gives up on it,
+// or until the test releases it.
 type fakeCloud struct {
 	server   *httptest.Server
 	requests atomic.Int64
@@ -140,30 +143,54 @@ func (c *fakeCloud) json(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, c.passive)
 		return
 	}
-	io.WriteString(w, `{"derived":{"humanconfidence":"`+c.redeem(sealed, r.PostForm.Get("transaction"))+
-		`","humanconfidencesource":"Active"}}`)
+	io.WriteString(w, c.redeem(sealed, r.PostForm.Get("transaction")))
 }
 
-// redeem gives the Value the service gives for sealed, sent with
-// transaction.
+// redeem gives the derived member of the service's answer for sealed, sent
+// with transaction.
 func (c *fakeCloud) redeem(sealed, transaction string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	failed := func(status string) string {
+		return `{"derived":{"humanconfidence":"Medium","humanconfidencesource":null,` +
+			`"humanconfidencesourcenullreason":"` + nullReason(status) + `"}}`
+	}
 	parts := strings.SplitN(sealed, "-", 3)
 	if want, named := c.madeWith[sealed]; len(parts) < 3 || parts[0] != "sealed" ||
 		(named && want != transaction) {
-		return "Medium" // unreadable
+		return failed("unreadable")
 	}
 	switch parts[1] {
 	case "High", "Medium", "Low":
 		if c.redeemed[sealed] {
-			return "Medium" // replayed
+			return failed("replayed")
 		}
 		c.redeemed[sealed] = true
-		return parts[1]
+		source := "Active"
+		if strings.HasSuffix(sealed, "-passive") {
+			source = "Passive"
+		}
+		return `{"derived":{"humanconfidence":"` + parts[1] +
+			`","humanconfidencesource":"` + source + `"}}`
+	case "expired", "unconfirmed":
+		return failed(parts[1])
 	}
-	return "Medium" // expired, unconfirmed
+	return failed("unreadable")
 }
+
+// nullReasons are the null reasons the cloud service gives for a sealed
+// result that did not redeem, by status, recorded from its answers. Package
+// code never holds this text, as it is the cloud service's own.
+var nullReasons = map[string]string{
+	"expired":     "No value: the sealed result expired. Redeem it within 10 seconds of it being made.",
+	"replayed":    "No value: the sealed result was replayed. Each one redeems once, so get a new one from the page.",
+	"unreadable":  "No value: the sealed result was unreadable. Send it exactly as the page received it, with its transaction.",
+	"unconfirmed": "No value: the redemption was unconfirmed. Try again.",
+}
+
+// nullReason is the null reason the fake gives for a sealed result that did
+// not redeem with status.
+func nullReason(status string) string { return nullReasons[status] }
 
 // lastForm is the form of the last call.
 func (c *fakeCloud) lastForm() url.Values {
@@ -253,9 +280,45 @@ func want(t *testing.T, fd core.FlowData, engine core.FlowElement, level, source
 	if got, _ := read(t, fd, humanconfidence.HumanConfidence).Value(); got != level {
 		t.Errorf("HumanConfidence is %q, want %q", got, level)
 	}
-	if got, _ := read(t, fd, humanconfidence.HumanConfidenceSource).Value(); got != source {
-		t.Errorf("HumanConfidenceSource is %q, want %q", got, source)
+	value := read(t, fd, humanconfidence.HumanConfidenceSource)
+	if got, _ := value.Value(); !value.HasValue() || got != source {
+		t.Errorf("HumanConfidenceSource is %q (has a value %v, message %q), want %q",
+			got, value.HasValue(), value.NoValueMessage(), source)
 	}
+	noErrorFrom(t, fd, engine)
+}
+
+// wantNotRedeemed checks that HumanConfidence is Medium and
+// HumanConfidenceSource has no value with message, that the derived Element
+// Data holds no Property but the two, and that the engine added no error.
+func wantNotRedeemed(t *testing.T, fd core.FlowData, engine core.FlowElement, message string) {
+	t.Helper()
+	if got, _ := read(t, fd, humanconfidence.HumanConfidence).Value(); got != humanconfidence.NotRedeemed {
+		t.Errorf("HumanConfidence is %q, want %q", got, humanconfidence.NotRedeemed)
+	}
+	value := read(t, fd, humanconfidence.HumanConfidenceSource)
+	if got, _ := value.Value(); value.HasValue() || value.NoValueMessage() != message {
+		t.Errorf("HumanConfidenceSource is %q (has a value %v) with message %q, want no value and %q",
+			got, value.HasValue(), value.NoValueMessage(), message)
+	}
+	data, err := core.Get[*derivedproperty.Data](fd)
+	if err != nil {
+		t.Fatalf("reading derived: %v", err)
+	}
+	// The Element Data keeps its names in lower case, as a name is read
+	// whatever its letter case.
+	for name := range data.AsMap() {
+		if !strings.EqualFold(name, humanconfidence.HumanConfidence) &&
+			!strings.EqualFold(name, humanconfidence.HumanConfidenceSource) {
+			t.Errorf("the derived Element Data holds %s", name)
+		}
+	}
+	noErrorFrom(t, fd, engine)
+}
+
+// noErrorFrom checks that engine added no error to fd.
+func noErrorFrom(t *testing.T, fd core.FlowData, engine core.FlowElement) {
+	t.Helper()
 	for _, fe := range fd.Errors() {
 		if fe.Element == engine {
 			t.Errorf("the engine added an error: %v", fe.Err)
@@ -263,13 +326,21 @@ func want(t *testing.T, fd core.FlowData, engine core.FlowElement, level, source
 	}
 }
 
+// A sealed result that redeems gives the Value and the source the answer
+// gives, Passive for one and Active for another.
 func TestASealedResultThatRedeemsGivesItsValue(t *testing.T) {
-	for _, level := range []string{"High", "Medium", "Low"} {
+	for _, test := range []struct{ sealed, level, source string }{
+		{"sealed-High-x", "High", "Active"},
+		{"sealed-Medium-x", "Medium", "Active"},
+		{"sealed-Low-x", "Low", "Active"},
+		{"sealed-High-passive", "High", "Passive"},
+		{"sealed-Low-passive", "Low", "Passive"},
+	} {
 		c := newFakeCloud(t)
 		p, engine := build(t, c, io.Discard)
-		fd := process(t, p, "sealed-"+level+"-x")
-		want(t, fd, engine, level, humanconfidence.Active)
-		if got := c.lastForm().Get("humanconfidence"); got != "sealed-"+level+"-x" {
+		fd := process(t, p, test.sealed)
+		want(t, fd, engine, test.level, test.source)
+		if got := c.lastForm().Get("humanconfidence"); got != test.sealed {
 			t.Errorf("the call held %q, want the sealed result as it arrived", got)
 		}
 		if got := c.lastForm().Get("license"); got != testLicense {
@@ -278,9 +349,11 @@ func TestASealedResultThatRedeemsGivesItsValue(t *testing.T) {
 	}
 }
 
-// The service answers a sealed result it does not redeem with 200 and
-// Medium, for each status that is not success.
-func TestEachStatusButSuccessGivesMedium(t *testing.T) {
+// The service answers a sealed result it does not redeem with 200, Medium,
+// and humanconfidencesource null with a null reason worded for the status. That
+// reason reaches HumanConfidenceSource unchanged, and no status Property is
+// added.
+func TestEachStatusButSuccessGivesTheNullReason(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
 	process(t, p, sealedHigh)
@@ -291,36 +364,45 @@ func TestEachStatusButSuccessGivesMedium(t *testing.T) {
 		"unreadable":  "not a sealed result",
 	} {
 		t.Run(name, func(t *testing.T) {
-			want(t, process(t, p, sealed), engine, "Medium", humanconfidence.Active)
+			wantNotRedeemed(t, process(t, p, sealed), engine, nullReason(name))
 		})
 	}
 }
 
-// Each case where the sealed result is not redeemed gives Medium and Active,
-// and the read adds no error of its own.
-func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
+// Each case where the sealed result is not redeemed gives Medium, and
+// HumanConfidenceSource no value with the message for that case, and the read
+// adds no error of its own.
+func TestEachCaseNotRedeemedGivesMediumAndNoSource(t *testing.T) {
 	answers := map[string]struct {
-		status int
-		body   string
+		status  int
+		body    string
+		message string
 	}{
-		"the request failed":                 {http.StatusInternalServerError, `{"error":"broken"}`},
-		"the service said HC is not covered": {http.StatusOK, `{"errors":["HumanConfidence is not covered by the License Key"],"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}`},
-		"no derived member":                  {http.StatusOK, `{"device":{"ismobile":true}}`},
-		"derived holds no humanconfidence":   {http.StatusOK, `{"derived":{"humanconfidencesource":"Active"}}`},
-		"humanconfidence is null":            {http.StatusOK, `{"derived":{"humanconfidence":null}}`},
-		"humanconfidence is Unknown":         {http.StatusOK, `{"derived":{"humanconfidence":"Unknown"}}`},
-		"humanconfidence is another word":    {http.StatusOK, `{"derived":{"humanconfidence":"high"}}`},
-		"humanconfidence is not text":        {http.StatusOK, `{"derived":{"humanconfidence":3}}`},
-		"humanconfidence is empty":           {http.StatusOK, `{"derived":{"humanconfidence":""}}`},
-		"humanconfidence is a sealed result": {http.StatusOK, `{"derived":{"humanconfidence":"` + sealedHigh + `"}}`},
-		"the answer is not JSON":             {http.StatusOK, `High`},
+		"the request failed":                 {http.StatusInternalServerError, `{"error":"broken"}`, derivedproperty.NotRedeemedRequestFailed},
+		"the service said HC is not covered": {http.StatusOK, `{"errors":["HumanConfidence is not covered by the License Key"],"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}`, derivedproperty.NotRedeemedNotCovered},
+		"no derived member":                  {http.StatusOK, `{"device":{"ismobile":true}}`, derivedproperty.NotRedeemedNoLevel},
+		"derived holds no humanconfidence":   {http.StatusOK, `{"derived":{"humanconfidencesource":"Active"}}`, derivedproperty.NotRedeemedNoLevel},
+		"humanconfidence is null":            {http.StatusOK, `{"derived":{"humanconfidence":null,"humanconfidencesource":"Active"}}`, derivedproperty.NotRedeemedNotALevel},
+		"humanconfidence is Unknown":         {http.StatusOK, `{"derived":{"humanconfidence":"Unknown","humanconfidencesource":"Active"}}`, derivedproperty.NotRedeemedNotALevel},
+		"humanconfidence is another word":    {http.StatusOK, `{"derived":{"humanconfidence":"high","humanconfidencesource":"Active"}}`, derivedproperty.NotRedeemedNotALevel},
+		"humanconfidence is not text":        {http.StatusOK, `{"derived":{"humanconfidence":3}}`, derivedproperty.NotRedeemedNotALevel},
+		"humanconfidence is empty":           {http.StatusOK, `{"derived":{"humanconfidence":""}}`, derivedproperty.NotRedeemedNotALevel},
+		"humanconfidence is a sealed result": {http.StatusOK, `{"derived":{"humanconfidence":"` + sealedHigh + `"}}`, derivedproperty.NotRedeemedNotALevel},
+		"humanconfidencesource is absent":    {http.StatusOK, `{"derived":{"humanconfidence":"High"}}`, derivedproperty.NotRedeemedNoSource},
+		"humanconfidencesource is null with no reason": {http.StatusOK,
+			`{"derived":{"humanconfidence":"Medium","humanconfidencesource":null}}`, derivedproperty.NotRedeemedNoSource},
+		"humanconfidencesource is another word": {http.StatusOK,
+			`{"derived":{"humanconfidence":"High","humanconfidencesource":"active"}}`, derivedproperty.NotRedeemedNoSource},
+		"humanconfidencesource is not text": {http.StatusOK,
+			`{"derived":{"humanconfidence":"High","humanconfidencesource":1}}`, derivedproperty.NotRedeemedNoSource},
+		"the answer is not JSON": {http.StatusOK, `High`, derivedproperty.NotRedeemedRequestFailed},
 	}
 	for name, answer := range answers {
 		t.Run(name, func(t *testing.T) {
 			c := newFakeCloud(t)
 			c.status, c.body = answer.status, answer.body
 			p, engine := build(t, c, io.Discard)
-			want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+			wantNotRedeemed(t, process(t, p, sealedHigh), engine, answer.message)
 		})
 	}
 
@@ -378,14 +460,14 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 			}
 			t.Errorf("the request was not ended by TimeoutSeconds of %d", timeoutSeconds)
 		}
-		want(t, fd, engine, "Medium", humanconfidence.Active)
+		wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedRequestFailed)
 	})
 
 	t.Run("the service could not be reached", func(t *testing.T) {
 		c := newFakeCloud(t)
 		c.server.Close()
 		p, engine := build(t, c, io.Discard)
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		wantNotRedeemed(t, process(t, p, sealedHigh), engine, derivedproperty.NotRedeemedRequestFailed)
 	})
 
 	t.Run("no request was made, in a recovery period", func(t *testing.T) {
@@ -401,17 +483,30 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 		if c.requests.Load() != before {
 			t.Fatal("a request was made in the recovery period")
 		}
-		want(t, fd, engine, "Medium", humanconfidence.Active)
+		wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedNoRequest)
 	})
 
-	t.Run("no request was made, as discovery failed", func(t *testing.T) {
+	t.Run("no request was made, outside a recovery period", func(t *testing.T) {
+		c := newFakeCloud(t)
+		p, engine := build(t, c, io.Discard)
+		if err := p.GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine).Close(); err != nil {
+			t.Fatal(err)
+		}
+		fd := process(t, p, sealedHigh)
+		if n := c.requests.Load(); n != 0 {
+			t.Fatalf("%d requests were made after the Cloud Request Engine closed", n)
+		}
+		wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedRequestFailed)
+	})
+
+	t.Run("the discovery request failed", func(t *testing.T) {
 		c := newFakeCloud(t)
 		c.status, c.body = http.StatusServiceUnavailable, `{"error":"down"}`
 		p, engine := build(t, c, io.Discard, func(b *requestengine.Builder) {
 			b.SetDiscoveryState(nil).SetEndpoint(c.server.URL + "/")
 		})
 		fd := process(t, p, sealedHigh)
-		want(t, fd, engine, "Medium", humanconfidence.Active)
+		wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedRequestFailed)
 		if len(fd.Errors()) == 0 {
 			t.Error("the failure was not recorded as the Cloud Request Engine's error")
 		}
@@ -422,7 +517,7 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 		p, engine := build(t, c, io.Discard, func(b *requestengine.Builder) {
 			b.SetLicenseKey("")
 		})
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		wantNotRedeemed(t, process(t, p, sealedHigh), engine, derivedproperty.NotRedeemedNoLicenseKey)
 	})
 
 	t.Run("the Pipeline has no Cloud Request Engine", func(t *testing.T) {
@@ -432,7 +527,14 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		wantNotRedeemed(t, process(t, p, sealedHigh), engine, derivedproperty.NotRedeemedNothingRedeems)
+	})
+
+	t.Run("no transaction was kept for the page", func(t *testing.T) {
+		c := newFakeCloud(t)
+		p, engine := build(t, c, io.Discard)
+		wantNotRedeemed(t, process(t, p, sealedHigh, requestengine.HumanConfidencePageEvidence, "never-issued"),
+			engine, derivedproperty.NotRedeemedNoTransaction)
 	})
 }
 
@@ -458,8 +560,8 @@ func TestASealedResultReplacesAValueWorkedOutElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	want(t, process(t, p, "sealed-Low-z"), engine, "Low", humanconfidence.Active)
-	want(t, process(t, p, "sealed-Low-z"), engine, "Medium", humanconfidence.Active)
+	want(t, process(t, p, "sealed-Low-z"), engine, "Low", "Active")
+	wantNotRedeemed(t, process(t, p, "sealed-Low-z"), engine, nullReason("replayed"))
 	if got, _ := read(t, process(t, p, ""), humanconfidence.HumanConfidence).Value(); got != "High" {
 		t.Errorf("with no sealed result HumanConfidence is %q, want the value given before", got)
 	}
@@ -493,7 +595,7 @@ func TestTwoReadsMakeOneRequest(t *testing.T) {
 // Two requests with the same Evidence, sealed result and page id included,
 // each go to the service, even with a cache set on the Cloud Request Engine,
 // so the second is not served the first one's redeemed Value. The page's
-// transaction was used by the first, so the second gives Medium.
+// transaction was used by the first, so the second is not redeemed.
 func TestASealedRequestIsNotCached(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
@@ -501,9 +603,13 @@ func TestASealedRequestIsNotCached(t *testing.T) {
 	cre.SetCache(cache.NewLRUCache(100, 1))
 	id, transaction := issuePage(t, p)
 	c.madeWith[sealedHigh] = transaction
-	for i, level := range []string{"High", "Medium"} {
+	for i := range 2 {
 		fd := process(t, p, sealedHigh, "query.humanconfidencepage", id, "header.user-agent", "the same")
-		want(t, fd, engine, level, humanconfidence.Active)
+		if i == 0 {
+			want(t, fd, engine, "High", "Active")
+		} else {
+			wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedNoTransaction)
+		}
 		if data, err := fd.Get(requestengine.DataKey); err == nil {
 			data.(*requestengine.CloudRequestData).Response()
 		}
@@ -537,7 +643,7 @@ func TestTheCallHoldsOnlyTheKeptTransaction(t *testing.T) {
 	c.madeWith["sealed-High-a"] = transaction
 	fd := process(t, p, "sealed-High-a", "query.humanconfidencepage", id,
 		"query.transaction", "from-the-page", "cookie.Challenge", "from-a-cookie")
-	want(t, fd, engine, "High", humanconfidence.Active)
+	want(t, fd, engine, "High", "Active")
 	form := c.lastForm()
 	if got := form["transaction"]; len(got) != 1 || got[0] != transaction {
 		t.Errorf("the call held transaction %v, want only the kept %q", got, transaction)
@@ -560,18 +666,18 @@ func TestTwoPagesEachRedeem(t *testing.T) {
 	c.madeWith["sealed-Low-2"] = secondTransaction
 	c.madeWith["sealed-Low-x"] = firstTransaction
 	want(t, process(t, p, "sealed-Low-2", "query.humanconfidencepage", second),
-		engine, "Low", humanconfidence.Active)
+		engine, "Low", "Active")
 	want(t, process(t, p, "sealed-High-1", "query.humanconfidencepage", first),
-		engine, "High", humanconfidence.Active)
+		engine, "High", "Active")
 	third, _ := issuePage(t, p)
-	want(t, process(t, p, "sealed-Low-x", "query.humanconfidencepage", third),
-		engine, "Medium", humanconfidence.Active)
+	wantNotRedeemed(t, process(t, p, "sealed-Low-x", "query.humanconfidencepage", third),
+		engine, nullReason("unreadable"))
 }
 
 // With no transaction kept for the page, the sealed result gives Medium and
-// Active, and is not sent: with no page id, a page never issued, or a page
-// whose transaction was used.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+// no source, with the message that says so, and is not sent: with no page
+// id, a page never issued, or a page whose transaction was used.
+// See https://github.com/51Degrees/specifications/blob/7a9ec10/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 func TestNoKeptTransactionGivesMediumAndSendsNothing(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
@@ -579,7 +685,7 @@ func TestNoKeptTransactionGivesMediumAndSendsNothing(t *testing.T) {
 	c.madeWith["sealed-High-u"] = transaction
 	c.madeWith["sealed-Low-u"] = transaction
 	want(t, process(t, p, "sealed-High-u", "query.humanconfidencepage", id),
-		engine, "High", humanconfidence.Active)
+		engine, "High", "Active")
 	for name, evidence := range map[string][]string{
 		"the transaction was used": {"query.humanconfidencepage", id},
 		"a page never issued":      {"query.humanconfidencepage", "never-issued"},
@@ -592,7 +698,7 @@ func TestNoKeptTransactionGivesMediumAndSendsNothing(t *testing.T) {
 			if err := fd.Process(); err != nil {
 				t.Fatal(err)
 			}
-			want(t, fd, engine, "Medium", humanconfidence.Active)
+			wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedNoTransaction)
 			// The request runs on its own, so wait for it before looking at
 			// what it sent.
 			if data, err := fd.Get(requestengine.DataKey); err == nil {
@@ -641,7 +747,7 @@ func TestABlankSealedResultIsTreatedAsNone(t *testing.T) {
 			}
 
 			fd = process(t, p, "sealed-High-w", "query.humanconfidencepage", id)
-			want(t, fd, engine, "High", humanconfidence.Active)
+			want(t, fd, engine, "High", "Active")
 			if got := c.lastForm()["transaction"]; len(got) != 1 || got[0] != transaction {
 				t.Errorf("the sealed result after it held transaction %v, want the page's", got)
 			}
@@ -853,7 +959,7 @@ func TestAHumanConfidenceValueUnderAnotherKeyIsNotRedeemed(t *testing.T) {
 }
 
 // A Pipeline with no Cloud Request Engine builds. A request that carries a
-// sealed result reads Medium and Active, with no error and no request, and
+// sealed result reads Medium and no source, with no error and no request, and
 // any other request reads no value for either Property, with a reason.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 func TestWithNoCloudRequestEngine(t *testing.T) {
@@ -865,7 +971,7 @@ func TestWithNoCloudRequestEngine(t *testing.T) {
 	defer p.Close()
 
 	fd := process(t, p, "made-up-sealed-value")
-	want(t, fd, engine, "Medium", humanconfidence.Active)
+	wantNotRedeemed(t, fd, engine, derivedproperty.NotRedeemedNothingRedeems)
 	if len(fd.Errors()) != 0 {
 		t.Errorf("a sealed request gave errors %v", fd.Errors())
 	}

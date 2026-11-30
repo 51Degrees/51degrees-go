@@ -23,7 +23,8 @@
 package requestengine
 
 // A request that carries a sealed Human Confidence result redeems it through
-// the engine's one request, which names derived.HumanConfidence and holds no
+// the engine's one request, which names derived.HumanConfidence and
+// derived.HumanConfidenceSource and holds no
 // transaction taken from the request.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
 
@@ -76,37 +77,51 @@ func sealedRequest(t *testing.T, cs *cloudServer, requested []string,
 	return e
 }
 
-func TestASealedRequestNamesHumanConfidence(t *testing.T) {
+// bothAdded is the list a call that redeems names, where the configured list
+// is device.IsMobile alone.
+const bothAdded = "device.IsMobile,derived.HumanConfidence,derived.HumanConfidenceSource"
+
+func TestASealedRequestNamesHumanConfidenceAndItsSource(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	sealedRequest(t, cs, []string{"device.IsMobile"},
 		map[string]string{HumanConfidenceEvidence: "sealed"})
-	if got := cs.lastForm.Get("values"); got != "device.IsMobile,derived.HumanConfidence" {
-		t.Errorf("values is %q", got)
+	if got := cs.lastForm.Get("values"); got != bothAdded {
+		t.Errorf("values is %q, want %q", got, bothAdded)
 	}
 	if got := cs.lastForm.Get("humanconfidence"); got != "sealed" {
 		t.Errorf("humanconfidence is %q, want the sealed result as it arrived", got)
 	}
 }
 
-// A list that already names it, in any letter case, is sent as configured.
-func TestASealedRequestDoesNotNameHumanConfidenceTwice(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-	sealedRequest(t, cs, []string{"device.IsMobile", "DERIVED.humanconfidence"},
-		map[string]string{HumanConfidenceEvidence: "sealed"})
-	if got := cs.lastForm.Get("values"); got != "device.IsMobile,DERIVED.humanconfidence" {
-		t.Errorf("values is %q", got)
+// A list that already names either, in any letter case, is sent with only
+// the one it lacks added.
+func TestASealedRequestDoesNotNameEitherTwice(t *testing.T) {
+	for _, test := range []struct{ configured, want []string }{
+		{[]string{"device.IsMobile", "DERIVED.humanconfidence"},
+			[]string{"device.IsMobile", "DERIVED.humanconfidence", "derived.HumanConfidenceSource"}},
+		{[]string{"device.IsMobile", "derived.humanconfidencesource"},
+			[]string{"device.IsMobile", "derived.humanconfidencesource", "derived.HumanConfidence"}},
+		{[]string{"derived.HumanConfidenceSource", "derived.HumanConfidence"},
+			[]string{"derived.HumanConfidenceSource", "derived.HumanConfidence"}},
+	} {
+		cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
+		sealedRequest(t, cs, test.configured, map[string]string{HumanConfidenceEvidence: "sealed"})
+		if got, want := cs.lastForm.Get("values"), strings.Join(test.want, ","); got != want {
+			t.Errorf("%v: values is %q, want %q", test.configured, got, want)
+		}
 	}
 }
 
 // With no configured list, a call that redeems still names
-// derived.HumanConfidence, as the specification says, because the cloud
-// service needs a call with a License Key to name its Properties.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
+// derived.HumanConfidence and derived.HumanConfidenceSource, as the
+// specification says, because the cloud service needs a call with a License
+// Key to name its Properties.
+// See https://github.com/51Degrees/specifications/blob/7a9ec10/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
 func TestASealedRequestWithNoListNamesHumanConfidence(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	sealedRequest(t, cs, nil, map[string]string{HumanConfidenceEvidence: "sealed"})
-	if got := cs.lastForm.Get("values"); got != "derived.HumanConfidence" {
-		t.Errorf("values is %q, want derived.HumanConfidence", got)
+	if got := cs.lastForm.Get("values"); got != "derived.HumanConfidence,derived.HumanConfidenceSource" {
+		t.Errorf("values is %q, want derived.HumanConfidence,derived.HumanConfidenceSource", got)
 	}
 	cs = &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	sealedRequest(t, cs, nil, map[string]string{"header.user-agent": "ua"})
@@ -145,7 +160,7 @@ func TestTheAddedNameIsNotReported(t *testing.T) {
 	})
 	page := pe.e.IssueHumanConfidencePage()
 	pe.request(HumanConfidenceEvidence, "sealed", HumanConfidencePageEvidence, page.ID)
-	if got := cs.lastForm.Get("values"); got != "device.IsMobile,derived.HumanConfidence" {
+	if got := cs.lastForm.Get("values"); got != bothAdded {
 		t.Fatalf("values is %q", got)
 	}
 	if strings.Contains(strings.ToLower(log.String()), "derived.humanconfidence") {
@@ -290,7 +305,7 @@ func TestABlankSealedResultIsNotSentAndKeepsThePagesTransaction(t *testing.T) {
 		if got := pe.cs.lastForm.Get("humanconfidence"); got != "sealed-result-0123456789ABCDEF" {
 			t.Errorf("%+q: the sealed result after it was sent as %q", blank, got)
 		}
-		if got := pe.cs.lastForm.Get("values"); got != "device.IsMobile,derived.HumanConfidence" {
+		if got := pe.cs.lastForm.Get("values"); got != bothAdded {
 			t.Errorf("%+q: the sealed result after it named %q", blank, got)
 		}
 		if !data.RedeemsHumanConfidence() {

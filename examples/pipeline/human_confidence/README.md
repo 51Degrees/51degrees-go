@@ -30,11 +30,34 @@ Pipeline gives where one has no value.
    reads the two Properties again. Its Pipeline redeems the sealed value
    through the Cloud Request Engine's request, with the account's License
    Key and the page's transaction, so the server never redeems anything
-   itself. `HumanConfidenceSource` is `Active`, and `HumanConfidence` is the
-   redeemed Value. A sealed value redeems once, within ten seconds. Where it
-   can't be redeemed, for any reason, `HumanConfidence` is `Medium`. The
-   page then offers to send the same value again, which gives `Medium`,
-   because the page's transaction has been used.
+   itself. `HumanConfidence` is the redeemed Value, and
+   `HumanConfidenceSource` is `Passive` or `Active`, as the sealed value
+   carries it. A sealed value redeems once, within ten seconds. Where it
+   can't be redeemed, for any reason, `HumanConfidence` is `Medium` and
+   `HumanConfidenceSource` has no value, so the row shows the reason
+   instead. The page then offers to send the same value again, which gives
+   `Medium`, because the page's transaction has been used.
+
+## The page code you write
+
+The page loads the 51Degrees client script from the `ScriptURL` the server
+put in it, and keeps the page id the server put in it. When the script
+completes, the page always sends `humanconfidence` back to its server with
+the page id as `humanconfidencepage`. It never reads
+`HumanConfidenceSource` to decide whether to, because `HumanConfidence` is
+sealed whatever the source, and only the server can redeem it.
+
+```js
+window.fod.complete(function (data) {
+  var body = new URLSearchParams();
+  body.set("humanconfidence", (data.derived && data.derived.humanconfidence) || "");
+  body.set("humanconfidencepage", PAGE);
+  fetch("redeem", { method: "POST", body: body });
+});
+```
+
+`page.html` holds the whole page, and `main.go` the server that reads the
+two Properties for that request.
 
 The client script reports complete only after the browser tests have run
 and one more request has answered, so the second row fills a few seconds
@@ -114,12 +137,14 @@ browser that has run the tests, so these tests don't check it.
 
 1. The first row shows `Passive` and a level.
 2. After a few seconds, the second row shows `Active` and a sealed value.
-3. The third row shows `Active` and the redeemed Value.
-4. **Send the same sealed result again** shows `Active, Medium`.
+3. The third row shows the source the sealed value carries, usually
+   `Active`, and the redeemed Value.
+4. **Send the same sealed result again** shows the reason it wasn't
+   redeemed, and `Medium`.
 
 Results vary by browser and device. A sealed value sent more than ten
 seconds after the tests gives `Medium`. Without a License Key, the third row
-shows `Medium`.
+shows `Medium`, with the reason in place of the source.
 
 If the second row stays `Passive`, the browser tests didn't run. The cloud
 you're using may not have the tests yet, or the Resource Key may not

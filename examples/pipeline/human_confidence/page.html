@@ -91,11 +91,6 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     element.className = cls;
   }
 
-  function levelClass(level) {
-    return level === "High" ? PASS : level === "Low" ? FAIL
-      : level === "Medium" ? PART : NONE;
-  }
-
   var started = Date.now();
   function seconds() {
     return ((Date.now() - started) / 1000).toFixed(1) + " s";
@@ -117,10 +112,10 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     .then(function (reading) { showReading("passive", reading); })
     .catch(function (error) { show("passive-level", String(error), FAIL); });
 
-  // Step 3. The page sends the sealed result back as humanconfidence, with
-  // its page id, and the server reads the two Properties for that request.
-  // Its Pipeline redeems the sealed result with the License Key and the
-  // page's transaction.
+  // Step 3. The page always sends the sealed result back as humanconfidence,
+  // with its page id as humanconfidencepage, and the server reads the two
+  // Properties for that request. Its Pipeline redeems the sealed result with
+  // the License Key and the page's transaction.
   function redeem(value) {
     var body = new URLSearchParams();
     body.set("humanconfidence", value);
@@ -144,22 +139,13 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     }
     window.fod.complete(function (data) {
       var derived = (data && data.derived) || {};
-      var source = derived.humanconfidencesource;
-      var value = derived.humanconfidence;
-      if (source !== "Active") {
-        show("active-source", (source || "not returned") + " after "
-          + seconds(), NONE);
-        show("active-value", value || "not returned", levelClass(value));
-        show("redeem-source", "nothing to redeem", NONE);
-        show("redeem-level", "", NONE);
-        document.getElementById("note").textContent = "The browser tests "
-          + "didn't run, so the result stays passive. The cloud may not "
-          + "have this page's tests yet, or the Resource Key may not "
-          + "include HumanConfidenceSource.";
-        return;
-      }
-      show("active-source", "Active after " + seconds(), PASS);
-      show("active-value", "sealed value, " + String(value).length
+      // HumanConfidence is a sealed value, whatever the source. The page
+      // shows the source, and always sends the sealed value back with its
+      // page id. Only the server can tell what it holds.
+      var value = derived.humanconfidence || "";
+      show("active-source", (derived.humanconfidencesource || "not returned")
+        + " after " + seconds(), NONE);
+      show("active-value", "sealed value, " + value.length
         + " characters, unreadable here", NONE);
       redeem(value).then(function (reading) {
         showReading("redeem", reading);

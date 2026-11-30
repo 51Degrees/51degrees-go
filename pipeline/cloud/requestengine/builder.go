@@ -217,9 +217,16 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 	propertiesEndpoint := orDefault(b.propertiesEndpoint, base+"accessibleproperties")
 	evidenceKeysEndpoint := orDefault(b.evidenceKeysEndpoint, base+"evidencekeys")
 
-	client := b.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: b.timeout}
+	// The engine follows no redirect, whichever client it is given, so it
+	// uses a copy of a given client with redirects turned off.
+	// See https://github.com/51Degrees/specifications/blob/7a9ec10/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
+	client := &http.Client{Timeout: b.timeout}
+	if b.httpClient != nil {
+		copied := *b.httpClient
+		client = &copied
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	now := b.now
 	if now == nil {

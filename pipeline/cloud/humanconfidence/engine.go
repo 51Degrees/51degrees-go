@@ -44,6 +44,7 @@ package humanconfidence
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -61,11 +62,6 @@ const (
 	HumanConfidence       = "HumanConfidence"
 	HumanConfidenceSource = "HumanConfidenceSource"
 )
-
-// Active is the HumanConfidenceSource of every request that carries a sealed
-// result, redeemed or not, because the cloud service seals only an Active
-// Value.
-const Active = derivedproperty.SealedHumanConfidenceSource
 
 // NotRedeemed is the HumanConfidence of a request whose sealed result was not
 // redeemed. Human Confidence can't be worked out from a sealed result that
@@ -152,9 +148,11 @@ func holds(el core.FlowElement, e *Engine) bool {
 }
 
 // Process gives the two Properties. On a request that carries a sealed
-// result it gives HumanConfidenceSource Active and HumanConfidence the
-// redeemed Value, or Medium where the result was not redeemed, in place of
-// any value another element gave. On any other request it gives each of the
+// result it gives the redemption in place of any value another element gave:
+// HumanConfidence and HumanConfidenceSource as the answer's derived member
+// gives them where the sealed result redeemed, and otherwise HumanConfidence
+// Medium and HumanConfidenceSource no value, with a message that says why.
+// It never gives a source word of its own. On any other request it gives each of the
 // two that the answer's derived member holds, with the reason where it is
 // null, unless a Derived Property Element has given it already. Where the
 // answer leaves one out, gives HumanConfidence as anything but High, Medium,
@@ -167,9 +165,10 @@ func holds(el core.FlowElement, e *Engine) bool {
 // and https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#what-a-consumer-reads
 func (e *Engine) Process(fd core.FlowData) error {
 	if requestengine.CarriesSealedResult(fd) {
+		level, source := redemption(fd)
 		return set(fd, map[string]engines.AspectPropertyValue[string]{
-			HumanConfidence:       engines.NewAspectPropertyValue(redeemed(fd)),
-			HumanConfidenceSource: engines.NewAspectPropertyValue(Active),
+			HumanConfidence:       engines.NewAspectPropertyValue(level),
+			HumanConfidenceSource: source,
 		}, true)
 	}
 	data, err := fd.Get(requestengine.DataKey)
@@ -250,36 +249,106 @@ func set(fd core.FlowData, values map[string]engines.AspectPropertyValue[string]
 	return nil
 }
 
-// redeemed gives the Value the answer redeemed the sealed result to, or
-// Medium where there is no such Value: with no Cloud Request Engine or no
-// License Key, with no transaction kept for the page, with no answer, as in a
-// recovery period or after a failed request, or with an answer whose derived
-// member gives anything other than High, Medium or Low.
-func redeemed(fd core.FlowData) string {
+// redemption gives the two Properties for a request that carries a sealed
+// result. Where the sealed result redeemed, they are the answer's
+// humanconfidence and humanconfidencesource. Otherwise HumanConfidence is
+// Medium and HumanConfidenceSource has no value, with the answer's null
+// reason where it holds humanconfidencesource as null, or else the message
+// for the case that applied.
+// See https://github.com/51Degrees/specifications/blob/47d65cb/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+func redemption(fd core.FlowData) (string, engines.AspectPropertyValue[string]) {
+	notRedeemed := func(message string) (string, engines.AspectPropertyValue[string]) {
+		return NotRedeemed, engines.NoValue[string](message)
+	}
 	cre, ok := fd.Pipeline().GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine)
-	if !ok || !cre.HasLicenseKey() {
-		return NotRedeemed
+	if !ok {
+		return notRedeemed(derivedproperty.NotRedeemedNothingRedeems)
+	}
+	if !cre.HasLicenseKey() {
+		return notRedeemed(derivedproperty.NotRedeemedNoLicenseKey)
 	}
 	data, err := fd.Get(requestengine.DataKey)
+	crd, ok := data.(*requestengine.CloudRequestData)
+	if err != nil || !ok {
+		// The engine made no request for fd. Only a recovery period gives
+		// the message that no request was made.
+		if inRecovery(fd) {
+			return notRedeemed(derivedproperty.NotRedeemedNoRequest)
+		}
+		return notRedeemed(derivedproperty.NotRedeemedRequestFailed)
+	}
+	if !crd.RedeemsHumanConfidence() {
+		return notRedeemed(derivedproperty.NotRedeemedNoTransaction)
+	}
+	body, err := crd.Response()
 	if err != nil {
-		return NotRedeemed
+		if notCovered(err) {
+			return notRedeemed(derivedproperty.NotRedeemedNotCovered)
+		}
+		return notRedeemed(derivedproperty.NotRedeemedRequestFailed)
 	}
-	if crd, ok := data.(*requestengine.CloudRequestData); !ok || !crd.RedeemsHumanConfidence() {
-		return NotRedeemed
-	}
-	derived, ok := answerDerived(fd)
+	answer, _ := lowerKeys([]byte(body))
+	derived, ok := lowerKeys(answer["derived"])
 	if !ok {
-		return NotRedeemed
+		return notRedeemed(derivedproperty.NotRedeemedNoLevel)
 	}
-	var value string
-	if json.Unmarshal(derived["humanconfidence"], &value) != nil {
-		return NotRedeemed
+	rawLevel, present := derived["humanconfidence"]
+	if !present {
+		return notRedeemed(derivedproperty.NotRedeemedNoLevel)
 	}
-	switch value {
-	case "High", "Medium", "Low":
-		return value
+	var level string
+	if json.Unmarshal(rawLevel, &level) != nil || !redeemedLevel(level) {
+		return notRedeemed(derivedproperty.NotRedeemedNotALevel)
 	}
-	return NotRedeemed
+	raw, present := derived["humanconfidencesource"]
+	if present && string(raw) == "null" {
+		var reason string
+		if json.Unmarshal(derived["humanconfidencesourcenullreason"], &reason) == nil && reason != "" {
+			return notRedeemed(reason)
+		}
+		return notRedeemed(derivedproperty.NotRedeemedNoSource)
+	}
+	var source string
+	if !present || json.Unmarshal(raw, &source) != nil || (source != "Passive" && source != "Active") {
+		return notRedeemed(derivedproperty.NotRedeemedNoSource)
+	}
+	return level, engines.NewAspectPropertyValue(source)
+}
+
+// inRecovery reports whether the Cloud Request Engine's error for fd says it
+// made no request because it is in a recovery period.
+func inRecovery(fd core.FlowData) bool {
+	for _, fe := range fd.Errors() {
+		var recovering *requestengine.TemporarilyUnavailableError
+		if errors.As(fe.Err, &recovering) {
+			return true
+		}
+	}
+	return false
+}
+
+// redeemedLevel reports whether level is one a sealed result redeems to,
+// being High, Medium or Low, exactly.
+func redeemedLevel(level string) bool {
+	return level == "High" || level == "Medium" || level == "Low"
+}
+
+// notCovered reports whether err holds an entry of the answer's errors list
+// that names HumanConfidence, being the cloud service saying the credential
+// does not cover it.
+func notCovered(err error) bool {
+	var several *requestengine.CloudRequestErrors
+	if errors.As(err, &several) {
+		for _, entry := range several.Errors {
+			if strings.Contains(strings.ToLower(entry.Message), "humanconfidence") {
+				return true
+			}
+		}
+		return false
+	}
+	var one *requestengine.CloudRequestError
+	return errors.As(err, &one) && one.StatusCode != 0 &&
+		strings.Contains(strings.ToLower(one.Message), "humanconfidence")
 }
 
 // answerDerived gives the derived member of the Cloud Request Engine's answer

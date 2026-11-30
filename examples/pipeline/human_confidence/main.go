@@ -276,7 +276,7 @@ func shownProperty(data *derivedproperty.Data, name, failure string) cell {
 		return cell{value.NoValueMessage(), "none"}
 	}
 	if name == humanconfidence.HumanConfidenceSource {
-		if text == humanconfidence.Active {
+		if text == "Active" {
 			return cell{text, "pass"}
 		}
 		return cell{text, "none"}

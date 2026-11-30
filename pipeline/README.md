@@ -46,6 +46,8 @@ fine against other versions, but additional caution should be applied.
   - *cloud/humanconfidence* - The Human Confidence Engine, which gives
     HumanConfidence and HumanConfidenceSource and redeems a sealed Human
     Confidence result. See [Human Confidence](#human-confidence).
+- **did** - Redeems a sealed Human Confidence result outside a Pipeline. See
+  [Redeeming outside a Pipeline](#redeeming-outside-a-pipeline).
 - **elements** - Common Flow Elements used by multiple other packages.
   - *elements/sequence* - Tracks the session id and callback sequence.
   - *elements/jsonbuilder* - Serializes Flow Data into JSON.
@@ -172,14 +174,18 @@ the web integration adds as the Evidence `query.humanconfidence` and
 (`cloud/humanconfidence`) after the Cloud Request Engine, and after any
 Derived Property Element. On a request that carries a sealed result, the
 Cloud Request Engine sends it in its one request with the transaction it
-kept for the page, and the engine gives HumanConfidenceSource `Active` and
-HumanConfidence the redeemed Value. Your code only reads the two Properties
-and never redeems anything itself. A sealed result redeems once, within 10
-seconds, and needs the License Key of the same account set on the Cloud
-Request Engine. Where it isn't redeemed, for any reason, HumanConfidence is
-`Medium`. That includes a page with no transaction kept for it, as when the
-page wasn't issued one, its transaction was used, or it expired. Its sealed
-result is then not sent at all.
+kept for the page, and the engine gives HumanConfidence the redeemed Value
+and HumanConfidenceSource `Passive` or `Active`, as the sealed result carries
+it. Your code only reads the two Properties and never redeems anything
+itself. A sealed result redeems once, within 10 seconds, and needs the
+License Key of the same account set on the Cloud Request Engine. Where it
+isn't redeemed, for any reason, HumanConfidence is `Medium` and
+HumanConfidenceSource has no value, with a message that says why. That
+includes a page with no transaction kept for it, as when the page wasn't
+issued one, its transaction was used, or it expired. Its sealed result is
+then not sent at all. Where the cloud service says why, as for a sealed
+result that expired or was redeemed before, the message is the cloud
+service's own.
 
 No error or log entry the Cloud Request Engine writes holds the License Key,
 a sealed result or a transaction, in whole or in part, and each is shown as
@@ -202,6 +208,45 @@ browser tests to run. Otherwise HumanConfidenceSource stays `Passive`.
 | `script-src` | The cloud service's host, and `'unsafe-eval'` |
 | `connect-src` | The cloud service's host |
 | `worker-src` | `blob:` |
+
+### Redeeming outside a Pipeline
+
+A server that doesn't use a Pipeline can redeem a sealed result with
+`HumanConfidenceClient` in the `did` package
+(`github.com/51Degrees/51degrees-go/pipeline/v4/did`). It makes one POST
+request to `hc/redeem` under the cloud endpoint, with every input in the
+form body. Your code issues the page's transaction itself and passes it in,
+or passes an empty one where the page was given none.
+
+```go
+client, err := did.NewHumanConfidenceClientBuilder().
+	SetLicenseKey(licenseKey).
+	Build()
+if err != nil {
+	return err
+}
+// result is a *did.HumanConfidenceRedeemResult.
+result, err := client.Redeem(sealedResult, transaction)
+if err != nil {
+	// The request failed, or the cloud service answered with a status
+	// other than 200 or 503. There is no outcome.
+	return err
+}
+switch result.Outcome {
+case did.RedemptionSuccess:
+	fmt.Println(result.HumanConfidence, result.HumanConfidenceSource)
+default:
+	// Expired, Replayed, Unreadable or Unconfirmed. HumanConfidence is
+	// Medium and HumanConfidenceSource is empty.
+	fmt.Println(result.Outcome, result.HumanConfidence)
+}
+```
+
+With no endpoint set, the client uses `_51DEGREES_CLOUD_ENDPOINT`, and with
+that not set, `https://cloud.51degrees.com/api/v4/`. A sealed result redeems
+once, so the client never repeats a request. A 503 answer is
+`RedemptionUnconfirmed`. The client follows no redirect, and no error it
+returns holds the sealed result, the License Key or the transaction.
 
 The engine follows the
 [Human Confidence](https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md)

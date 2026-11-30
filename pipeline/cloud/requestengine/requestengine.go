@@ -151,11 +151,12 @@ func (d *CloudRequestData) Failed() bool {
 	return err != nil
 }
 
-// RedeemsHumanConfidence reports whether the request sent the sealed Human
-// Confidence result its Flow Data carries, with the transaction the engine
-// kept for its page, so that the answer's derived.humanconfidence is the
-// redeemed Value. It is false where no sealed result was sent, being where
-// the engine holds no transaction for the page or has no License Key.
+// RedeemsHumanConfidence reports whether the request carries the sealed Human
+// Confidence result its Flow Data holds, with the transaction the engine kept
+// for its page, so that the answer's derived member is the redemption. It is
+// false where the engine holds no transaction for the page or has no License
+// Key, and the sealed result is then not sent. It is true where the request
+// was built to redeem but then failed or was not made, which Failed reports.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 func (d *CloudRequestData) RedeemsHumanConfidence() bool { return d.redeems }
 
@@ -350,15 +351,18 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 		return &TemporarilyUnavailableError{RecoveryUntil: until}
 	}
 
+	// The form is built first, so a sealed result takes its page's
+	// transaction, and the data says so, whether or not the request is made.
+	form, redeems := e.buildForm(fd)
+
 	// Discovery normally completed when the engine was built. After a
 	// transient failure then, it is retried here, so a failure is a processing
 	// error that SuppressProcessExceptions covers.
 	if err := e.retryDiscovery(); err != nil {
-		e.storeFailed(fd)
+		e.storeFailed(fd, redeems)
 		return err
 	}
 
-	form, redeems := e.buildForm(fd)
 	task, err := e.startRequest(form)
 	if err != nil {
 		return err
@@ -426,9 +430,10 @@ func (e *CloudRequestEngine) Close() error {
 // storeFailed records that the request ran but failed, so a downstream Cloud
 // Aspect Engine can tell this apart from the request engine never running (for
 // example under suppressed exceptions, where Process's error is only logged).
-func (e *CloudRequestEngine) storeFailed(fd core.FlowData) {
+func (e *CloudRequestEngine) storeFailed(fd core.FlowData, redeems bool) {
 	data := newCloudRequestData()
 	data.failed = true
+	data.redeems = redeems
 	fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data })
 }
 
@@ -654,9 +659,10 @@ var transactionFields = map[string]bool{"transaction": true, "challenge": true}
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#when-humanconfidence-arrives-sealed
 const HumanConfidenceEvidence = "query.humanconfidence"
 
-// humanConfidenceProperty is the Property a request that carries a sealed
-// result must name, so that the answer redeems it.
-const humanConfidenceProperty = "derived.HumanConfidence"
+// redeemedProperties are the Properties a request that carries a sealed
+// result must name, so that the answer gives the redemption.
+// See https://github.com/51Degrees/specifications/blob/7a9ec10/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
+var redeemedProperties = []string{"derived.HumanConfidence", "derived.HumanConfidenceSource"}
 
 // CarriesSealedResult reports whether fd's Evidence holds a sealed Human
 // Confidence result, being HumanConfidenceEvidence with a value that is not
@@ -742,11 +748,11 @@ func (e *CloudRequestEngine) HasLicenseKey() bool { return e.licenseKey != "" }
 // page, so the transaction is used once, and leaves out any transaction or
 // challenge in its Evidence. With a kept transaction and a License Key it
 // sends the sealed result with that transaction, and names
-// derived.HumanConfidence where the configured list is not empty and lacks
-// it, even where the configured list is empty, because the cloud service
-// needs a call with a License Key to name its Properties. The name is added
-// to the form only, so the report of Properties not returned is still made
-// for the configured list alone. With no kept transaction, or no License
+// derived.HumanConfidence and derived.HumanConfidenceSource where the
+// configured list lacks either, even where the configured list is empty,
+// because the cloud service needs a call with a License Key to name its
+// Properties. The names are added to the form only, so the report of
+// Properties not returned is still made for the configured list alone. With no kept transaction, or no License
 // Key, the sealed result is not sent and is not redeemed. A
 // HumanConfidenceEvidence value that is empty or only white space is not a
 // sealed result, takes no transaction and is not sent. A value named
@@ -763,10 +769,14 @@ func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, bool) {
 		redeems = redeems && e.HasLicenseKey()
 	}
 	values := e.requestedProperties
-	if redeems && !slices.ContainsFunc(values, func(name string) bool {
-		return strings.EqualFold(name, humanConfidenceProperty)
-	}) {
-		values = append(slices.Clip(values), humanConfidenceProperty)
+	if redeems {
+		for _, added := range redeemedProperties {
+			if !slices.ContainsFunc(values, func(name string) bool {
+				return strings.EqualFold(name, added)
+			}) {
+				values = append(slices.Clip(values), added)
+			}
+		}
 	}
 	if len(values) > 0 {
 		form.Set("values", strings.Join(values, ","))
@@ -860,6 +870,12 @@ const maxLoggedContentBytes = 512
 // it in its answer.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
 func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets []string) error {
+	if isRedirect(status) {
+		// The engine's client follows no redirect, so the answer is the
+		// redirect itself. Its content and its Location are left out.
+		return NewCloudResponseError(fmt.Sprintf("Cloud service at '%s' answered with "+
+			"a redirect, status code '%d', which is not followed.", url, status), status, headers)
+	}
 	if msgs := extractMessages(raw, "errors"); len(msgs) > 0 {
 		for i, msg := range msgs {
 			msgs[i] = hide(msg, secrets)
@@ -886,6 +902,17 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 				url, status, content), secrets), status, headers)
 	}
 	return nil
+}
+
+// isRedirect reports whether status asks the client to go to another
+// address, being 301, 302, 303, 307 or 308.
+func isRedirect(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
 }
 
 // logWarnings logs each entry of an answer's warnings array as a warning. It
