@@ -129,7 +129,7 @@ func (d *Data) Values(property string) ([]*ipi_interop.WeightedValue, error) {
 // the Properties the Engine was created with, reading them from the native
 // results the first time the Property is requested.
 func (d *Data) ValuesByIndex(index int) ([]*ipi_interop.WeightedValue, error) {
-	if d.results == nil {
+	if d.results == nil || d.Closed() {
 		return nil, ErrDataFreed
 	}
 	if values, ok := d.read[index]; ok {
@@ -164,8 +164,12 @@ func (d *Data) ValuesByIndex(index int) ([]*ipi_interop.WeightedValue, error) {
 // text. Either has no value, with a message, where the address has none. Any
 // other name is looked up in the values Set has stored, and gives an error
 // when it is not there. A Property of the Engine read after Free gives
-// ErrDataFreed.
+// ErrDataFreed. Once the Flow Data that held the Data is closed, every read
+// gives ErrDataFreed, including the values Set stored.
 func (d *Data) Get(propertyName string) (any, error) {
+	if d.Closed() {
+		return nil, ErrDataFreed
+	}
 	name, index, ok := d.property(propertyName)
 	if !ok {
 		return d.BaseAspectData.Get(propertyName)
@@ -210,7 +214,8 @@ func (d *Data) WeightedValues(
 // AsMap returns the values Set has stored with every Property of the Engine,
 // each under its name in lower case as Get gives it, reading from the native
 // results any Property not yet read. After Free, the Properties of the Engine
-// not yet read are left out.
+// not yet read are left out. Once the Flow Data that held the Data is closed,
+// it panics with an error that wraps core.ErrElementDataClosed.
 func (d *Data) AsMap() map[string]any {
 	m := d.BaseAspectData.AsMap()
 	if m == nil {
