@@ -53,7 +53,8 @@ fine against other versions, but additional caution should be applied.
   - *elements/translation* - Translates values using YAML translation sources.
   - *elements/derivedproperty* - Derives new properties from other elements' properties, following the rules in YAML or JSON scripts, such as HumanConfidence and IsGdpr.
 - **did** - Reads a 51Did, the 51Degrees identifier, and exposes each of its
-  fields by name.
+  fields by name. Its client verifies a 51Did with the remote server and
+  redeems a sealed creator context result.
 - **web** - The `net/http` web integration (middleware and intercepted endpoints).
 
 ## Installation
