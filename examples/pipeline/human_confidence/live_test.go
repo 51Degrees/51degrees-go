@@ -119,10 +119,13 @@ func TestLiveBespokeKeyGetsSourcePassive(t *testing.T) {
 	if derived["humanconfidencesource"] != "Passive" {
 		t.Errorf("a request with no browser tests is passive, got %v", derived)
 	}
-	switch derived["humanconfidence"] {
-	case "High", "Medium", "Low":
-	default:
-		t.Errorf("a passive level is one of the plain levels, got %v", derived)
+	// A call with a Resource Key alone comes through the browser route, so
+	// HumanConfidence is a sealed result, never a plain level.
+	sealed, _ := derived["humanconfidence"].(string)
+	switch strings.TrimSpace(sealed) {
+	case "", "High", "Medium", "Low", "Unknown":
+		t.Errorf("a Resource Key call gets HumanConfidence as a sealed "+
+			"result, got %v", derived)
 	}
 }
 
