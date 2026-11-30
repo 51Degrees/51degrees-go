@@ -29,8 +29,9 @@ import (
 )
 
 // The README says what the code comments say about sharing a Flow Data and
-// its Element Data: who writes Element Data, that Close returns it to a pool,
-// that a reference kept after Close is not supported, that the web middleware
+// its Element Data: who writes Element Data, that Close returns its values to
+// a pool, that a read through a reference kept after Close gives an error and
+// never another request's values, that the web middleware
 // closes the Flow Data when the request ends, that a late write panics, and
 // that Element Data reading native results takes no lock.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md#element-data
@@ -44,8 +45,9 @@ func TestTheReadmeSaysHowElementDataIsWrittenAndReused(t *testing.T) {
 	for _, want := range []string{
 		"written only by the Flow Element that provides it",
 		"`FlowData.Close`",
-		"returns its Element Data to a pool",
-		"Keeping a reference to Element Data after its Flow Data is closed is not supported",
+		"returns the values of its Element Data to a pool",
+		"returns an error that wraps `core.ErrElementDataClosed`",
+		"never reads another request's values",
 		"closes the Flow Data when the request ends",
 		"panics with `core.ErrFlowDataFinished`",
 		"panics with `core.ErrElementDataFinished`",
