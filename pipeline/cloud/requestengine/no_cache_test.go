@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
 )
 
 // A result that holds a value made for the one request that asked for it,
@@ -73,5 +74,66 @@ func TestEachRequestReachesTheCloudServiceEvenWithTheSameEvidence(t *testing.T) 
 		t.Errorf("the cloud service was asked %d times for %d requests with "+
 			"the same Evidence, want %d, so an answer holding a value made "+
 			"for one request was served to another", got, requests, requests)
+	}
+}
+
+// A response made for one visitor is never stored in or served from a
+// cache. That is one carrying a sealed Human Confidence result, the browser
+// tests' script or a 51Did, or one for a request carrying a session id,
+// sequence, JA4 or HTTP/2 settings. This engine meets that by never using a
+// cache, even one set with SetCache, so every request reaches the cloud
+// service whatever its answer holds.
+func TestACacheSetOnTheEngineIsNeverUsed(t *testing.T) {
+	answers := map[string]string{
+		"a sealed Passive result": `{"derived":{"humanconfidence":` +
+			`"AKZrUdpSyCDDBb1gSk3W2frqVWk7faTkj2jZx",` +
+			`"humanconfidencesource":"Passive"}}`,
+		"an unsealed Active value": `{"derived":{"humanconfidence":"High",` +
+			`"humanconfidencesource":"Active"}}`,
+		"a null value": `{"derived":{"humanconfidence":null,` +
+			`"humanconfidencenullreason":"No Human Confidence."}}`,
+		"a blank value":             `{"derived":{"humanconfidence":" "}}`,
+		"the browser tests' script": `{"browserderived":{"browsertestsjavascript":"run();"}}`,
+		"a 51Did":                   `{"fodid":{"idprobglobal":"AQID"}}`,
+		"nothing for one visitor":   `{"device":{"ismobile":true}}`,
+	}
+	for name, body := range answers {
+		t.Run(name, func(t *testing.T) {
+			cs := &cloudServer{jsonBody: body}
+			srv := httptest.NewServer(cs.handler())
+			defer srv.Close()
+			e := buildEngine(t, srv)
+			e.SetCache(cache.NewLRUCache(cache.DefaultSize, 0))
+			p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			defer p.Close()
+
+			const requests = 2
+			for i := 0; i < requests; i++ {
+				fd := p.CreateFlowData()
+				fd.AddEvidence("header.user-agent", "the same User-Agent every time")
+				if err := fd.Process(); err != nil {
+					t.Fatalf("request %d: %v", i+1, err)
+				}
+				data, err := fd.Get(DataKey)
+				if err != nil {
+					t.Fatalf("request %d gave no cloud data: %v", i+1, err)
+				}
+				cloudData, ok := data.(*CloudRequestData)
+				if !ok {
+					t.Fatalf("request %d gave %T, want a *CloudRequestData", i+1, data)
+				}
+				if answer, err := cloudData.Response(); err != nil || answer != body {
+					t.Fatalf("request %d gave %q, %v, want %q", i+1, answer, err, body)
+				}
+			}
+			if got := cs.jsonRequests.Load(); got != requests {
+				t.Errorf("the cloud service was asked %d times for %d requests "+
+					"with the same Evidence, want %d, so a cache stood in for it",
+					got, requests, requests)
+			}
+		})
 	}
 }
