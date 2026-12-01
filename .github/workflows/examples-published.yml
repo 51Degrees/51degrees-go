@@ -8,10 +8,10 @@ name: Examples vs Published Modules
 # resolves to anything but its latest release from the proxy. The on-premise
 # modules build their C code from the sources in the published module.
 #
-# The tests read the free data files, which the shared fetch-assets step gets
-# and keeps in the Actions cache for the day, and the Enterprise and TAC files
-# the other builds use. A missing data file or key is an error, and so is a
-# run in which no test ran.
+# The tests read the free data files and the Enterprise and TAC files the
+# other builds use, all restored from the one shared copy that common-ci's
+# Nightly Shared Assets workflow downloads each day. A missing data file or
+# key is an error, and so is a run in which no test ran.
 
 on:
   workflow_dispatch:
@@ -82,26 +82,21 @@ jobs:
           path: data
           persist-credentials: false
 
-      - name: Fetch the free data files
+      # One step, so the shared copy is downloaded once. The IP Intelligence
+      # and mixed examples' tests read the Enterprise and TAC files, as in the
+      # other builds, which are licensed and so decrypted with
+      # CACHE_ENCRYPTION_KEY.
+      - name: Restore the data files
         uses: 51Degrees/common-ci/actions/fetch-assets@main
+        env:
+          CACHE_ENCRYPTION_KEY: ${{ secrets.CACHE_ENCRYPTION_KEY }}
         with:
-          cache: true
           assets: |
             51Degrees-LiteV4.1.hash
             20000 Evidence Records.yml
             51Degrees-LiteIpiV41.ipi
             51Degrees-IPIV4AsnIpiV41.ipi
             ip-intelligence-evidence.yml
-
-      # The IP Intelligence and mixed examples' tests read the Enterprise and
-      # TAC files, as in the other builds. They come from the Distributor with
-      # the license key, and are licensed, so they are not cached.
-      - name: Fetch the licensed data files
-        uses: 51Degrees/common-ci/actions/fetch-assets@main
-        env:
-          _51DEGREES_LICENSE_KEY: ${{ secrets.LICENSE_KEY_V4TAC_IPIV4ENTERPRISE }}
-        with:
-          assets: |
             51Degrees-EnterpriseIpiV41.ipi
             TAC-HashV41.hash
 
