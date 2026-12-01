@@ -88,10 +88,12 @@ func TestACacheSetOnTheEngineIsNeverUsed(t *testing.T) {
 		"a sealed Passive result": `{"derived":{"humanconfidence":` +
 			`"AKZrUdpSyCDDBb1gSk3W2frqVWk7faTkj2jZx",` +
 			`"humanconfidencesource":"Passive"}}`,
+		// HumanConfidence's values are High, Medium and Low, so Unknown is
+		// a sealed result.
+		"Unknown, a sealed result": `{"derived":{"humanconfidence":"Unknown",` +
+			`"humanconfidencesource":"Passive"}}`,
 		"an unsealed Active value": `{"derived":{"humanconfidence":"High",` +
 			`"humanconfidencesource":"Active"}}`,
-		"an Unknown value": `{"derived":{"humanconfidence":"Unknown",` +
-			`"humanconfidencesource":"Passive"}}`,
 		"a null value": `{"derived":{"humanconfidence":null,` +
 			`"humanconfidencenullreason":"No Human Confidence."}}`,
 		"a blank value":             `{"derived":{"humanconfidence":" "}}`,
