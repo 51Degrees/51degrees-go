@@ -24,15 +24,19 @@ package main
 
 // Live tests of a passive call like the example's, against the staging cloud
 // named by CLOUD_STAGING_ENDPOINT, because the production cloud does not
-// serve HumanConfidenceSource or a passive level other than Unknown yet. The
-// request sends a browser's User-Agent and names HumanConfidence and
+// serve HumanConfidenceSource or seal a Resource Key call yet. The request
+// sends a browser's User-Agent and names HumanConfidence and
 // HumanConfidenceSource, so the answer carries both whatever the key's own
-// property list holds. A test without its endpoint or key skips and names
-// the variable it needs. Failure messages hide the key, the staging API base
-// and its host.
+// property list holds. A call that presents a Resource Key is the browser's
+// route, so the cloud seals HumanConfidence. Only a call with a License Key
+// valid for Human Confidence gets High, Medium or Low itself. A test without
+// its endpoint or key skips and names the variable it needs. Failure
+// messages hide the key, the staging API base, its host and any sealed
+// result.
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -114,15 +118,40 @@ func livePassive(t *testing.T, keyName string) map[string]any {
 	return answer.Derived
 }
 
+// levels holds the values HumanConfidence takes as a level. Any other text
+// is a sealed result.
+var levels = map[string]bool{"High": true, "Medium": true, "Low": true}
+
+// isSealed reports whether value is a sealed result, being text that is not
+// blank and not a level.
+func isSealed(value any) bool {
+	text, ok := value.(string)
+	return ok && strings.TrimSpace(text) != "" && !levels[text]
+}
+
+// describe gives the two properties for a failure message, with a sealed
+// result shown by its length only.
+func describe(derived map[string]any) string {
+	level := fmt.Sprintf("%v", derived["humanconfidence"])
+	if isSealed(derived["humanconfidence"]) {
+		level = fmt.Sprintf("a sealed result of %d characters", len(level))
+	}
+	return fmt.Sprintf("humanconfidencesource %v, humanconfidence %s",
+		derived["humanconfidencesource"], level)
+}
+
+// The Bespoke key gets the source. The call presents a Resource Key, so
+// HumanConfidence is sealed, and the source is Passive as no browser tests
+// ran.
 func TestLiveBespokeKeyGetsSourcePassive(t *testing.T) {
 	derived := livePassive(t, stagingBespokeKeyVariable)
 	if derived["humanconfidencesource"] != "Passive" {
-		t.Errorf("a request with no browser tests is passive, got %v", derived)
+		t.Errorf("a request with no browser tests is passive, got %s",
+			describe(derived))
 	}
-	switch derived["humanconfidence"] {
-	case "High", "Medium", "Low":
-	default:
-		t.Errorf("a passive level is one of the plain levels, got %v", derived)
+	if !isSealed(derived["humanconfidence"]) {
+		t.Errorf("a Resource Key call gets a sealed result, got %s",
+			describe(derived))
 	}
 }
 
@@ -150,5 +179,30 @@ func TestRedactorHidesTheAddressAndTheKey(t *testing.T) {
 		`dial tcp: lookup <` + stagingEndpointVariable + ` host>: no such host`
 	if got != want {
 		t.Errorf("the redacted error is %q, want %q", got, want)
+	}
+}
+
+// A level, a blank value or no value is not a sealed result. Other text is.
+func TestIsSealedTellsALevelFromASealedResult(t *testing.T) {
+	for _, value := range []any{"High", "Medium", "Low", "", " ", nil, 3} {
+		if isSealed(value) {
+			t.Errorf("%v is taken as a sealed result", value)
+		}
+	}
+	if !isSealed("opaque-text") {
+		t.Error("text that is not a level is not taken as a sealed result")
+	}
+}
+
+// A failure message shows a sealed result by its length, not its text.
+func TestDescribeHidesASealedResult(t *testing.T) {
+	got := describe(map[string]any{
+		"humanconfidencesource": "Passive", "humanconfidence": "opaque-text"})
+	if strings.Contains(got, "opaque-text") {
+		t.Errorf("the message shows the sealed result, %q", got)
+	}
+	got = describe(map[string]any{"humanconfidence": "Low"})
+	if !strings.Contains(got, "Low") {
+		t.Errorf("the message hides a level, %q", got)
 	}
 }
