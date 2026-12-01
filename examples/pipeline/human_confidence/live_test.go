@@ -24,8 +24,8 @@ package main
 
 // Live tests of a passive call like the example's, against the staging cloud
 // named by CLOUD_STAGING_ENDPOINT, because the production cloud does not
-// serve HumanConfidenceSource or a passive level other than Unknown yet. The
-// request sends a browser's User-Agent and names HumanConfidence and
+// serve HumanConfidenceSource or a passive level yet. A level is High, Medium
+// or Low, and Unknown is not one. The request sends a browser's User-Agent and names HumanConfidence and
 // HumanConfidenceSource, so the answer carries both whatever the key's own
 // property list holds. A test without its endpoint or key skips and names
 // the variable it needs. Failure messages hide the key, the staging API base

@@ -36,7 +36,7 @@ The live Human Confidence tests read `_51DEGREES_RESOURCE_KEY_BASIC` as well, ag
 
 ## Names only CI uses
 
-The live Human Confidence tests in `examples/pipeline/human_confidence/live_test.go` check what the production cloud does not serve yet, being `HumanConfidenceSource` and a passive level other than `Unknown`, so they call the staging cloud. They read the two names below, with `_51DEGREES_RESOURCE_KEY_BASIC` for a key outside the Bespoke product, and skip when a name is not set. No customer sets these names, so they have no `_51DEGREES_` prefix. common-ci passes on only `_51DEGREES_` names, so only `.github/workflows/cloud-human-confidence.yml` sets them, and that workflow fails when a name is empty or a test is skipped. The tests move back to `_51DEGREES_CLOUD_ENDPOINT` once the production cloud serves these.
+The live Human Confidence tests in `examples/pipeline/human_confidence/live_test.go` check what the production cloud does not serve yet, being `HumanConfidenceSource` and a passive level, which is `High`, `Medium` or `Low` and never `Unknown`, so they call the staging cloud. They read the two names below, with `_51DEGREES_RESOURCE_KEY_BASIC` for a key outside the Bespoke product, and skip when a name is not set. No customer sets these names, so they have no `_51DEGREES_` prefix. common-ci passes on only `_51DEGREES_` names, so only `.github/workflows/cloud-human-confidence.yml` sets them, and that workflow fails when a name is empty or a test is skipped. The tests move back to `_51DEGREES_CLOUD_ENDPOINT` once the production cloud serves these.
 
 | Name | Holds | Kind |
 | --- | --- | --- |

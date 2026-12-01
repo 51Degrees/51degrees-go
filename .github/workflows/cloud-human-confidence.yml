@@ -3,8 +3,8 @@ name: Cloud Human Confidence Tests
 # Runs the Human Confidence example's live tests
 # (examples/pipeline/human_confidence/live_test.go) against the staging
 # cloud, because the production cloud does not serve HumanConfidenceSource
-# or a passive level other than Unknown yet. The Bespoke key's answer carries
-# Passive and a plain level. The Basic key's answer carries the source as
+# or a passive level yet. The Bespoke key's answer carries Passive and a
+# plain level, being High, Medium or Low. The Basic key's answer carries the source as
 # null, with a reason.
 #
 # CLOUD_STAGING_ENDPOINT, the staging cloud's API base, is an organization
