@@ -1,9 +1,3 @@
-param (
-    [string]$DeviceDetection,
-    [string]$DeviceDetectionUrl,
-    [string]$IpIntelligence,
-    [string]$IpIntelligenceUrl
-)
 $ErrorActionPreference = "Stop"
 
 . $PSScriptRoot/products.ps1
@@ -23,7 +17,7 @@ $Data = Join-Path $RepoPath "cxx/data"
 # Intelligence also needs the small Asn data file for its reload tests.
 $Assets = @()
 if ($Products -contains 'device-detection') {
-    $Assets += "51Degrees-LiteV4.1.hash", "20000 User Agents.csv", "20000 Evidence Records.yml"
+    $Assets += "51Degrees-LiteV4.1.hash", "20000 Evidence Records.yml"
 }
 if ($Products -contains 'device-detection' -or $Products -contains 'ip-intelligence') {
     $Assets += "51Degrees-EnterpriseIpiV41.ipi", "ip-intelligence-evidence.yml", "TAC-HashV41.hash"
@@ -39,10 +33,11 @@ if (!$Assets) {
 }
 
 # The assets are kept in ./assets, which the run caches once, so a test job
-# restores them rather than downloading them.
-./steps/fetch-assets.ps1 -Assets $Assets `
-    -DeviceDetection:$DeviceDetection -DeviceDetectionUrl:$DeviceDetectionUrl `
-    -IpIntelligence:$IpIntelligence -IpIntelligenceUrl:$IpIntelligenceUrl
+# restores them rather than downloading them. The shared step downloads the
+# Enterprise IP Intelligence and TAC data files from the Distributor with
+# _51DEGREES_LICENSE_KEY, which common-ci puts into the environment before
+# this runs, and fails naming that variable when it is not set.
+./steps/fetch-assets.ps1 -Assets $Assets
 
 # The examples default to the free Lite data files in cxx/data, and an example
 # downloads a file when it is missing, so the assets are linked there.
@@ -73,7 +68,7 @@ if ($Products -contains 'ip-intelligence') {
 # module folder.
 if ($Products -contains 'device-detection') {
     foreach ($folder in (Get-ProductPath $RepoPath 'device-detection'), (Join-Path $RepoPath 'examples/device-detection')) {
-        foreach ($asset in "51Degrees-LiteV4.1.hash", "20000 User Agents.csv", "20000 Evidence Records.yml") {
+        foreach ($asset in "51Degrees-LiteV4.1.hash", "20000 Evidence Records.yml") {
             New-Item -ItemType SymbolicLink -Force -Target "$PWD/assets/$asset" `
                 -Path (Join-Path $folder $asset) | Out-Null
         }
