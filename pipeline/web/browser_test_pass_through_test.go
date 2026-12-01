@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 )
@@ -89,6 +90,29 @@ func (c *recordingCloud) sent() []url.Values {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]url.Values(nil), c.forms...)
+}
+
+// How long sentAtLeast waits for a data request to reach the stand-in cloud,
+// and how often it looks.
+const (
+	sentWaitSeconds      = 10
+	sentPollMilliseconds = 5
+)
+
+// sentAtLeast gives every form the stand-in cloud holds once it holds want,
+// or once sentWaitSeconds have passed. The Cloud Request Engine starts its
+// request without waiting for the answer, and the stand-in lists no
+// products, so nothing in the page's response reads the answer and the
+// request can reach the cloud after that response has been sent.
+func (c *recordingCloud) sentAtLeast(want int) []url.Values {
+	deadline := time.Now().Add(sentWaitSeconds * time.Second)
+	for {
+		sent := c.sent()
+		if len(sent) >= want || time.Now().After(deadline) {
+			return sent
+		}
+		time.Sleep(sentPollMilliseconds * time.Millisecond)
+	}
 }
 
 // passThroughServer serves the web integration over a Pipeline holding a
@@ -166,7 +190,7 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 	req, _ := http.NewRequest(http.MethodGet,
 		srv.URL+DefaultJavaScriptURL+"?"+supplied().Encode(), nil)
 	script := send(t, srv, req)
-	sent := cloud.sent()
+	sent := cloud.sentAtLeast(1)
 	if len(sent) != 1 {
 		t.Fatalf("the page made %d cloud requests, want 1", len(sent))
 	}
@@ -198,7 +222,7 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "51D_BrowserTests", Value: url.QueryEscape(answers)})
 	send(t, srv, req)
-	sent = cloud.sent()
+	sent = cloud.sentAtLeast(2)
 	if len(sent) != 2 {
 		t.Fatalf("the callback made %d cloud requests in all, want 2", len(sent))
 	}
