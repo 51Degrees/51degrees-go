@@ -179,19 +179,19 @@ Engine's Element Data must not share a parallel group with any of these
 Flow Elements that also reads it, and the other members of the group that
 read it must all take the same lock.
 
-`FlowData.Close` returns its Element Data to a pool, to be used again by a
-later Flow Data. Call it once the Flow Data and its values are no longer
-needed. Keeping a reference to Element Data after its Flow Data is closed is
-not supported, as the instance may by then hold another request's values. The
-web middleware closes the Flow Data when the request ends, that is when the
-handler it wraps returns, so copy
-the values that work outliving the request needs before the handler returns.
-Put a time limit such as `http.TimeoutHandler` around the middleware, not
-inside it, because the handler that a time limit gives up on keeps running
-after the time limit has returned. Code still reading a closed Flow Data reads
-values that are gone or belong to another request, and a read that meets a
-write can end the program with a fatal error that `recover` does not catch. A
-custom Flow Element that gives the same Element Data to more than one Flow
+`FlowData.Close` returns the values of its Element Data to a pool, to be used
+again by a later Flow Data. Call it once the Flow Data and its values are no
+longer needed. After that, a read of the Element Data, or of the Flow Data,
+returns an error that wraps `core.ErrElementDataClosed`, and `AsMap` panics
+with one. The on-premise Device Detection and IP Intelligence data return
+their own `ErrDataFreed`. A reference kept after Close never reads another
+request's values, even while another goroutine closes the Flow Data. The web
+middleware closes the Flow Data when the request ends, that is when the
+handler it wraps returns, so copy the values that work outliving the request
+needs before the handler returns. Put a time limit such as
+`http.TimeoutHandler` around the middleware, not inside it, because the
+handler that a time limit gives up on keeps running after the time limit has
+returned, and its reads then fail. A custom Flow Element that gives the same Element Data to more than one Flow
 Data, or keeps it across requests, marks it with `core.MarkShared`, so it never
 goes back to a pool.
 

@@ -93,10 +93,10 @@ type FlowData interface {
 	// Element Data back to the pools it came from, and leaves the Flow Data
 	// holding none. Element Data that a cache holds is neither closed nor
 	// pooled. Call it once the Flow Data and its Element Data are no longer
-	// needed. Keeping a reference to the Element Data after Close is not
-	// supported, because a pool may give the instance to another request, and
-	// nothing checks for it. A closed Flow Data cannot be processed, and a
-	// second Close does nothing. It returns the errors the Element Data gave
+	// needed. A read of the Element Data after Close gives an error that
+	// wraps ErrElementDataClosed, as does Get on the closed Flow Data, so a
+	// kept reference never reads another request's values. A closed Flow Data
+	// cannot be processed, and a second Close does nothing. It returns the errors the Element Data gave
 	// when closed, joined, or nil.
 	// See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/resource-cleanup.md?plain=1#L87-L101
 	Close() error
@@ -129,7 +129,7 @@ type flowData struct {
 
 	started  atomic.Bool
 	finished atomic.Bool
-	closed   bool
+	closed   atomic.Bool
 	// parallel counts the parallel groups running, whose members add their
 	// errors under errMu.
 	parallel atomic.Int32
@@ -225,6 +225,9 @@ func (fd *flowData) Pipeline() Pipeline { return fd.pipeline }
 func (fd *flowData) Get(elementDataKey string) (ElementData, error) {
 	if !fd.isStarted() {
 		return nil, ErrNotProcessed
+	}
+	if fd.closed.Load() {
+		return nil, fmt.Errorf("cannot get '%s': %w", elementDataKey, ErrElementDataClosed)
 	}
 	n := fd.head.Load().find(lower(elementDataKey))
 	if n == nil {
@@ -330,21 +333,22 @@ func (fd *flowData) markFinished() {
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L13
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L112
 func (fd *flowData) Close() error {
-	if fd.closed {
+	if !fd.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	fd.closed = true
 	fd.started.Store(true)
 	fd.finished.Store(true)
 	var errs []error
 	for n := fd.head.Load(); n != nil; n = n.next {
+		// The Element Data is closed for reading before its own Close frees
+		// anything, so a reader meets ErrElementDataClosed first.
+		if p, ok := n.data.(pooled); ok {
+			p.release()
+		}
 		if c, ok := n.data.(io.Closer); ok && !isShared(n.data) {
 			if err := c.Close(); err != nil {
 				errs = append(errs, err)
 			}
-		}
-		if p, ok := n.data.(pooled); ok {
-			p.release()
 		}
 	}
 	fd.head.Store(nil)
@@ -429,6 +433,9 @@ func Get[T ElementData](fd FlowData) (T, error) {
 	var zero T
 	if !fd.isStarted() {
 		return zero, ErrNotProcessed
+	}
+	if f := baseFlowData(fd); f != nil && f.closed.Load() {
+		return zero, fmt.Errorf("cannot get element data: %w", ErrElementDataClosed)
 	}
 	var found T
 	matches := 0

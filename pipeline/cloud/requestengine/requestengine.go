@@ -114,6 +114,9 @@ func (d *CloudRequestData) AddedToFlowData(fd core.FlowData, key string, data co
 // finished reaches only the reader, because nothing can be added then.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/pipeline-elements/cloud-request-engine.md?plain=1#L364-L382
 func (d *CloudRequestData) Response() (string, error) {
+	if d.Closed() {
+		return "", fmt.Errorf("cannot get '%s': %w", JSONResponseProperty, core.ErrElementDataClosed)
+	}
 	t := d.task
 	if t == nil {
 		if d.failed {
