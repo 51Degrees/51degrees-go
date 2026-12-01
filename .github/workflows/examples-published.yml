@@ -1,0 +1,133 @@
+name: Examples vs Published Modules
+
+# Runs every example's tests against the modules on the Go module proxy, each
+# at its latest release, as a customer's code takes them. The examples are
+# taken from the tag of that release, so they match the released code. Only
+# the examples and the script are checked out, without the module sources or
+# the cxx submodule, and the script fails when a module of this repository
+# resolves to anything but its latest release from the proxy. The on-premise
+# modules build their C code from the sources in the published module.
+#
+# The tests read the free data files, which the shared fetch-assets step gets
+# and keeps in the Actions cache for the day, and the Enterprise and TAC files
+# the other builds use. A missing data file or key is an error, and so is a
+# run in which no test ran.
+
+on:
+  workflow_dispatch:
+  # After each publish, from this side so the Publish workflow is unchanged.
+  # The nightly pipeline publishes as well.
+  workflow_run:
+    workflows: [Publish, Nightly Pipeline]
+    types: [completed]
+  pull_request:
+    paths:
+      - '.github/workflows/examples-published.yml'
+      - 'ci/test-examples-against-published.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    name: examples vs published modules
+    # A failed publish released nothing new. A pull request from a fork has
+    # no secrets, so the job does not run there.
+    if: >-
+      (github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success') &&
+      (github.event_name != 'pull_request' ||
+      !github.event.pull_request.head.repo.fork)
+    runs-on: ubuntu-latest
+    env:
+      GOFLAGS: -mod=mod
+      GOWORK: 'off'
+    steps:
+      - name: Check out the script
+        uses: actions/checkout@v4
+        with:
+          path: script
+          persist-credentials: false
+          sparse-checkout: ci/test-examples-against-published.ps1
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      # The newest module release on the proxy, as its tag.
+      - name: Find the latest release
+        id: release
+        shell: pwsh
+        run: |
+          $tag = ./script/ci/test-examples-against-published.ps1 -ReleaseTag
+          Write-Host "Latest release tag $tag"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Check out the examples of that release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          path: release
+          persist-credentials: false
+          sparse-checkout: examples
+
+      # The data repository lists the free data files. The examples run with
+      # no settings look for them there.
+      - name: Check out the data repository
+        uses: actions/checkout@v4
+        with:
+          repository: 51Degrees/data
+          path: data
+          persist-credentials: false
+
+      - name: Fetch the free data files
+        uses: 51Degrees/common-ci/actions/fetch-assets@main
+        with:
+          cache: true
+          assets: |
+            51Degrees-LiteV4.1.hash
+            20000 Evidence Records.yml
+            51Degrees-LiteIpiV41.ipi
+            51Degrees-IPIV4AsnIpiV41.ipi
+            ip-intelligence-evidence.yml
+
+      # The IP Intelligence and mixed examples' tests read the Enterprise and
+      # TAC files, as in the other builds. They come from the Distributor with
+      # the license key, and are licensed, so they are not cached.
+      - name: Fetch the licensed data files
+        uses: 51Degrees/common-ci/actions/fetch-assets@main
+        env:
+          _51DEGREES_LICENSE_KEY: ${{ secrets.LICENSE_KEY_V4TAC_IPIV4ENTERPRISE }}
+        with:
+          assets: |
+            51Degrees-EnterpriseIpiV41.ipi
+            TAC-HashV41.hash
+
+      # The cloud examples' tests skip without their keys, so a missing one
+      # fails here rather than letting them pass unchecked. The names are
+      # those the examples of recent releases read.
+      - name: Test the examples against the published modules
+        shell: pwsh
+        env:
+          _51DEGREES_RESOURCE_KEY: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
+          _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
+          _51DEGREES_RESOURCE_KEY_BASIC: ${{ secrets._51DEGREES_RESOURCE_KEY_BASIC }}
+          _51DEGREES_CLOUD_ENDPOINT: ${{ vars._51DEGREES_CLOUD_ENDPOINT }}
+          CLOUD_STAGING_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+          RESOURCE_KEY_BESPOKE_STAGING: ${{ secrets.RESOURCE_KEY_BESPOKE_STAGING }}
+        run: |
+          $names = '_51DEGREES_RESOURCE_KEY_BESPOKE', '_51DEGREES_RESOURCE_KEY_BASIC',
+            'CLOUD_STAGING_ENDPOINT', 'RESOURCE_KEY_BESPOKE_STAGING'
+          $missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing) {
+            Write-Host "::error::$($missing -join ', ') not available to this workflow."
+            exit 1
+          }
+          if (-not $env:_51DEGREES_CLOUD_ENDPOINT) {
+            Remove-Item Env:_51DEGREES_CLOUD_ENDPOINT
+          }
+          ./script/ci/test-examples-against-published.ps1 `
+            -Examples release/examples -Assets assets -DataRepository data `
+            -WorkFolder "$env:RUNNER_TEMP/examples"
