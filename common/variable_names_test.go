@@ -76,19 +76,22 @@ var (
 // system define, which are read and set as each requires.
 var platform = map[string]bool{
 	"CI": true, "PATH": true, "GOWORK": true, "GOPRIVATE": true,
-	"CGO_ENABLED": true, "CGO_CFLAGS": true, "GIT_CONFIG_COUNT": true,
-	"PSModulePath": true, "ProgramFiles": true,
+	"GOFLAGS": true, "CGO_ENABLED": true, "CGO_CFLAGS": true,
+	"GIT_CONFIG_COUNT": true, "PSModulePath": true, "ProgramFiles": true,
 }
 
 // platformPrefixes start the names GitHub defines, and the numbered names
 // Git reads its settings from.
-var platformPrefixes = []string{"GITHUB_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
+var platformPrefixes = []string{
+	"GITHUB_", "RUNNER_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_",
+}
 
 // ciOnly holds the names only CI uses. No customer sets them, so they have
 // no _51DEGREES_ prefix, and each name says what it holds. The list holds
 // them too, under its heading for names only CI uses.
 var ciOnly = map[string]bool{
 	"CLOUD_STAGING_ENDPOINT": true, "RESOURCE_KEY_BESPOKE_STAGING": true,
+	"CACHE_ENCRYPTION_KEY": true,
 }
 
 // use is a variable named on a line of a file.

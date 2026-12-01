@@ -43,6 +43,12 @@ The live Human Confidence tests in `examples/pipeline/human_confidence/live_test
 | `CLOUD_STAGING_ENDPOINT` | The staging cloud's API base, ending `/api/v4/` | An organization variable |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Resource Key with the Bespoke product that the staging cloud knows | An organization secret |
 
+`.github/workflows/examples-published.yml` also sets the name below for common-ci's fetch-assets step, which restores the data files from the one shared copy that common-ci's Nightly Shared Assets workflow downloads each day.
+
+| Name | Holds | Kind |
+| --- | --- | --- |
+| `CACHE_ENCRYPTION_KEY` | The key that decrypts the licensed data files in common-ci's shared copy | An organization secret |
+
 ## Names a test sets for itself
 
 | Name | Holds |
