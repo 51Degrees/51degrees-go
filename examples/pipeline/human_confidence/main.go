@@ -30,8 +30,8 @@
 //     HumanConfidence from the answer.
 //  2. Active. The page loads the 51Degrees client script. When the script
 //     completes, HumanConfidenceSource is Active and HumanConfidence holds
-//     a sealed value the browser can't read.
-//  3. Redeem. The page hands the sealed value to this server, which sends
+//     a sealed result the browser can't read.
+//  3. Redeem. The page hands the sealed result to this server, which sends
 //     it as sealedResult with the License Key to hc/redeem and returns the
 //     cloud's answer as it is. The answer's status says whether the redeem
 //     succeeded. The License Key stays on this server.
@@ -266,8 +266,8 @@ func (e *example) passive(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// redeem sends the sealed value with the License Key to the cloud and
-// returns its answer unchanged. The sealed value goes as sealedResult, the
+// redeem sends the sealed result with the License Key to the cloud and
+// returns its answer unchanged. The sealed result goes as sealedResult, the
 // name the cloud reads, and again as value, the name earlier cloud releases
 // read, so the example works against either.
 func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
@@ -295,7 +295,7 @@ func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, response.Body)
 }
 
-// sealedResultFrom gives the sealed value the page sent, as sealedResult or,
+// sealedResultFrom gives the sealed result the page sent, as sealedResult or,
 // from a page served before that name, as value. An empty field counts as
 // not sent, and sealedResult wins when the page sent both.
 func sealedResultFrom(r *http.Request) string {
