@@ -201,8 +201,8 @@ func (b *Builder) DiscoveryState() *DiscoveryState { return b.discovered }
 // request. A key or name that is empty or only whitespace counts as absent.
 // A 4xx answer to either request, such as for an invalid Resource Key, fails
 // the build with a *core.ConfigurationError wrapping the *CloudRequestError,
-// or the *CloudRequestErrors when the answer's errors array holds more than
-// one entry. A 429 is the exception, as it means the service is limiting
+// which wraps a *CloudRequestErrors when the answer's errors array holds more
+// than one entry. A 429 is the exception, as it means the service is limiting
 // the rate of requests for now (RFC 6585 section 4).
 // Any other failure, a 429 included, is logged as a warning and the build
 // completes, and the engine fetches what is missing on first use.

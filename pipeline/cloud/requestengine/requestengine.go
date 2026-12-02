@@ -625,8 +625,9 @@ func (e *CloudRequestEngine) setCommonHeaders(req *http.Request) {
 const maxLoggedContentBytes = 512
 
 // checkResponse implements the error scenarios required of cloud HTTP requests.
-// An errors array holding more than one entry gives one error for each, held
-// together in a CloudRequestErrors.
+// An errors array holding more than one entry gives one CloudRequestError
+// whose message joins them, wrapping a CloudRequestErrors that holds one
+// error for each.
 // The License Key is masked in each message, as the cloud service may write
 // it in its answer.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
