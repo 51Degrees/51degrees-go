@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx 163f928162b622ae5630520d8e649fee7cc30a7f by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 4918ab925ec88046c85d396664c56e416b67c2c7 by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -6041,7 +6041,9 @@ typedef struct fiftyone_degrees_resource_manager_t {
  * to manage access to.
  * The resourceHandle parameter must point to the handle within the resource
  * under management so that the handle can be assigned to the resource before
- * the resource is placed under management.
+ * the resource is placed under management. If there is not enough memory for
+ * the handle, the handle is set to NULL, the manager has no active handle,
+ * and the resource stays with the caller.
  *
  * @param manager the resource manager to initialise with the resource
  * @param resource pointer to the resource which the manager should manage
@@ -6058,7 +6060,8 @@ EXTERNAL void fiftyoneDegreesResourceManagerInit(
 /**
  * Frees any data associated with the manager and releases the manager. The
  * resource, and the memory of a handle still in use, are freed when the last
- * use is released. It must not run at the same time as
+ * use is released. It allocates no memory, and leaves the manager with no
+ * active handle. It must not run at the same time as
  * #fiftyoneDegreesResourceHandleIncUse or #fiftyoneDegreesResourceReplace
  * for the same manager, and neither may be called after it.
  *
@@ -6103,7 +6106,8 @@ EXTERNAL int32_t fiftyoneDegreesResourceHandleGetUse(
  * not being used it will be freed. Otherwise it is left to the decrement 
  * function to free the resource when the usage count is zero. The memory of
  * the replaced handle itself, a few tens of bytes, is kept until the manager
- * is freed, because a thread can still be reading it.
+ * is freed, because a thread can still be reading it. If there is not enough
+ * memory for the new handle, it is set to NULL and the manager is unchanged.
  * @param manager the resource manager to initialise with the resource
  * @param newResource pointer to the resource which the manager should manage
  * access to
@@ -9299,9 +9303,10 @@ void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet);
  * @param initDataSet init method used to initialise the new data set from the
  * memory pointer provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -9332,9 +9337,10 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
  * @param initDataSet init method used to initialise the new data set from the
  * file provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
