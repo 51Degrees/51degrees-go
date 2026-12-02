@@ -66,6 +66,13 @@ type Builder struct {
 // cloud base endpoint when SetEndpoint is not used.
 const EnvCloudEndpoint = "_51DEGREES_CLOUD_ENDPOINT"
 
+// EnvCloudAPIURL names the same environment variable as EnvCloudEndpoint, so
+// code that reads or sets the endpoint variable through it sets the one the
+// builder reads.
+//
+// Deprecated: Use EnvCloudEndpoint.
+const EnvCloudAPIURL = EnvCloudEndpoint
+
 // NewBuilder creates a CloudRequestEngine builder with default endpoints and
 // recovery settings. The base endpoint is the _51DEGREES_CLOUD_ENDPOINT
 // environment variable when set, otherwise DefaultEndpoint, and SetEndpoint
