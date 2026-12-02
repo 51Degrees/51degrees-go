@@ -664,10 +664,11 @@ func (e *CloudRequestEngine) logWarnings(raw []byte) {
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#start-up-activity
 
 // discoverAtBuild makes both discovery requests in parallel, so the build
-// waits for one timeout at most. A 4xx answer to either is a configuration
-// error that no retry can fix, so it fails the build. Any other failure, being
-// the service unreachable, a timeout, a 5xx answer or a body that cannot be
-// read, is logged as a warning, and the first use retries what is missing.
+// waits for one timeout at most. A 4xx answer to either, other than a 429, is
+// a configuration error that no retry can fix, so it fails the build. Any
+// other failure, being the service unreachable, a timeout, a 429, a 5xx answer
+// or a body that cannot be read, is logged as a warning, and the first use
+// retries what is missing.
 func (e *CloudRequestEngine) discoverAtBuild() error {
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
@@ -690,10 +691,13 @@ func (e *CloudRequestEngine) discoverAtBuild() error {
 	return nil
 }
 
-// isDefinitive reports whether err is a 4xx answer from the cloud service.
+// isDefinitive reports whether err is a 4xx answer from the cloud service
+// other than a 429. A 429 means the service is limiting the rate of requests
+// for now (RFC 6585 section 4), so a later request can succeed.
 func isDefinitive(err error) bool {
 	var cre *CloudRequestError
-	return errors.As(err, &cre) && cre.StatusCode >= 400 && cre.StatusCode < 500
+	return errors.As(err, &cre) && cre.StatusCode >= 400 &&
+		cre.StatusCode < 500 && cre.StatusCode != http.StatusTooManyRequests
 }
 
 // retryDiscovery fetches whichever discovery result the build could not, and

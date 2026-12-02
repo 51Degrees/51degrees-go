@@ -195,9 +195,10 @@ func (b *Builder) DiscoveryState() *DiscoveryState { return b.discovered }
 // A 4xx answer to either request, such as for an invalid Resource Key, fails
 // the build with a *core.ConfigurationError wrapping the *CloudRequestError,
 // or the *CloudRequestErrors when the answer's errors array holds more than
-// one entry.
-// Any other failure is logged as a warning and the build completes, and the
-// engine fetches what is missing on first use.
+// one entry. A 429 is the exception, as it means the service is limiting
+// the rate of requests for now (RFC 6585 section 4).
+// Any other failure, a 429 included, is logged as a warning and the build
+// completes, and the engine fetches what is missing on first use.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#revised-design-eager-discovery-at-build-time-transient-failure-fallback
 func (b *Builder) Build() (*CloudRequestEngine, error) {
 	b.discovered = nil
