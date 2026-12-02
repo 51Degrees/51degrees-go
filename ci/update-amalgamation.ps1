@@ -11,6 +11,9 @@ with the cxx commit it was made from, and its release when the commit is one.
 With -Check, nothing is written, and the script fails if a committed file
 differs from what it would generate. Line endings are not compared.
 
+The generated files keep the line endings of the cxx files they are made
+from, so on Windows check cxx out with core.autocrlf set to false.
+
 Needs awk, which Git for Windows provides.
 
 .EXAMPLE
@@ -63,7 +66,9 @@ try {
     foreach ($output in $outputs.Keys) {
         $generated = [System.IO.Path]::GetTempFileName()
         try {
-            & $awk -f ci/amalgamate.awk @($outputs[$output]) > $generated
+            # BINMODE=3 stops awk on Windows removing carriage returns from
+            # what it reads and writes. Other awks ignore the variable.
+            & $awk -v BINMODE=3 -f ci/amalgamate.awk @($outputs[$output]) > $generated
             $text = $header + "`n" + [System.IO.File]::ReadAllText($generated)
         } finally {
             Remove-Item $generated
