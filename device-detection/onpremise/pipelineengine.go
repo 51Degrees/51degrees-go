@@ -42,8 +42,8 @@ import (
 // each Flow Data and adds the DeviceData ProcessData gives under DataKey.
 // That DeviceData reads each Property from the native results only when it
 // is requested, and holds them until it is released. Closing the Flow Data
-// releases them at once, as the web middleware does when a request ends, and
-// so does Close on the DeviceData. A finalizer releases them once nothing
+// releases them at once, as does core.CloseResources, which the web
+// middleware calls when a request ends, and so does Close on the DeviceData. A finalizer releases them once nothing
 // holds the DeviceData, as a backstop. The engine takes no results
 // cache, because a cached DeviceData would be read after its release. Its
 // Property metadata lists the match metric Properties after the data

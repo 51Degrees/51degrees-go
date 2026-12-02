@@ -122,13 +122,16 @@ func FromContext(ctx context.Context) (core.FlowData, bool) {
 
 // Handler wraps next so that every request is processed by the Pipeline and the
 // resulting Flow Data is attached to the request context. The intercepted
-// endpoints are served directly and do not call next. The Flow Data is closed
-// when the request ends, which cleans up the Element Data that needs it, such
-// as Element Data holding native results, and gives the values of its Element
-// Data back to the pools. A read of either after next returns gives an error
-// that wraps core.ErrElementDataClosed, so copy what is needed before then. A time limit such as
-// http.TimeoutHandler goes around the handler Handler returns, not inside it,
-// because the handler inside a time limit keeps running after it has given up.
+// endpoints are served directly and do not call next. When the request ends,
+// the Element Data that holds native results, such as the on-premise Device
+// Detection and IP Intelligence data, is closed with core.CloseResources, so
+// those results are released at once. The Flow Data and its other Element
+// Data are left to the garbage collector rather than closed, so a value read
+// from them after next returns is still the value the request gave. A read
+// from native results after next returns can fail, so copy the values needed
+// from them first. A time limit such as http.TimeoutHandler goes around the
+// handler Handler returns, not inside it, because the handler inside a time
+// limit keeps running after it has given up.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/web-integration.md?plain=1#L27-L28
 func (m *Middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +145,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		fd, _ := m.process(r)
-		defer fd.Close()
+		defer core.CloseResources(fd)
 		m.applyResponseHeaders(w, fd)
 		ctx := context.WithValue(r.Context(), flowDataKey, fd)
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -40,7 +40,8 @@ import (
 // several at once, apart from the members of a parallel group, which the
 // Pipeline runs itself. Once Process has returned it may pass to another
 // goroutine, which then uses it alone until it is closed. The web middleware
-// closes the Flow Data it makes when the request ends. Using it from another
+// releases the native resources of the Flow Data it makes when the request
+// ends, as CloseResources does. Using it from another
 // goroutine while Process runs is a data race, which can end the whole program
 // with a fatal error that recover does not catch, rather than return one. The
 // Pipeline adds no lock, to keep processing fast, so a caller that shares a
@@ -368,6 +369,27 @@ func (fd *flowData) Close() error {
 		}
 	}
 	fd.head.Store(nil)
+	return errors.Join(errs...)
+}
+
+// CloseResources cleans up the Element Data of fd that holds resources the
+// garbage collector does not manage, being each one that is an io.Closer and
+// is not shared, such as Element Data holding native results. Unlike Close
+// it leaves fd and its other Element Data as they are, readable and out of
+// the pools, so a reference kept after it reads the values it was given. A
+// read from the native results after it can fail, as the Element Data that
+// held them says. It returns the errors the Element Data gave when closed,
+// joined, or nil.
+// See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L13
+func CloseResources(fd FlowData) error {
+	var errs []error
+	for _, d := range fd.ElementDataAsMap() {
+		if c, ok := d.(io.Closer); ok && !isShared(d) {
+			if err := c.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
 

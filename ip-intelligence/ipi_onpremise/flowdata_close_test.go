@@ -23,14 +23,15 @@
 package ipi_onpremise
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
 // Closing the Flow Data that holds a Data releases its native results at
-// once, so a caller that only closes the Flow Data, as the web middleware
-// does, leaves nothing to the garbage collector.
+// once, so a caller that only closes the Flow Data leaves nothing to the
+// garbage collector.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L107
 func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
 	fd := enginePipeline(t).CreateFlowData()
@@ -52,5 +53,35 @@ func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
 	if resultsHeld(data) {
 		t.Error("the Data still holds its native results after its Flow " +
 			"Data was closed")
+	}
+}
+
+// core.CloseResources, which the web middleware calls when a request ends,
+// releases the native results of a Data at once, and leaves the Data in its
+// Flow Data, where a read of a Property of the Engine gives ErrDataFreed.
+func TestCloseResourcesReleasesTheResults(t *testing.T) {
+	fd := enginePipeline(t).CreateFlowData()
+	fd.AddEvidence("query.client-ip", compatibleAddress)
+	if err := fd.Process(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := core.Get[*Data](fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.CloseResources(fd); err != nil {
+		t.Fatalf("CloseResources gave %v", err)
+	}
+	if resultsHeld(data) {
+		t.Error("the Data still holds its native results after " +
+			"CloseResources")
+	}
+	held, err := fd.Get(DataKey)
+	if err != nil {
+		t.Fatalf("the Flow Data gave %v after CloseResources", err)
+	}
+	if v, err := held.Get("registeredname"); !errors.Is(err, ErrDataFreed) {
+		t.Errorf("registeredname is %v with error %v after CloseResources, "+
+			"want %v", v, err, ErrDataFreed)
 	}
 }

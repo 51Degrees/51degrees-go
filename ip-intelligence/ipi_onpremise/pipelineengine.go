@@ -46,9 +46,9 @@ const noAddressReason = "No IP address was supplied in the evidence the engine r
 // Engine. It passes the evidence it accepts to the native code, which
 // chooses the IP address, and adds the Data under DataKey. That Data reads
 // each Property from the native results only when it is requested, and holds
-// them until it is released. Closing the Flow Data
-// releases them at once, as the web middleware does when a request ends, and
-// so does Close on the Data. A finalizer releases them once nothing holds the
+// them until it is released. Closing the Flow Data releases them at once, as
+// does core.CloseResources, which the web middleware calls when a request
+// ends, and so does Close on the Data. A finalizer releases them once nothing holds the
 // Data, as a backstop. The engine takes no results cache, because a
 // cached Data would be read after its release. Closing the engine, or the
 // Pipeline that holds it, stops the engine.
