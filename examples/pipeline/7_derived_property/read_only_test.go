@@ -23,46 +23,83 @@
 package main
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// The example's session element's data cannot be written once it has
-// processed.
-func TestSessionElementDataIsReadOnlyOnceProcessed(t *testing.T) {
+// A write to the example's session element's data once it has processed
+// does not panic, and logs a warning.
+func TestSessionElementDataWrittenLateLogsAWarning(t *testing.T) {
 	e, err := newSessionElement(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantWriteToPanic(t, processOnce(t, e), sessionKey)
+	logger, log := lateWriteLogger()
+	wantLateWriteWarning(t, processOnce(t, logger, e), sessionKey, log)
 }
 
-// wantWriteToPanic fails t unless a write to the Element Data under key
-// panics with an error saying processing has finished.
-func wantWriteToPanic(t *testing.T, fd core.FlowData, key string) {
+// lateWriteLog keeps what a logger writes.
+type lateWriteLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lateWriteLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lateWriteLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// lateWriteLogger gives a logger that writes to the lateWriteLog it gives.
+func lateWriteLogger() (*slog.Logger, *lateWriteLog) {
+	log := &lateWriteLog{}
+	return slog.New(slog.NewTextHandler(log, nil)), log
+}
+
+// lateWriteWarning is part of the warning a late write to Element Data logs.
+const lateWriteWarning = "to Element Data after the Flow Elements that " +
+	"write it finished processing"
+
+// wantLateWriteWarning fails t unless a write to the Element Data under key
+// does not panic, and logs a warning to log.
+func wantLateWriteWarning(t *testing.T, fd core.FlowData, key string,
+	log *lateWriteLog) {
 	t.Helper()
 	d, err := fd.Get(key)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	defer func() {
-		r := recover()
-		err, ok := r.(error)
-		if !ok || !strings.Contains(err.Error(), "finished processing") {
-			t.Errorf("a write after processing panicked with %v, want an "+
-				"error saying processing has finished", r)
-		}
+	var r any
+	func() {
+		defer func() { r = recover() }()
+		d.Set("written-after-processing", true)
 	}()
-	d.Set("written-after-processing", true)
+	if r != nil {
+		t.Errorf("a write after processing panicked with %v", r)
+	}
+	if !strings.Contains(log.String(), lateWriteWarning) {
+		t.Errorf("a write after processing logged no warning. The log "+
+			"is:\n%s", log)
+	}
 }
 
-// processOnce builds a Pipeline of the elements, processes one date of
-// birth and gives the Flow Data.
-func processOnce(t *testing.T, elements ...core.FlowElement) core.FlowData {
+// processOnce builds a Pipeline of the elements, logging to logger,
+// processes one date of birth and gives the Flow Data.
+func processOnce(t *testing.T, logger *slog.Logger,
+	elements ...core.FlowElement) core.FlowData {
 	t.Helper()
-	b := core.NewPipelineBuilder()
+	b := core.NewPipelineBuilder().SetLogger(logger)
 	for _, e := range elements {
 		b.AddFlowElement(e)
 	}

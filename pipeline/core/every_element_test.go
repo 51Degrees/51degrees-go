@@ -33,11 +33,11 @@ import (
 )
 
 // Every Flow Element in the repository has a test, in its own folder, named
-// Test<Type>DataIsReadOnlyOnceProcessed, that processes it and expects a
-// write to its Element Data afterwards to panic. A Flow Element is a type
-// with a method Process(FlowData) error.
+// Test<Type>DataWrittenLateLogsAWarning, that processes it and expects a
+// write to its Element Data afterwards to log a warning rather than panic.
+// A Flow Element is a type with a method Process(FlowData) error.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L156-L158
-func TestEveryFlowElementHasAReadOnlyDataTest(t *testing.T) {
+func TestEveryFlowElementHasALateWriteTest(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestEveryFlowElementHasAReadOnlyDataTest(t *testing.T) {
 	for dir, types := range elements {
 		for _, typ := range types {
 			want := "Test" + strings.ToUpper(typ[:1]) + typ[1:] +
-				"DataIsReadOnlyOnceProcessed"
+				"DataWrittenLateLogsAWarning"
 			if !tests[dir+" "+want] {
 				t.Errorf("%s.%s is a Flow Element with no %s in %s",
 					dir, typ, want, dir)

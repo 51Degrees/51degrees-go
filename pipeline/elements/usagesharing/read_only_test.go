@@ -26,9 +26,9 @@ import (
 	"testing"
 )
 
-// The usage sharing element adds no Element Data, so it has none to write
-// once it has processed.
-func TestElementDataIsReadOnlyOnceProcessed(t *testing.T) {
+// The usage sharing element adds no Element Data, so it has none that can be
+// written once it has processed.
+func TestElementDataWrittenLateLogsAWarning(t *testing.T) {
 	p, e := newSharingPipeline(t, NewBuilder())
 	fd := p.CreateFlowData()
 	fd.AddEvidence("header.user-agent", "agent")

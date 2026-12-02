@@ -112,7 +112,8 @@ func (d *CloudRequestData) AddedToFlowData(fd core.FlowData, key string, data co
 // the error the request failed with. The first reader to meet a failure
 // while the Flow Data is processed adds it once to the Flow Data's errors as
 // an error of the Cloud Request Engine. A failure met once processing has
-// finished reaches only the reader, because nothing can be added then.
+// finished reaches only the reader, because adding it then would be a late
+// write.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/pipeline-elements/cloud-request-engine.md?plain=1#L364-L382
 func (d *CloudRequestData) Response() (string, error) {
 	if d.Closed() {

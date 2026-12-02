@@ -159,8 +159,8 @@ func TestParallelGroupAddsNoEvidence(t *testing.T) {
 	}
 }
 
-// The caller cannot add Evidence once processing is complete, and trying to
-// panics.
+// The caller cannot add Evidence once processing is complete. Evidence it
+// adds then is ignored, with a warning.
 func TestCallerAddsNoEvidenceAfterProcessing(t *testing.T) {
 	p, err := NewPipelineBuilder().SetLogger(quietLogger()).AddFlowElement(
 		newFuncElement("noop", nil, func(FlowData) error { return nil })).Build()
@@ -173,10 +173,10 @@ func TestCallerAddsNoEvidenceAfterProcessing(t *testing.T) {
 	if err := fd.Process(); err != nil {
 		t.Fatal(err)
 	}
-	wantFinishedPanic(t, "AddEvidence", func() {
+	wantNoPanic(t, "AddEvidence", func() {
 		fd.AddEvidence("query.month", "april")
 	})
-	wantFinishedPanic(t, "AddEvidence", func() {
+	wantNoPanic(t, "AddEvidence", func() {
 		fd.AddEvidence("query.new", "value")
 	})
 	if v, _ := fd.Evidence().Get("query.month"); v != "march" {

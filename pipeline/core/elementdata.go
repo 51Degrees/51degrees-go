@@ -36,11 +36,13 @@ import (
 //
 // An instance is written only by the Flow Element that provides it, or by
 // the Flow Elements that share its key, and only while they process. A write
-// once they have finished panics with ErrElementDataFinished. An instance is
-// not safe for writing from several goroutines at once, nor for reading
-// while it is being written. Once its Flow Element has finished, the
-// instance may be read from several goroutines at once, as the members of a
-// parallel group read it, so an implementation must allow that.
+// once they have finished still goes ahead, apart from a write to an instance
+// a cache shares, which is ignored, and logs a warning once for each place in
+// the code that makes it. An instance is not safe for writing from several
+// goroutines at once, nor for reading while it is being written. Once its
+// Flow Element has finished, the instance may be read from several
+// goroutines at once, as the members of a parallel group read it, so an
+// implementation must allow that.
 //
 // The exception is Element Data that reads its values from native results,
 // such as the Device Detection DeviceData and the IP Intelligence Data. Such
@@ -64,9 +66,8 @@ type ElementData interface {
 	// Get returns the value of a Property by its (case-insensitive) string name.
 	// It returns an error if the Property is not present.
 	Get(propertyName string) (any, error)
-	// Set stores the value of a Property. It panics with
-	// ErrElementDataFinished once the Flow Elements that write the instance
-	// have finished processing.
+	// Set stores the value of a Property. A call once the Flow Elements that
+	// write the instance have finished processing logs a warning.
 	Set(propertyName string, value any)
 	// AsMap returns all Property values keyed by normalized (lower-case) name.
 	AsMap() map[string]any
@@ -91,22 +92,37 @@ type FlowDataAdded interface {
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L141-L149
 type WriteGuard struct {
 	finished atomic.Bool
+	// pipeline is the Pipeline whose logger a late write is logged to, set
+	// when the writers finish.
+	pipeline atomic.Pointer[pipeline]
 }
 
-// CheckWrite panics with ErrElementDataFinished, naming what was written,
-// once the Flow Elements that write the Element Data have finished.
+// CheckWrite logs a warning, naming what was written, when it is called once
+// the Flow Elements that write the Element Data have finished. The warning
+// is logged once for each place in the code that writes late, in each
+// Pipeline. The write still goes ahead, so code that writes Element Data
+// after processing keeps working.
 func (g *WriteGuard) CheckWrite(name string) {
 	if g.finished.Load() {
-		panic(fmt.Errorf("cannot set '%s': %w", name, ErrElementDataFinished))
+		g.warnLate(lateSetMessage, name)
 	}
 }
 
-func (g *WriteGuard) finishWriting()  { g.finished.Store(true) }
+// warnLate logs message for a late write of the Property name.
+func (g *WriteGuard) warnLate(message, name string) {
+	warnings(g.pipeline.Load()).warn(message, "property", name)
+}
+
+func (g *WriteGuard) finishWriting(p *pipeline) {
+	g.pipeline.Store(p)
+	g.finished.Store(true)
+}
+
 func (g *WriteGuard) openForWriting() { g.finished.Store(false) }
 
 // writeGuarded is Element Data that holds a WriteGuard.
 type writeGuarded interface {
-	finishWriting()
+	finishWriting(p *pipeline)
 	openForWriting()
 }
 
@@ -250,18 +266,50 @@ func (d *BaseElementData) Get(propertyName string) (any, error) {
 	return v, nil
 }
 
-// Set stores a Property value. It panics with ErrElementDataFinished once the
-// Flow Elements that write the instance have finished processing, and with
-// ErrElementDataClosed once the Flow Data that held it is closed.
+// Set stores a Property value. It panics with ErrElementDataClosed once the
+// Flow Data that held the instance is closed. A call once the Flow Elements
+// that write the instance have finished processing logs a warning, as
+// CheckWrite does, and stores the value, unless a cache shares the instance
+// with other requests, when the value is not stored.
 func (d *BaseElementData) Set(propertyName string, value any) {
+	if d.finished.Load() {
+		d.setLate(propertyName, value)
+		return
+	}
 	s := d.store
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if d.closed.Load() {
-		panic(fmt.Errorf("cannot set '%s': %w", propertyName, ErrElementDataClosed))
+		panic(closedSetError(propertyName))
 	}
-	d.CheckWrite(propertyName)
 	s.values.AddString(propertyName, value)
+}
+
+// setLate stores a value written once the Flow Elements that write d have
+// finished. It takes the lock for writing, because by then other goroutines
+// may be reading d. A value for an instance a cache shares is not stored,
+// because other requests read that instance.
+func (d *BaseElementData) setLate(propertyName string, value any) {
+	if d.closed.Load() {
+		panic(closedSetError(propertyName))
+	}
+	if d.shared.Load() {
+		d.warnLate(lateSharedSetMessage, propertyName)
+		return
+	}
+	d.warnLate(lateSetMessage, propertyName)
+	s := d.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d.closed.Load() {
+		panic(closedSetError(propertyName))
+	}
+	s.values.AddString(propertyName, value)
+}
+
+// closedSetError is what a write to closed Element Data panics with.
+func closedSetError(propertyName string) error {
+	return fmt.Errorf("cannot set '%s': %w", propertyName, ErrElementDataClosed)
 }
 
 // AsMap returns a copy of all Property values. It panics with an error that

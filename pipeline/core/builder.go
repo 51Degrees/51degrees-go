@@ -160,6 +160,7 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		closeElements:             !b.keepElementsOpen,
 		filter:                    NewAggregateFilter(filters...),
 	}
+	p.lateWrites.logger = logger
 
 	for i, e := range elements {
 		if err := e.OnPipelineAdded(p); err != nil {
