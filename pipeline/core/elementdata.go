@@ -108,9 +108,13 @@ func (g *WriteGuard) CheckWrite(name string) {
 	}
 }
 
-// warnLate logs message for a late write of the Property name.
+// warnLate logs message for a late write of the Property name, the first
+// time the place in the code that wrote it does so.
 func (g *WriteGuard) warnLate(message, name string) {
-	warnings(g.pipeline.Load()).warn(message, "property", name)
+	w := warnings(g.pipeline.Load())
+	if place, first := w.first(message); first {
+		w.log(message, place, "property", name)
+	}
 }
 
 func (g *WriteGuard) finishWriting(p *pipeline) {

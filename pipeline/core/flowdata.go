@@ -175,7 +175,10 @@ func (fd *flowData) AddEvidence(key string, value any) FlowData {
 		if fd.closed.Load() {
 			finishedPanic("Evidence '" + key + "'")
 		}
-		fd.pipeline.lateWrites.warn(lateEvidenceMessage, "key", key)
+		w := &fd.pipeline.lateWrites
+		if place, first := w.first(lateEvidenceMessage); first {
+			w.log(lateEvidenceMessage, place, "key", key)
+		}
 		return fd
 	}
 	fd.evidence.put(key, value)
@@ -259,7 +262,10 @@ func (fd *flowData) GetOrAdd(key string, ctor func(FlowData) ElementData) Elemen
 		if fd.closed.Load() {
 			finishedPanic("Element Data '" + key + "'")
 		}
-		fd.pipeline.lateWrites.warn(lateElementDataMessage, "key", key)
+		w := &fd.pipeline.lateWrites
+		if place, first := w.first(lateElementDataMessage); first {
+			w.log(lateElementDataMessage, place, "key", key)
+		}
 	}
 	d := ctor(fd)
 	if added, ok := d.(FlowDataAdded); ok {
@@ -319,7 +325,10 @@ func (fd *flowData) AddError(err error, element FlowElement) {
 		if fd.closed.Load() {
 			finishedPanic(fmt.Sprintf("the error '%v'", err))
 		}
-		fd.pipeline.lateWrites.warn(lateErrorMessage, "error", err)
+		w := &fd.pipeline.lateWrites
+		if place, first := w.first(lateErrorMessage); first {
+			w.log(lateErrorMessage, place, "error", err)
+		}
 	}
 	if fd.parallel.Load() > 0 {
 		fd.errMu.Lock()

@@ -59,17 +59,20 @@ var corePrefix = reflect.TypeOf(pipeline{}).PkgPath() + "."
 // Flow Elements that write it have finished. A late write does not stop the
 // program. Each kind is logged as a warning once for each place in the code
 // that makes it, so a late write made on every request is logged once rather
-// than on every request.
+// than on every request. A late write finds its place from the program
+// counters on the stack, whose places are described once and kept, so a late
+// write from a place already logged formats no text and allocates nothing.
 type lateWarnings struct {
 	logger *slog.Logger
-	seen   sync.Map // lateWrite to struct{}
+	mu     sync.RWMutex
+	seen   map[lateWrite]struct{}
 }
 
 // lateWrite is a kind of late write, by its message, made at a place in the
-// code, by its program counter.
+// code, by its function, file and line.
 type lateWrite struct {
 	message string
-	pc      uintptr
+	place   string
 }
 
 // noPipelineWarnings is used for Element Data whose writers finished
@@ -85,35 +88,107 @@ func warnings(p *pipeline) *lateWarnings {
 	return &p.lateWrites
 }
 
-// warn logs message with attrs, naming the place in the code outside this
-// package that made the late write, unless a late write of the same kind
-// from that place has been logged already.
-func (w *lateWarnings) warn(message string, attrs ...any) {
-	pc, where := lateWriter()
-	key := lateWrite{message: message, pc: pc}
-	if _, seen := w.seen.LoadOrStore(key, struct{}{}); seen {
-		return
+// first records a late write of the kind message names, and gives the place
+// in the code outside this package that made it, and whether that is the
+// first late write of that kind from that place.
+func (w *lateWarnings) first(message string) (string, bool) {
+	key := lateWrite{message: message, place: lateWriter()}
+	w.mu.RLock()
+	_, seen := w.seen[key]
+	w.mu.RUnlock()
+	if seen {
+		return key.place, false
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, seen := w.seen[key]; seen {
+		return key.place, false
+	}
+	if w.seen == nil {
+		w.seen = make(map[lateWrite]struct{})
+	}
+	w.seen[key] = struct{}{}
+	return key.place, true
+}
+
+// log logs message with attrs, naming the place in the code that made the
+// late write.
+func (w *lateWarnings) log(message, place string, attrs ...any) {
 	logger := w.logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.Warn(message, append(attrs, "caller", where)...)
+	logger.Warn(message, append(attrs, "caller", place)...)
 }
 
-// lateWriterFrames is how many calls lateWriter looks through for one made
-// outside this package.
-const lateWriterFrames = 32
+// lateWriterFrames is how many calls lateWriter reads from the stack at a
+// time, looking for one made outside this package. Each call read adds to
+// the cost of a late write. At most four calls inside this package lead from
+// a public method to lateWriter, so one read usually finds the caller.
+const lateWriterFrames = 5
 
-// lateWriter gives the program counter and a description of the first call
-// on the stack made outside this package, which is the code that wrote late.
-func lateWriter() (uintptr, string) {
-	pcs := make([]uintptr, lateWriterFrames)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		f, more := frames.Next()
-		if !more || !strings.HasPrefix(f.Function, corePrefix) {
-			return f.PC, fmt.Sprintf("%s (%s:%d)", f.Function, f.File, f.Line)
+// call is what lateWriter knows of the call at a program counter.
+type call struct {
+	inCore bool   // the call is in this package
+	place  string // its function, file and line
+}
+
+// calls keeps a call for each program counter lateWriter has looked at, so
+// that the place of a late write is described once, the first time it is
+// seen. There is one program counter for each call in the code, so it holds
+// a bounded number.
+var calls struct {
+	sync.RWMutex
+	m map[uintptr]call
+}
+
+// callAt gives the call at pc, describing it the first time pc is seen.
+func callAt(pc uintptr) call {
+	calls.RLock()
+	c, ok := calls.m[pc]
+	calls.RUnlock()
+	if ok {
+		return c
+	}
+	c = describeCall(pc)
+	calls.Lock()
+	defer calls.Unlock()
+	if calls.m == nil {
+		calls.m = make(map[uintptr]call)
+	}
+	calls.m[pc] = c
+	return c
+}
+
+// describeCall gives the call at pc, as runtime.Callers gives it.
+func describeCall(pc uintptr) call {
+	f := runtime.FuncForPC(pc - 1)
+	if f == nil {
+		return call{place: "unknown"}
+	}
+	file, line := f.FileLine(pc - 1)
+	return call{
+		inCore: strings.HasPrefix(f.Name(), corePrefix),
+		place:  fmt.Sprintf("%s (%s:%d)", f.Name(), file, line),
+	}
+}
+
+// lateWriter gives the place of the first call on the stack made outside
+// this package, which is the code that wrote late, or the last call on the
+// stack when every call is in this package. It reads the stack into an array
+// of its own, a few calls at a time.
+func lateWriter() string {
+	var pcs [lateWriterFrames]uintptr
+	last := call{place: "unknown"}
+	for skip := 2; ; skip += lateWriterFrames {
+		n := runtime.Callers(skip, pcs[:])
+		for _, pc := range pcs[:n] {
+			if last = callAt(pc); !last.inCore {
+				return last.place
+			}
+		}
+		if n < lateWriterFrames {
+			return last.place
 		}
 	}
 }
