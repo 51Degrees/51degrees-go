@@ -43,6 +43,7 @@ import (
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
 )
 
 // DataKey is the Element Data key under which the Cloud Request Engine stores
@@ -257,6 +258,9 @@ type CloudRequestEngine struct {
 	products     atomic.Pointer[map[string]ProductMeta]
 	evidenceKeys atomic.Pointer[core.WhitelistFilter]
 
+	// cacheIgnoredLogged makes SetCache warn once.
+	cacheIgnoredLogged sync.Once
+
 	// productsFailed is true from a failed request for the accessible
 	// Properties until one succeeds.
 	productsFailed atomic.Bool
@@ -392,6 +396,19 @@ func (e *CloudRequestEngine) startRequest(form url.Values) (*requestTask, error)
 		t.body = body
 	}()
 	return t, nil
+}
+
+// SetCache keeps no cache and logs one warning, however often it is called.
+// Every request reaches the cloud service, so an answer made for one visitor
+// is never served to another. Code that sets a cache still builds and runs.
+func (e *CloudRequestEngine) SetCache(c cache.Cache) {
+	if c == nil {
+		return
+	}
+	e.cacheIgnoredLogged.Do(func() {
+		e.Logger().Warn("the cache given to the Cloud Request Engine is " +
+			"ignored, because every request is sent to the cloud service")
+	})
 }
 
 // Close waits for every request the engine has started, so that closing the
