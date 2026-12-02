@@ -24,6 +24,8 @@ package core
 
 import (
 	"log/slog"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -56,9 +58,9 @@ func recordingLogger() (*slog.Logger, *recordedLog) {
 }
 
 // A builder builds a Pipeline that puts an element that must run last
-// anywhere but last, or in a parallel group, where it was added, and logs a
-// warning, so code that adds it elsewhere keeps working. One that puts it
-// last builds with no warning.
+// anywhere but last, or in a parallel group, and logs a warning, so code
+// that adds it elsewhere keeps working. One that puts it last builds with no
+// warning.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L112
 func TestAnElementThatMustRunLastAnywhereElseLogsAWarning(t *testing.T) {
 	other := func() FlowElement {
@@ -134,6 +136,85 @@ func TestAnElementThatMustRunLastAnywhereElseFromAConfigurationLogsAWarning(t *t
 				t.Errorf("the log does not warn that the element must be "+
 					"the last Flow Element and outside any parallel group. "+
 					"The log is:\n%s", log)
+			}
+		})
+	}
+}
+
+// sawElement must run last, and records the keys of the Element Data the
+// Flow Data holds when it processes.
+type sawElement struct {
+	*lastElement
+	saw []string
+}
+
+func (e *sawElement) Process(fd FlowData) error {
+	for key := range fd.ElementDataAsMap() {
+		e.saw = append(e.saw, key)
+	}
+	sort.Strings(e.saw)
+	return nil
+}
+
+// A builder moves an element that must run last out of a parallel group, at
+// any depth, to the end of the Pipeline, so it runs once every member of the
+// group has finished, rather than while they write. A group left with no
+// members is left out, and an element that must run last but is not in a
+// group stays where it was added.
+// See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L112
+func TestAnElementThatMustRunLastInAGroupIsMovedToTheEnd(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		builder  func(last FlowElement) *PipelineBuilder
+		elements int
+		saw      []string
+	}{
+		{"in a group with another member", func(last FlowElement) *PipelineBuilder {
+			return NewPipelineBuilder().
+				AddParallel(writerElement("a"), last).
+				AddFlowElement(writerElement("b"))
+		}, 3, []string{"a", "b"}},
+		{"alone in a group", func(last FlowElement) *PipelineBuilder {
+			return NewPipelineBuilder().AddParallel(last).
+				AddFlowElement(writerElement("b"))
+		}, 2, []string{"b"}},
+		{"in a group inside a group", func(last FlowElement) *PipelineBuilder {
+			return NewPipelineBuilder().AddFlowElement(NewParallelElements(nil,
+				writerElement("a"), NewParallelElements(nil, last))).
+				AddFlowElement(writerElement("b"))
+		}, 3, []string{"a", "b"}},
+		{"first, outside any group", func(last FlowElement) *PipelineBuilder {
+			return NewPipelineBuilder().AddFlowElement(last).
+				AddFlowElement(writerElement("b"))
+		}, 2, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			last := &sawElement{lastElement: newLastElement()}
+			logger, log := recordingLogger()
+			p, err := c.builder(last).SetLogger(logger).Build()
+			if err != nil {
+				t.Fatalf("the Pipeline was refused: %v", err)
+			}
+			defer p.Close()
+			if !warnsOfItsPlace(log) {
+				t.Errorf("the log does not warn that the element must be "+
+					"last. The log is:\n%s", log)
+			}
+			elements := p.(*pipeline).elements
+			if len(elements) != c.elements {
+				t.Errorf("the Pipeline holds %d elements, want %d",
+					len(elements), c.elements)
+			}
+			if c.saw != nil && elements[len(elements)-1] != FlowElement(last) {
+				t.Errorf("the last element is %s, want the element that "+
+					"must run last", elements[len(elements)-1].DataKey())
+			}
+			if err := p.CreateFlowData().Process(); err != nil {
+				t.Errorf("processing gave %v", err)
+			}
+			if c.saw != nil && !reflect.DeepEqual(last.saw, c.saw) {
+				t.Errorf("the element that must run last saw %v, want %v",
+					last.saw, c.saw)
 			}
 		})
 	}
