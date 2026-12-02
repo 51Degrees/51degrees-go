@@ -333,11 +333,7 @@ func requestEvidence(w core.WebRequest) map[string]string {
 // again, rather than once for each entry, which on a busy server would flood
 // it.
 func (e *Element) enqueue(rec *record) bool {
-	timer := time.NewTimer(e.cfg.addTimeout)
-	defer timer.Stop()
-	select {
-	case e.queue <- rec:
-	case <-timer.C:
+	if !e.add(rec) {
 		if e.discarded.Add(1) == 1 {
 			e.Logger().Warn("usage sharing queue is full, so entries are " +
 				"discarded until there is room")
@@ -354,6 +350,29 @@ func (e *Element) enqueue(rec *record) bool {
 		}
 	}
 	return true
+}
+
+// add puts rec on the queue when it has room, and otherwise waits up to the
+// add timeout for room. A select with an expired timer and a queue with room
+// picks either at random, so the queue is tried first, and an add timeout of
+// zero or less discards an entry only when the queue is full.
+func (e *Element) add(rec *record) bool {
+	select {
+	case e.queue <- rec:
+		return true
+	default:
+	}
+	if e.cfg.addTimeout <= 0 {
+		return false
+	}
+	timer := time.NewTimer(e.cfg.addTimeout)
+	defer timer.Stop()
+	select {
+	case e.queue <- rec:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // OnPipelineAdded records the fully-qualified Flow Element names used in the
