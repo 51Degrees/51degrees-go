@@ -31,9 +31,10 @@ import (
 // The README says what the code comments say about sharing a Flow Data and
 // its Element Data: who writes Element Data, that Close returns its values to
 // a pool, that a read through a reference kept after Close gives an error and
-// never another request's values, that the web middleware
-// closes the Flow Data when the request ends, that a late write panics, and
-// that Element Data reading native results takes no lock.
+// never another request's values, that the web middleware releases native
+// results when the request ends and leaves the rest readable, that a late
+// write logs a warning, that adding to a closed Flow Data panics, and that
+// Element Data reading native results takes no lock.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md#element-data
 // and https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md#reusing-element-data
 func TestTheReadmeSaysHowElementDataIsWrittenAndReused(t *testing.T) {
@@ -48,9 +49,10 @@ func TestTheReadmeSaysHowElementDataIsWrittenAndReused(t *testing.T) {
 		"returns the values of its Element Data to a pool",
 		"returns an error that wraps `core.ErrElementDataClosed`",
 		"never reads another request's values",
-		"closes the Flow Data when the request ends",
+		"The web middleware does not close the Flow Data it makes",
+		"`core.CloseResources`",
+		"logs a warning to the Pipeline's logger",
 		"panics with `core.ErrFlowDataFinished`",
-		"panics with `core.ErrElementDataFinished`",
 		"two Derived Property Elements MUST NOT be members of the same parallel group",
 		"Element Data that reads its values from native results",
 		"takes no lock and is not safe to use from several goroutines at once",

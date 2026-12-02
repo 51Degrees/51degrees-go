@@ -155,10 +155,15 @@ of one goroutine per request. A caller that shares a Flow Data across
 goroutines is responsible for any locking.
 
 Element Data is written only by the Flow Element that provides it, or the Flow
-Elements that share it, and only while they process. Once processing has
-finished, a write to the Flow Data
-panics with `core.ErrFlowDataFinished`, and a write to Element Data panics with
-`core.ErrElementDataFinished`. Two Flow Elements that write one Element Data
+Elements that share it, and only while they process. A late write, being a
+write to the Flow Data once processing has finished, or to Element Data once
+the Flow Elements that write it have finished, logs a warning to the
+Pipeline's logger, once for each place in the code that makes it. Evidence
+added late is ignored. Element Data, errors and values added late are kept,
+apart from a value written to Element Data that a cache shares with other
+requests, which is ignored. Adding Evidence, Element Data or an error to a
+Flow Data once it is closed panics with `core.ErrFlowDataFinished`. Two Flow
+Elements that write one Element Data
 instance must not be members of the same parallel group, so two Derived
 Property Elements MUST NOT be members of the same parallel group, nor two
 Translation Engines.
@@ -185,13 +190,22 @@ longer needed. After that, a read of the Element Data, or of the Flow Data,
 returns an error that wraps `core.ErrElementDataClosed`, and `AsMap` panics
 with one. The on-premise Device Detection and IP Intelligence data return
 their own `ErrDataFreed`. A reference kept after Close never reads another
-request's values, even while another goroutine closes the Flow Data. The web
-middleware closes the Flow Data when the request ends, that is when the
-handler it wraps returns, so copy the values that work outliving the request
-needs before the handler returns. Put a time limit such as
-`http.TimeoutHandler` around the middleware, not inside it, because the
-handler that a time limit gives up on keeps running after the time limit has
-returned, and its reads then fail. A custom Flow Element that gives the same Element Data to more than one Flow
+request's values, even while another goroutine closes the Flow Data.
+
+The web middleware does not close the Flow Data it makes. When the request
+ends, that is when the handler it wraps returns, it calls
+`core.CloseResources`, which closes only the Element Data that holds native
+results, such as the on-premise Device Detection and IP Intelligence data,
+so those results are released at once. The Flow Data and its other Element
+Data are left to the garbage collector and never go back to a pool, so a
+value read from them after the handler returns is the value the request
+gave. A read from native results after the handler returns can fail, so
+copy the values that work outliving the request needs from them first. Put
+a time limit such as `http.TimeoutHandler` around the middleware, not inside
+it, because the handler that a time limit gives up on keeps running after
+the time limit has returned.
+
+A custom Flow Element that gives the same Element Data to more than one Flow
 Data, or keeps it across requests, marks it with `core.MarkShared`, so it never
 goes back to a pool.
 
