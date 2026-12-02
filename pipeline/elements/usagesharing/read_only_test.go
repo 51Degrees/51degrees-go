@@ -26,9 +26,13 @@ import (
 	"testing"
 )
 
-// The usage sharing element adds no Element Data, so it has none that can be
-// written once it has processed.
-func TestElementDataWrittenLateLogsAWarning(t *testing.T) {
+// Every Flow Element has a test of a write to its Element Data once it has
+// processed, as TestEveryFlowElementHasALateWriteTest in the core package
+// checks. The usage sharing element adds no Element Data, so nothing can be
+// written late, and this test checks that it adds none. If it ever adds
+// some, this test fails, and is replaced by one that writes that Element
+// Data late.
+func TestElementDataWrittenLate(t *testing.T) {
 	p, e := newSharingPipeline(t, NewBuilder())
 	fd := p.CreateFlowData()
 	fd.AddEvidence("header.user-agent", "agent")

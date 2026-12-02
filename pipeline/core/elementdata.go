@@ -36,9 +36,12 @@ import (
 //
 // An instance is written only by the Flow Element that provides it, or by
 // the Flow Elements that share its key, and only while they process. A write
-// once they have finished still goes ahead, apart from a write to an instance
-// a cache shares, which is ignored, and logs a warning once for each place in
-// the code that makes it. An instance is not safe for writing from several
+// to Element Data built on BaseElementData once they have finished still goes
+// ahead, apart from a write to an instance a cache shares, which is ignored,
+// and logs a warning once for each place in the code that makes it. Element
+// Data that embeds a WriteGuard refuses a late write with a panic when it
+// calls CheckWrite, and lets it go ahead with a warning when it calls
+// WarnLateWrite. An instance is not safe for writing from several
 // goroutines at once, nor for reading while it is being written. Once its
 // Flow Element has finished, the instance may be read from several
 // goroutines at once, as the members of a parallel group read it, so an
@@ -67,7 +70,8 @@ type ElementData interface {
 	// It returns an error if the Property is not present.
 	Get(propertyName string) (any, error)
 	// Set stores the value of a Property. A call once the Flow Elements that
-	// write the instance have finished processing logs a warning.
+	// write the instance have finished processing logs a warning, or panics
+	// with ErrElementDataFinished where the Element Data calls CheckWrite.
 	Set(propertyName string, value any)
 	// AsMap returns all Property values keyed by normalized (lower-case) name.
 	AsMap() map[string]any
@@ -87,8 +91,8 @@ type FlowDataAdded interface {
 // WriteGuard records whether the Flow Elements that write an Element Data
 // have finished processing. The Pipeline marks it when they finish, and opens
 // it again when a Flow Element sharing the key starts. Element Data that does
-// not embed BaseElementData embeds a WriteGuard and calls CheckWrite at the
-// start of each method that writes a value.
+// not embed BaseElementData embeds a WriteGuard and calls CheckWrite, or
+// WarnLateWrite, at the start of each method that writes a value.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L141-L149
 type WriteGuard struct {
 	finished atomic.Bool
@@ -97,12 +101,22 @@ type WriteGuard struct {
 	pipeline atomic.Pointer[pipeline]
 }
 
-// CheckWrite logs a warning, naming what was written, when it is called once
-// the Flow Elements that write the Element Data have finished. The warning
-// is logged once for each place in the code that writes late, in each
-// Pipeline. The write still goes ahead, so code that writes Element Data
-// after processing keeps working.
+// CheckWrite panics with ErrElementDataFinished, naming what was written,
+// once the Flow Elements that write the Element Data have finished.
 func (g *WriteGuard) CheckWrite(name string) {
+	if g.finished.Load() {
+		panic(fmt.Errorf("cannot set '%s': %w", name, ErrElementDataFinished))
+	}
+}
+
+// WarnLateWrite logs a warning, naming what was written, when it is called
+// once the Flow Elements that write the Element Data have finished, and lets
+// the write go ahead. The warning is logged once for each place in the code
+// that writes late, in each Pipeline. Element Data calls it in place of
+// CheckWrite only where code may write it late and a value written late is
+// safe to store while other goroutines read the Element Data, as it is in a
+// map that takes a lock.
+func (g *WriteGuard) WarnLateWrite(name string) {
 	if g.finished.Load() {
 		g.warnLate(lateSetMessage, name)
 	}
@@ -273,8 +287,8 @@ func (d *BaseElementData) Get(propertyName string) (any, error) {
 // Set stores a Property value. It panics with ErrElementDataClosed once the
 // Flow Data that held the instance is closed. A call once the Flow Elements
 // that write the instance have finished processing logs a warning, as
-// CheckWrite does, and stores the value, unless a cache shares the instance
-// with other requests, when the value is not stored.
+// WarnLateWrite does, and stores the value, unless a cache shares the
+// instance with other requests, when the value is not stored.
 func (d *BaseElementData) Set(propertyName string, value any) {
 	if d.finished.Load() {
 		d.setLate(propertyName, value)

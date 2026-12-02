@@ -255,7 +255,7 @@ func TestElementsWriteTheirOwnDataWhileTheyProcess(t *testing.T) {
 
 // The members of a parallel group write their own Element Data while the
 // group runs, and a write once processing has finished logs a warning.
-func TestParallelElementsDataWrittenLateLogsAWarning(t *testing.T) {
+func TestParallelElementsDataWrittenLate(t *testing.T) {
 	fd, log := processed(t, NewPipelineBuilder().
 		AddParallel(writerElement("a"), writerElement("b"), writerElement("c")))
 	wantLogged(t, log, lateSetMessage, 0)

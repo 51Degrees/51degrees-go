@@ -34,7 +34,7 @@ import (
 
 // A write to the example's session element's data once it has processed
 // does not panic, and logs a warning.
-func TestSessionElementDataWrittenLateLogsAWarning(t *testing.T) {
+func TestSessionElementDataWrittenLate(t *testing.T) {
 	e, err := newSessionElement(nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -67,12 +67,13 @@ func lateWriteLogger() (*slog.Logger, *lateWriteLog) {
 	return slog.New(slog.NewTextHandler(log, nil)), log
 }
 
-// lateWriteWarning is part of the warning a late write to Element Data logs.
-const lateWriteWarning = "to Element Data after the Flow Elements that " +
-	"write it finished processing"
+// lateWriteWarning is part of the warning a late write to Element Data
+// logs when the value is stored.
+const lateWriteWarning = "A value was written to Element Data after the " +
+	"Flow Elements that write it finished processing"
 
 // wantLateWriteWarning fails t unless a write to the Element Data under key
-// does not panic, and logs a warning to log.
+// does not panic, stores the value, and logs a warning to log.
 func wantLateWriteWarning(t *testing.T, fd core.FlowData, key string,
 	log *lateWriteLog) {
 	t.Helper()
@@ -87,6 +88,10 @@ func wantLateWriteWarning(t *testing.T, fd core.FlowData, key string,
 	}()
 	if r != nil {
 		t.Errorf("a write after processing panicked with %v", r)
+	}
+	if v, err := d.Get("written-after-processing"); err != nil || v != true {
+		t.Errorf("the value written after processing reads back as %v with "+
+			"error %v, want true", v, err)
 	}
 	if !strings.Contains(log.String(), lateWriteWarning) {
 		t.Errorf("a write after processing logged no warning. The log "+

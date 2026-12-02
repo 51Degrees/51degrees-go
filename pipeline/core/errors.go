@@ -185,6 +185,11 @@ var (
 	// that names what was added. Adding one after processing, before Close,
 	// logs a warning instead.
 	ErrFlowDataFinished = errors.New("the Flow Data has finished processing")
+	// ErrElementDataFinished is what WriteGuard.CheckWrite panics with,
+	// wrapped in an error that names the value, once the Flow Elements that
+	// write the Element Data have finished processing.
+	ErrElementDataFinished = errors.New(
+		"the Flow Element that writes this Element Data has finished processing")
 	// ErrElementDataClosed is what a read of Element Data gives, wrapped in
 	// an error that names what was read, once the Flow Data that held it is
 	// closed. Get returns it, and AsMap and Set panic with it.

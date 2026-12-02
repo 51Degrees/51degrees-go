@@ -33,11 +33,12 @@ import (
 )
 
 // A write to the example engine's data once it has processed does not
-// panic, and logs a warning.
-func TestCachedStarSignEngineDataWrittenLateLogsAWarning(t *testing.T) {
+// panic, and logs a warning. The cache shares the data with other requests,
+// so the value is not stored, and no other request reads it.
+func TestCachedStarSignEngineDataWrittenLate(t *testing.T) {
 	e := NewCachedStarSignEngine()
 	logger, log := lateWriteLogger()
-	wantLateWriteWarning(t, processOnce(t, logger, e), e.DataKey(), log)
+	wantLateWriteIgnored(t, processOnce(t, logger, e), e.DataKey(), log)
 }
 
 // lateWriteLog keeps what a logger writes.
@@ -64,13 +65,14 @@ func lateWriteLogger() (*slog.Logger, *lateWriteLog) {
 	return slog.New(slog.NewTextHandler(log, nil)), log
 }
 
-// lateWriteWarning is part of the warning a late write to Element Data logs.
-const lateWriteWarning = "to Element Data after the Flow Elements that " +
-	"write it finished processing"
+// lateWriteIgnored is part of the warning a late write to Element Data that
+// a cache shares logs.
+const lateWriteIgnored = "finished processing is ignored, because a cache " +
+	"shares the Element Data with other requests"
 
-// wantLateWriteWarning fails t unless a write to the Element Data under key
-// does not panic, and logs a warning to log.
-func wantLateWriteWarning(t *testing.T, fd core.FlowData, key string,
+// wantLateWriteIgnored fails t unless a write to the Element Data under key
+// does not panic, leaves the value unstored, and logs a warning to log.
+func wantLateWriteIgnored(t *testing.T, fd core.FlowData, key string,
 	log *lateWriteLog) {
 	t.Helper()
 	d, err := fd.Get(key)
@@ -85,9 +87,12 @@ func wantLateWriteWarning(t *testing.T, fd core.FlowData, key string,
 	if r != nil {
 		t.Errorf("a write after processing panicked with %v", r)
 	}
-	if !strings.Contains(log.String(), lateWriteWarning) {
-		t.Errorf("a write after processing logged no warning. The log "+
-			"is:\n%s", log)
+	if v, err := d.Get("written-after-processing"); err == nil {
+		t.Errorf("the value written after processing was stored as %v", v)
+	}
+	if !strings.Contains(log.String(), lateWriteIgnored) {
+		t.Errorf("a write after processing logged no warning that it was "+
+			"ignored. The log is:\n%s", log)
 	}
 }
 

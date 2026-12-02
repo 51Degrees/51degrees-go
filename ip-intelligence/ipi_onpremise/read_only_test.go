@@ -34,7 +34,7 @@ import (
 
 // A write to the on-premise IP Intelligence Pipeline engine's data once it
 // has processed goes ahead, and logs a warning.
-func TestPipelineEngineDataWrittenLateLogsAWarning(t *testing.T) {
+func TestPipelineEngineDataWrittenLate(t *testing.T) {
 	log := lateWriteDefaultLogger(t)
 	fd := enginePipeline(t).CreateFlowData()
 	fd.AddEvidence("query.client-ip", compatibleAddress)
@@ -53,10 +53,10 @@ func lateWriteDefaultLogger(t *testing.T) *lateWriteLog {
 }
 
 // wantLateWriteWarningOnceProcessed processes fd, then fails t unless a
-// write to the Element Data under key goes ahead with no panic and logs a
-// warning to log. It skips when the pipeline module in use logs no warning
-// for a late write, which Element Data the caller adds before processing
-// shows.
+// write to the Element Data under key goes ahead with no panic, stores the
+// value and logs a warning to log. It skips when the pipeline module in use
+// logs no warning for a late write, which Element Data the caller adds
+// before processing shows.
 func wantLateWriteWarningOnceProcessed(t *testing.T, fd core.FlowData,
 	key string, log *lateWriteLog) {
 	t.Helper()
@@ -77,6 +77,10 @@ func wantLateWriteWarningOnceProcessed(t *testing.T, fd core.FlowData,
 	}
 	if r := panicOf(func() { d.Set("written-after-processing", true) }); r != nil {
 		t.Errorf("a write after processing panicked with %v", r)
+	}
+	if v, err := d.Get("written-after-processing"); err != nil || v != true {
+		t.Errorf("the value written after processing reads back as %v with "+
+			"error %v, want true", v, err)
 	}
 	if n := strings.Count(log.String(), lateWriteWarning); n != 2 {
 		t.Errorf("the probe and the write after processing logged %d "+
@@ -108,16 +112,22 @@ func lateWriteLogger() (*slog.Logger, *lateWriteLog) {
 	return slog.New(slog.NewTextHandler(log, nil)), log
 }
 
-// lateWriteWarning is part of the warning a late write to Element Data logs.
-const lateWriteWarning = "to Element Data after the Flow Elements that " +
-	"write it finished processing"
+// lateWriteWarning is part of the warning a late write to Element Data
+// logs when the value is stored.
+const lateWriteWarning = "A value was written to Element Data after the " +
+	"Flow Elements that write it finished processing"
 
 // wantLateWriteWarning fails t unless a write to d once processing has
-// finished goes ahead with no panic, and logs a warning to log.
+// finished goes ahead with no panic, stores the value, and logs a
+// warning to log.
 func wantLateWriteWarning(t *testing.T, d core.ElementData, log *lateWriteLog) {
 	t.Helper()
 	if r := panicOf(func() { d.Set("written-after-processing", true) }); r != nil {
 		t.Errorf("a write after processing panicked with %v", r)
+	}
+	if v, err := d.Get("written-after-processing"); err != nil || v != true {
+		t.Errorf("the value written after processing reads back as %v with "+
+			"error %v, want true", v, err)
 	}
 	if !strings.Contains(log.String(), lateWriteWarning) {
 		t.Errorf("a write after processing logged no warning. The log "+

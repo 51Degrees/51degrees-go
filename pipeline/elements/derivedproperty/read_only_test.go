@@ -23,87 +23,130 @@
 package derivedproperty
 
 import (
-	"bytes"
-	"log/slog"
+	"errors"
+	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// A write to the Derived Property Element's data once it has processed goes
-// ahead, and logs a warning.
-func TestElementDataWrittenLateLogsAWarning(t *testing.T) {
-	e, err := NewBuilder().AddScript("Band", bandYAML).Build()
-	if err != nil {
-		t.Fatalf("build element: %v", err)
-	}
-	logger, log := lateWriteLogger()
-	b := core.NewPipelineBuilder().SetLogger(logger)
-	for _, stub := range sourcesFor(e, nil) {
-		b.AddFlowElement(stub)
-	}
-	p, err := b.AddFlowElement(e).Build()
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-	defer p.Close()
-	fd := p.CreateFlowData()
-	if err := fd.Process(); err != nil {
-		t.Fatalf("process: %v", err)
-	}
+// The Derived Property Element's data cannot be written once it has
+// processed. A late write panics, as core.WriteGuard.CheckWrite does,
+// because the data holds its values in a map that takes no lock, so a write
+// could race a reader in a parallel group.
+func TestElementDataWrittenLate(t *testing.T) {
+	fd := processedBand(t)
 	data, err := fd.Get(DataKey)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	wantLateWriteWarning(t, data, log)
+	wantWriteToPanic(t, data)
+	if _, err := data.Get("written-after-processing"); err == nil {
+		t.Error("the value written after processing was stored")
+	}
 }
 
-// lateWriteLog keeps what a logger writes.
-type lateWriteLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *lateWriteLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *lateWriteLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
-}
-
-// lateWriteLogger gives a logger that writes to the lateWriteLog it gives.
-func lateWriteLogger() (*slog.Logger, *lateWriteLog) {
-	log := &lateWriteLog{}
-	return slog.New(slog.NewTextHandler(log, nil)), log
-}
-
-// lateWriteWarning is part of the warning a late write to Element Data logs.
-const lateWriteWarning = "to Element Data after the Flow Elements that " +
-	"write it finished processing"
-
-// wantLateWriteWarning fails t unless a write to d once processing has
-// finished goes ahead with no panic, and logs a warning to log.
-func wantLateWriteWarning(t *testing.T, d core.ElementData, log *lateWriteLog) {
+// processedBand processes a Flow Data through a Pipeline that ends with the
+// Band script's element, followed by more, and gives the Flow Data.
+func processedBand(t *testing.T, more ...core.FlowElement) core.FlowData {
 	t.Helper()
-	if r := panicOf(func() { d.Set("written-after-processing", true) }); r != nil {
-		t.Errorf("a write after processing panicked with %v", r)
+	e, err := NewBuilder().AddScript("Band", bandYAML).Build()
+	if err != nil {
+		t.Fatalf("build element: %v", err)
 	}
-	if !strings.Contains(log.String(), lateWriteWarning) {
-		t.Errorf("a write after processing logged no warning. The log "+
-			"is:\n%s", log)
+	b := core.NewPipelineBuilder()
+	for _, stub := range sourcesFor(e, nil) {
+		b.AddFlowElement(stub)
 	}
+	b.AddFlowElement(e)
+	if len(more) > 0 {
+		b.AddParallel(more...)
+	}
+	p, err := b.Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	fd := p.CreateFlowData()
+	if err := fd.Process(); err != nil && len(more) == 0 {
+		t.Fatalf("process: %v", err)
+	}
+	return fd
 }
 
-// panicOf runs f and gives what it panicked with, or nil.
-func panicOf(f func()) (r any) {
-	defer func() { r = recover() }()
-	f()
-	return nil
+// wantWriteToPanic fails t unless a write to d panics with an error that
+// wraps core.ErrElementDataFinished.
+func wantWriteToPanic(t *testing.T, d core.ElementData) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		if err, ok := r.(error); !ok || !errors.Is(err, core.ErrElementDataFinished) {
+			t.Errorf("a write after processing panicked with %v, want an "+
+				"error that wraps %q", r, core.ErrElementDataFinished)
+		}
+	}()
+	d.Set("written-after-processing", true)
+}
+
+// groupMember is a member of a parallel group that runs process.
+type groupMember struct {
+	*core.BaseElement
+	process func(core.FlowData) error
+}
+
+func (m *groupMember) Process(fd core.FlowData) error { return m.process(fd) }
+
+// lateWriteRounds is how many times each member of the group below reads or
+// writes the Derived Property Element's data.
+const lateWriteRounds = 500
+
+// A member of a parallel group that writes the Derived Property Element's
+// data late, while another member reads it, is stopped by the panic before
+// the value reaches the data, which takes no lock. So the race detector
+// finds no race, the program does not end with a concurrent map read and map
+// write, and the panic is recorded as the writer's error.
+func TestALateWriteRacingAReaderInAGroupIsRefused(t *testing.T) {
+	reads := 0
+	reader := &groupMember{core.NewBaseElement("reader", nil, nil),
+		func(fd core.FlowData) error {
+			d, err := fd.Get(DataKey)
+			if err != nil {
+				return err
+			}
+			for i := 0; i < lateWriteRounds; i++ {
+				d.Get("Band")
+				d.AsMap()
+				reads++
+			}
+			return nil
+		}}
+	writer := &groupMember{core.NewBaseElement("writer", nil, nil),
+		func(fd core.FlowData) error {
+			d, err := fd.Get(DataKey)
+			if err != nil {
+				return err
+			}
+			for i := 0; i < lateWriteRounds; i++ {
+				d.Set(fmt.Sprint("late", i), i)
+			}
+			return nil
+		}}
+	fd := processedBand(t, reader, writer)
+	if reads != lateWriteRounds {
+		t.Errorf("the reader read %d times, want %d", reads, lateWriteRounds)
+	}
+	var refused bool
+	for _, err := range fd.Errors() {
+		refused = refused ||
+			strings.Contains(err.Error(), core.ErrElementDataFinished.Error())
+	}
+	if !refused {
+		t.Errorf("the Flow Data holds the errors %v, want one saying %q",
+			fd.Errors(), core.ErrElementDataFinished)
+	}
+	d, _ := fd.Get(DataKey)
+	if v, err := d.Get("late0"); err == nil {
+		t.Errorf("a value written late was stored as %v", v)
+	}
 }
