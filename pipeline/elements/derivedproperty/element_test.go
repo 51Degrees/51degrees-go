@@ -407,7 +407,7 @@ func TestBuildLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := logs.messages(slog.LevelInfo)
-	if len(info) != 2 || !strings.Contains(info[0], "'HumanConfidence' version 0.8.0, format 1, from "+
+	if len(info) != 2 || !strings.Contains(info[0], "'HumanConfidence' version 0.10.0, format 1, from "+
 		"HumanConfidence, produces 'derived.HumanConfidence'") {
 		t.Errorf("information lines %q", info)
 	}
