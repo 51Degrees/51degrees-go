@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx d25b009e3c66a27e079b128f0e56c28cdeeecf3d by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 163f928162b622ae5630520d8e649fee7cc30a7f by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -181,6 +181,7 @@
 #define fiftyoneDegreesFreeAligned ipi_fiftyoneDegreesFreeAligned
 #define fiftyoneDegreesGetCollectionKeyTypeForStoredValueType ipi_fiftyoneDegreesGetCollectionKeyTypeForStoredValueType
 #define fiftyoneDegreesHeaderGetIndex ipi_fiftyoneDegreesHeaderGetIndex
+#define fiftyoneDegreesHeaderHasUniqueId ipi_fiftyoneDegreesHeaderHasUniqueId
 #define fiftyoneDegreesHeadersCreate ipi_fiftyoneDegreesHeadersCreate
 #define fiftyoneDegreesHeadersFree ipi_fiftyoneDegreesHeadersFree
 #define fiftyoneDegreesHeadersGetHeaderFromUniqueId ipi_fiftyoneDegreesHeadersGetHeaderFromUniqueId
@@ -5478,6 +5479,11 @@ struct fiftyone_degrees_header_t {
 	fiftyoneDegreesHeaderPtrs* segmentHeaders; /**< Array of pointers to raw
 												  headers that form this pseudo
 												  header */
+	fiftyoneDegreesHeaderID* otherHeaderIds; /**< Unique ids of the other
+											 strings in the data set that hold
+											 this name ignoring case, or NULL
+											 if there are none */
+	uint32_t otherHeaderIdsCount; /**< Number of ids in otherHeaderIds */
 };
 
 #define FIFTYONE_DEGREES_HEADERS_MEMBERS \
@@ -5547,10 +5553,11 @@ EXTERNAL int fiftyoneDegreesHeaderGetIndex(
 
 /**
  * Gets a pointer to the header in the headers structure with a unique id
- * matching the one provided. If the headers structure does not contain a
- * header with the unique id, NULL will be returned.
- * This method assumes that the headers in the structure are unique, if they
- * are not, then the first matching header will be returned.
+ * matching the one provided. Header names are case-insensitive, so a data set
+ * that holds the same name more than once, for example `X-Device-User-Agent`
+ * and `x-Device-User-Agent`, has one header with a unique id for each, and
+ * every one of those ids returns that header. If the headers structure does
+ * not contain a header with the unique id, NULL will be returned.
  * @param headers pointer to the headers structure to search
  * @param uniqueId id to search for
  * @return pointer to the matching header, or NULL
@@ -5558,6 +5565,17 @@ EXTERNAL int fiftyoneDegreesHeaderGetIndex(
 EXTERNAL fiftyoneDegreesHeader* fiftyoneDegreesHeadersGetHeaderFromUniqueId(
 	fiftyoneDegreesHeaders *headers,
     fiftyoneDegreesHeaderID uniqueId);
+
+/**
+ * Determines if the unique id is one of the header's, either its headerId or
+ * one of its otherHeaderIds. Only a header from the data set has unique ids.
+ * @param header to check
+ * @param uniqueId id of a string in the data set
+ * @return true if the string holds the name of the header, otherwise false
+ */
+EXTERNAL bool fiftyoneDegreesHeaderHasUniqueId(
+	fiftyoneDegreesHeader *header,
+	fiftyoneDegreesHeaderID uniqueId);
 
 /**
  * Frees the memory allocated by the #fiftyoneDegreesHeadersCreate method.
@@ -5708,10 +5726,17 @@ EXTERNAL uint32_t fiftyoneDegreesComponentGetDefaultProfileId(
 /**
  * Where the component's key value pairs relate to headers creates an array of
  * pointers to the relevant headers in the same order as the key value pairs.
+ * Keys whose names differ only in case point to the same header, as
+ * #fiftyoneDegreesHeadersGetHeaderFromUniqueId finds it from either key. A
+ * key that is not the unique id of any header means the data cannot be used,
+ * so the exception is set to #FIFTYONE_DEGREES_STATUS_CORRUPT_DATA and NULL
+ * is returned, so that no entry in the array is ever NULL.
  * @param component to get the headers for
  * @param headers array to find the corresponding header in
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h
+ * @return the array of headers, or NULL if a key names no header or the
+ * memory could not be allocated
  */
 EXTERNAL fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	fiftyoneDegreesComponent* component,
@@ -7128,7 +7153,8 @@ EXTERNAL uint32_t fiftyoneDegreesEvidenceIterate(
  * single header does not use the buffer but has the same limit, so one that
  * could not fit with a null terminator is ignored in the same way. When the
  * buffer is null nothing is assembled and no limit applies, which suits a
- * caller only checking which headers are present.
+ * caller only checking which headers are present. A null entry in the headers
+ * is skipped.
  *
  * @param evidence key value pairs including prefixes
  * @param prefixes one or more prefix flags to return values for
@@ -10778,6 +10804,7 @@ MAP_TYPE(WeightedItemList)
 #define PropertiesRequiredNamesFewerThan fiftyoneDegreesPropertiesRequiredNamesFewerThan /**< Synonym for #fiftyoneDegreesPropertiesRequiredNamesFewerThan function. */
 #define CollectionGetIsMemoryOnly fiftyoneDegreesCollectionGetIsMemoryOnly /**< Synonym for #fiftyoneDegreesCollectionGetIsMemoryOnly function. */
 #define HeaderGetIndex fiftyoneDegreesHeaderGetIndex /**< Synonym for #fiftyoneDegreesHeaderGetIndex function. */
+#define HeaderHasUniqueId fiftyoneDegreesHeaderHasUniqueId /**< Synonym for #fiftyoneDegreesHeaderHasUniqueId function. */
 #define FileWrite fiftyoneDegreesFileWrite /**< Synonym for #fiftyoneDegreesFileWrite function. */
 #define FilePoolInit fiftyoneDegreesFilePoolInit /**< Synonym for #fiftyoneDegreesFilePoolInit function. */
 #define FileCreateDirectory fiftyoneDegreesFileCreateDirectory /**< Synonym for #fiftyoneDegreesFileCreateDirectory function. */
@@ -13564,7 +13591,8 @@ fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	fiftyoneDegreesException* exception) {
 	const ComponentKeyValuePair* keyValue;
 	HeaderPtrs* componentHeaders;
-	
+	Header* header;
+
 	// Create an array of header pointers.
 	FIFTYONE_DEGREES_ARRAY_CREATE(
 		fiftyoneDegreesHeaderPtr,
@@ -13576,15 +13604,22 @@ fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	}
 
 	// Add the header from the headers array that relate to each header if the
-	// component considers.
+	// component considers. A lookup reads every header in the array, so a key
+	// that names no header means the data cannot be used.
 	for (uint32_t i = 0; i < component->keyValuesCount; i++) {
 		keyValue = ComponentGetKeyValuePair(
-			component, 
-			(uint16_t)i, 
+			component,
+			(uint16_t)i,
 			exception);
-		componentHeaders->items[i] = 
+		header = keyValue == NULL ?
+			NULL :
 			HeadersGetHeaderFromUniqueId(headers, keyValue->key);
-		componentHeaders->count++;
+		if (header == NULL) {
+			EXCEPTION_SET(CORRUPT_DATA);
+			Free(componentHeaders);
+			return NULL;
+		}
+		componentHeaders->items[componentHeaders->count++] = header;
 	}
 	assert(componentHeaders->count == componentHeaders->capacity);
 
@@ -14496,6 +14531,11 @@ bool fiftyoneDegreesEvidenceIterateForHeaders(
 	// header.
 	for (uint32_t i = 0; i < headers->count; i++) {
 		header = headers->items[i];
+
+		// A missing header has no name to find evidence by.
+		if (header == NULL) {
+			continue;
+		}
 
 		// Try and process the header as a standard header.
 		if (processHeader(
@@ -15960,23 +16000,15 @@ static bool isHeaderValid(const char* value) {
 }
 
 /**
- * True if the value does not exist in the headers collection already, 
- * otherwise false.
- */
-static bool isUnique(Headers* headers, const char* value) {
-	for (uint32_t i = 0; i < headers->count; i++) {
-		if (StringCompare(headers->items[i].name, value) == 0) {
-			return false;
-		}
-	}
-	return true;
-}
-
-/**
  * Free the members of the header, leaving them null. A header that fails part
  * way through is freed here and then again with the array that holds it.
  */
 static void freeHeader(Header* header) {
+	if (header->otherHeaderIds != NULL) {
+		Free((void*)header->otherHeaderIds);
+		header->otherHeaderIds = NULL;
+		header->otherHeaderIdsCount = 0;
+	}
 	if (header->name != NULL) {
 		Free((void*)header->name);
 		header->name = NULL;
@@ -16004,6 +16036,8 @@ static void initHeaders(Headers* headers) {
 		h->name = NULL;
 		h->pseudoHeaders = NULL;
 		h->segmentHeaders = NULL;
+		h->otherHeaderIds = NULL;
+		h->otherHeaderIdsCount = 0;
 	}
 }
 
@@ -16184,8 +16218,41 @@ static Header* getHeader(Headers* headers, const char* name, size_t length) {
 }
 
 /**
+ * Adds the unique id to the data set header that already holds the same name,
+ * so that the id finds the header. Header names are case-insensitive (RFC 9110
+ * section 5.1), so a data set holding the name in two cases has one header.
+ */
+static bool addHeaderId(
+	Header* header,
+	HeaderID headerId,
+	Exception* exception) {
+	HeaderID* ids;
+	(void)exception; // Not used when exceptions are disabled.
+	if (HeaderHasUniqueId(header, headerId)) {
+		return true;
+	}
+	ids = (HeaderID*)Malloc(
+		sizeof(HeaderID) * (header->otherHeaderIdsCount + 1));
+	if (ids == NULL) {
+		EXCEPTION_SET(INSUFFICIENT_MEMORY);
+		return false;
+	}
+	if (header->otherHeaderIds != NULL) {
+		memcpy(
+			ids,
+			header->otherHeaderIds,
+			sizeof(HeaderID) * header->otherHeaderIdsCount);
+		Free((void*)header->otherHeaderIds);
+	}
+	ids[header->otherHeaderIdsCount++] = headerId;
+	header->otherHeaderIds = ids;
+	return true;
+}
+
+/**
  * Adds headers returned from the state and get method. The capacity of the
  * headers must be sufficient for the data set headers that will be returned.
+ * A name already added under another unique id adds that id to the header.
  */
 static bool addHeadersFromDataSet(
 	void* state,
@@ -16195,6 +16262,8 @@ static bool addHeadersFromDataSet(
 	Item item;
     long headerId;
 	const char* name;
+	size_t length;
+	Header* existing;
 	uint32_t index = 0;
 	DataReset(&item.data);
 
@@ -16210,23 +16279,39 @@ static bool addHeadersFromDataSet(
 			}
 			return false;
 		}
-		if (isHeaderValid(name) && isUnique(headers, name)) {
+		if (isHeaderValid(name)) {
+			length = strlen(name);
+			existing = getHeader(headers, name, length);
+			if (existing != NULL) {
 
-			// Set the next header from the data set name item aborting if 
-			// there was a problem.
-			if (setHeaderFromDataSet(
-				&headers->items[headers->count],
-				name,
-				strlen(name),
-				(HeaderID)headerId,
-				headers->capacity,
-				exception) == false) {
-				COLLECTION_RELEASE(item.collection, &item);
-				return false;
+				// The name is already a header, perhaps in another case, so
+				// the unique id also finds that header.
+				if (addHeaderId(
+					existing,
+					(HeaderID)headerId,
+					exception) == false) {
+					COLLECTION_RELEASE(item.collection, &item);
+					return false;
+				}
 			}
+			else {
 
-			// Move to the next available header to be populated.
-			headers->count++;
+				// Set the next header from the data set name item aborting if
+				// there was a problem.
+				if (setHeaderFromDataSet(
+					&headers->items[headers->count],
+					name,
+					length,
+					(HeaderID)headerId,
+					headers->capacity,
+					exception) == false) {
+					COLLECTION_RELEASE(item.collection, &item);
+					return false;
+				}
+
+				// Move to the next available header to be populated.
+				headers->count++;
+			}
 		}
 
 		// Release the header name item before moving to the next one.
@@ -16297,6 +16382,13 @@ static Header* copyHeader(
 		freeHeader(copied);
 		return NULL;
 	}
+
+	// Move the other unique ids rather than copy them, as the source is freed
+	// once every header is copied.
+	copied->otherHeaderIds = source->otherHeaderIds;
+	copied->otherHeaderIdsCount = source->otherHeaderIdsCount;
+	source->otherHeaderIds = NULL;
+	source->otherHeaderIdsCount = 0;
 	return copied;
 }
 
@@ -16554,11 +16646,28 @@ fiftyoneDegreesHeader* fiftyoneDegreesHeadersGetHeaderFromUniqueId(
 	HeaderID uniqueId) {
 	uint32_t i;
 	for (i = 0; i < headers->count; i++) {
-		if (headers->items[i].headerId == uniqueId) {
+		if (HeaderHasUniqueId(&headers->items[i], uniqueId)) {
 			return &headers->items[i];
 		}
 	}
 	return (Header*)NULL;
+}
+
+bool fiftyoneDegreesHeaderHasUniqueId(
+	fiftyoneDegreesHeader *header,
+	fiftyoneDegreesHeaderID uniqueId) {
+	if (header->isDataSet == false) {
+		return false;
+	}
+	if (header->headerId == uniqueId) {
+		return true;
+	}
+	for (uint32_t i = 0; i < header->otherHeaderIdsCount; i++) {
+		if (header->otherHeaderIds[i] == uniqueId) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void fiftyoneDegreesHeadersFree(fiftyoneDegreesHeaders *headers) {
