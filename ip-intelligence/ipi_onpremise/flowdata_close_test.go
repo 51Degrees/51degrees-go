@@ -24,6 +24,9 @@ package ipi_onpremise
 
 import (
 	"errors"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
@@ -58,7 +61,8 @@ func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
 
 // core.CloseResources, which the web middleware calls when a request ends,
 // releases the native results of a Data at once, and leaves the Data in its
-// Flow Data, where a read of a Property of the Engine gives ErrDataFreed.
+// Flow Data. There a Property of the Engine read before gives the value read,
+// and one not read before gives ErrDataFreed.
 func TestCloseResourcesReleasesTheResults(t *testing.T) {
 	fd := enginePipeline(t).CreateFlowData()
 	fd.AddEvidence("query.client-ip", compatibleAddress)
@@ -66,6 +70,10 @@ func TestCloseResourcesReleasesTheResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := core.Get[*Data](fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := data.Get("asnname")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +88,26 @@ func TestCloseResourcesReleasesTheResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the Flow Data gave %v after CloseResources", err)
 	}
-	if v, err := held.Get("registeredname"); !errors.Is(err, ErrDataFreed) {
-		t.Errorf("registeredname is %v with error %v after CloseResources, "+
-			"want %v", v, err, ErrDataFreed)
+	if v, err := held.Get("asnname"); err != nil || !reflect.DeepEqual(v, read) {
+		t.Errorf("asnname, read before CloseResources, is %v with error %v "+
+			"after it, want %v", v, err, read)
 	}
+	unread := propertyNotRead(data, "asnname")
+	if v, err := held.Get(unread); !errors.Is(err, ErrDataFreed) {
+		t.Errorf("%s, not read before CloseResources, is %v with error %v "+
+			"after it, want %v", unread, v, err, ErrDataFreed)
+	}
+}
+
+// propertyNotRead gives the first Property of the Engine, by name, other
+// than read.
+func propertyNotRead(d *Data, read string) string {
+	names := make([]string, 0, len(d.positions))
+	for name := range d.positions {
+		if !strings.EqualFold(name, read) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names[0]
 }
