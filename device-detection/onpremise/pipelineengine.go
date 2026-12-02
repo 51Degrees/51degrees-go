@@ -43,12 +43,12 @@ import (
 // That DeviceData reads each Property from the native results only when it
 // is requested, and holds them until it is released. Closing the Flow Data
 // releases them at once, as does core.CloseResources, which the web
-// middleware calls when a request ends, and so does Close on the DeviceData. A finalizer releases them once nothing
-// holds the DeviceData, as a backstop. The engine takes no results
-// cache, because a cached DeviceData would be read after its release. Its
-// Property metadata lists the match metric Properties after the data
-// file's. Closing the engine, or the Pipeline that holds it, stops the
-// engine.
+// middleware calls when a request ends, and so does Close on the
+// DeviceData. A finalizer releases them once nothing holds the DeviceData,
+// as a backstop. The engine takes no results cache, because a cached
+// DeviceData would be read after its release. Its Property metadata lists
+// the match metric Properties after the data file's. Closing the engine, or
+// the Pipeline that holds it, stops the engine.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/device-detection-specification/data-model.md?plain=1#L10-L12
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L69-L70
 type PipelineEngine struct {

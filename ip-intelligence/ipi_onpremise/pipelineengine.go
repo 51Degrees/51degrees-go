@@ -48,10 +48,10 @@ const noAddressReason = "No IP address was supplied in the evidence the engine r
 // each Property from the native results only when it is requested, and holds
 // them until it is released. Closing the Flow Data releases them at once, as
 // does core.CloseResources, which the web middleware calls when a request
-// ends, and so does Close on the Data. A finalizer releases them once nothing holds the
-// Data, as a backstop. The engine takes no results cache, because a
-// cached Data would be read after its release. Closing the engine, or the
-// Pipeline that holds it, stops the engine.
+// ends, and so does Close on the Data. A finalizer releases them once
+// nothing holds the Data, as a backstop. The engine takes no results cache,
+// because a cached Data would be read after its release. Closing the
+// engine, or the Pipeline that holds it, stops the engine.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/pipeline-elements/cloud-aspect-engine.md?plain=1#L24-L26
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/features/resource-cleanup.md?plain=1#L60-L61
 type PipelineEngine struct {

@@ -161,12 +161,16 @@ the Flow Elements that write it have finished, logs a warning to the
 Pipeline's logger, once for each place in the code that makes it. Evidence
 added late is ignored. Element Data, errors and values added late are kept,
 apart from a value written to Element Data that a cache shares with other
-requests, which is ignored. Adding Evidence, Element Data or an error to a
-Flow Data once it is closed panics with `core.ErrFlowDataFinished`. Two Flow
-Elements that write one Element Data
-instance must not be members of the same parallel group, so two Derived
-Property Elements MUST NOT be members of the same parallel group, nor two
-Translation Engines.
+requests, which is ignored. Element Data that embeds `core.WriteGuard` and
+calls `CheckWrite`, such as the Derived Property Element's, refuses a late
+write with a panic that wraps `core.ErrElementDataFinished`, because it holds
+its values in a map with no lock that other goroutines may be reading. A
+late write to the Translation Engine's Element Data, whose map takes a lock,
+is kept with a warning. Adding Evidence, Element Data or an error to a Flow
+Data once it is closed panics with `core.ErrFlowDataFinished`. Two Flow
+Elements that write one Element Data instance must not be members of the
+same parallel group, so two Derived Property Elements MUST NOT be members of
+the same parallel group, nor two Translation Engines.
 
 Once its Flow Element has finished, Element Data may be read from several
 goroutines at once, except Element Data that reads its values from native
@@ -192,15 +196,17 @@ with one. The on-premise Device Detection and IP Intelligence data return
 their own `ErrDataFreed`. A reference kept after Close never reads another
 request's values, even while another goroutine closes the Flow Data.
 
-The web middleware does not close the Flow Data it makes. When the request
-ends, that is when the handler it wraps returns, it calls
-`core.CloseResources`, which closes only the Element Data that holds native
-results, such as the on-premise Device Detection and IP Intelligence data,
-so those results are released at once. The Flow Data and its other Element
-Data are left to the garbage collector and never go back to a pool, so a
-value read from them after the handler returns is the value the request
-gave. A read from native results after the handler returns can fail, so
-copy the values that work outliving the request needs from them first. Put
+The web middleware does not close the Flow Data it makes, for a page or for
+the JavaScript and JSON endpoints. When each request ends, it calls
+`core.CloseResources`, which closes each Element Data that is an `io.Closer`
+and that no cache shares, such as the on-premise Device Detection and IP
+Intelligence data, so their native results are released at once. The Flow
+Data and its other Element Data are left to the garbage collector and never
+go back to a pool, so a value read from them after the request is the value
+the request gave, whether a handler or a Flow Element kept them. After the
+request, a value already read from native results is still given, and one
+not read before can fail, so read the values that work outliving the request
+needs while the request runs. Put
 a time limit such as `http.TimeoutHandler` around the middleware, not inside
 it, because the handler that a time limit gives up on keeps running after
 the time limit has returned.
