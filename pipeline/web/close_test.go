@@ -46,13 +46,12 @@ func (e *recordingEngine) Process(fd core.FlowData) error {
 	return nil
 }
 
-// The middleware leaves the Flow Data of a page request, and its Element
-// Data, readable after the request ends, so a handler that keeps them reads
-// the values the request gave. The Flow Data of the JavaScript and JSON
-// endpoints, which no handler sees, is closed, so its Element Data goes back
-// to the pools.
+// The middleware leaves the Flow Data of each request, and its Element Data,
+// readable after the request ends, so a handler or a Flow Element that keeps
+// them reads the values the request gave. That holds for a page and for the
+// JavaScript and JSON endpoints.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/web-integration.md?plain=1#L27-L28
-func TestAPageFlowDataIsReadableAfterTheRequestEnds(t *testing.T) {
+func TestEveryRequestsFlowDataIsReadableAfterTheRequestEnds(t *testing.T) {
 	engine := &recordingEngine{
 		BaseElement: core.NewBaseElement("device",
 			core.NewWhitelistFilter("header.user-agent"), nil),
@@ -81,24 +80,19 @@ func TestAPageFlowDataIsReadableAfterTheRequestEnds(t *testing.T) {
 	for _, r := range requests {
 		fetch(t, srv, r.method, r.path, "")
 		fd := <-engine.seen
-		d, err := fd.Get("device")
-		if r.path != "/page" {
-			if err == nil {
-				t.Errorf("after %s %s the Flow Data still holds its "+
-					"Element Data, so it was not closed", r.method, r.path)
+		if r.path == "/page" {
+			if err := <-readDuringRequest; err != nil {
+				t.Errorf("the page could not read the Element Data: %v", err)
 			}
-			continue
 		}
-		if err := <-readDuringRequest; err != nil {
-			t.Errorf("the page could not read the Element Data: %v", err)
-		}
+		d, err := fd.Get("device")
 		if err != nil {
-			t.Errorf("after the page request the Flow Data gave %v", err)
+			t.Errorf("after %s %s the Flow Data gave %v", r.method, r.path, err)
 			continue
 		}
 		if v, err := d.Get("ismobile"); err != nil || v != "false" {
-			t.Errorf("after the page request ismobile is %v with error %v, "+
-				"want false", v, err)
+			t.Errorf("after %s %s ismobile is %v with error %v, want false",
+				r.method, r.path, v, err)
 		}
 	}
 }
