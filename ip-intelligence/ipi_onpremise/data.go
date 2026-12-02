@@ -43,7 +43,9 @@ const DataKey = "ip"
 const noValueMessage = "The IP address was not found in the data file, or " +
 	"the data file has no value of this Property for it."
 
-// ErrDataFreed is returned by a read from a Data after its Free.
+// ErrDataFreed is returned by a read from a Data, after its Free, of a
+// Property not read before, and by any read once the Flow Data that held the
+// Data is closed.
 var ErrDataFreed = errors.New("the IP Intelligence data has been freed")
 
 // nativeResults is the part of ipi_interop.ResultsIpi that Data uses.
@@ -86,8 +88,9 @@ func (noResults) Free() {}
 //
 // The native results hold memory the Go garbage collector does not manage or
 // see, so call Close, or Free, when the Data is no longer needed, which
-// releases them at once. A read after that returns ErrDataFreed. Closing the
-// Flow Data that holds a Data closes it. A Data the Pipeline engine adds to a
+// releases them at once. After that, a Property already read gives the
+// values read, and any other Property gives ErrDataFreed. Closing the Flow
+// Data that holds a Data closes it. A Data the Pipeline engine adds to a
 // Flow Data also has a finalizer that releases them once nothing holds the
 // Data, as a backstop for a caller that closes neither.
 //
@@ -127,13 +130,18 @@ func (d *Data) Values(property string) ([]*ipi_interop.WeightedValue, error) {
 
 // ValuesByIndex returns the values of the Property at the given position in
 // the Properties the Engine was created with, reading them from the native
-// results the first time the Property is requested.
+// results the first time the Property is requested, and keeping them. After
+// Free, values already read are still given, and a Property not read before
+// gives ErrDataFreed.
 func (d *Data) ValuesByIndex(index int) ([]*ipi_interop.WeightedValue, error) {
-	if d.results == nil || d.Closed() {
+	if d.Closed() {
 		return nil, ErrDataFreed
 	}
 	if values, ok := d.read[index]; ok {
 		return values, nil
+	}
+	if d.results == nil {
+		return nil, ErrDataFreed
 	}
 	var values []*ipi_interop.WeightedValue
 	if d.hasValues {
@@ -163,9 +171,10 @@ func (d *Data) ValuesByIndex(index int) ([]*ipi_interop.WeightedValue, error) {
 // Property is an engines.AspectPropertyValue[string] holding its value as
 // text. Either has no value, with a message, where the address has none. Any
 // other name is looked up in the values Set has stored, and gives an error
-// when it is not there. A Property of the Engine read after Free gives
-// ErrDataFreed. Once the Flow Data that held the Data is closed, every read
-// gives ErrDataFreed, including the values Set stored.
+// when it is not there. After Free, a Property of the Engine already read
+// gives the value read, and one not read before gives ErrDataFreed. Once the
+// Flow Data that held the Data is closed, every read gives ErrDataFreed,
+// including the values already read and those Set stored.
 func (d *Data) Get(propertyName string) (any, error) {
 	if d.Closed() {
 		return nil, ErrDataFreed
@@ -186,8 +195,8 @@ func (d *Data) Get(propertyName string) (any, error) {
 // is requested, as Values reads them. Each weighted value holds the raw
 // weighting of its weight, out of core.MaxRawWeighting, and there is no
 // value, with a message, where the address has none. A name that is not a
-// Property of the Engine gives an error, and a read after Free gives
-// ErrDataFreed.
+// Property of the Engine gives an error, and after Free a Property not read
+// before gives ErrDataFreed.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/ip-intelligence-specification/data-model.md?plain=1#L37
 func (d *Data) WeightedValues(
 	property string) (engines.AspectPropertyValue[[]core.WeightedValue[any]], error) {

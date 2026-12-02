@@ -62,8 +62,8 @@ go import "github.com/51Degrees/51degrees-go/ip-intelligence/v4/ipi_onpremise"
 element, which adds `ipi_onpremise.Data` to each Flow Data under the Data Key `ip`, in the form the IP Intelligence
 Cloud Engine gives its data in. The Data reads each Property from the data file's results only when it is requested, and
 holds those results in memory the Go garbage collector cannot see until it is released. Closing the Flow Data releases
-them at once, and the web middleware closes each request's Flow Data when the request ends, so call `Close` on the Flow
-Data when you have finished with it:
+them at once, and the web middleware releases them when each request ends, with `core.CloseResources`, so call `Close`
+on a Flow Data you make yourself when you have finished with it:
 
 ```go
 flowData := pipeline.CreateFlowData()

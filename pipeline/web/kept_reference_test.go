@@ -23,7 +23,6 @@
 package web
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -128,18 +127,11 @@ func visit(t *testing.T, srv *httptest.Server, ua string) {
 	res.Body.Close()
 }
 
-// panicked runs f and gives what it panicked with, or nil.
-func panicked(f func()) (r any) {
-	defer func() { r = recover() }()
-	f()
-	return nil
-}
-
-// Every pooled Element Data a page keeps past the end of its request refuses
-// reads once the middleware has closed the Flow Data, and the next request
-// reads its own values. Before, a kept reference read the next visitor's
-// values with no error.
-func TestAKeptReferenceRefusesReadsAfterTheMiddlewareCloses(t *testing.T) {
+// Every Element Data a page keeps past the end of its request reads the
+// values of its own request, after the next request has taken its own, as
+// does the Flow Data the page keeps, because the middleware gives none of it
+// back to a pool.
+func TestAKeptReferenceReadsItsOwnValuesAfterTheRequestEnds(t *testing.T) {
 	kept := make(chan keptRequest, 2)
 	srv := keptReferenceServer(t, kept)
 	visit(t, srv, "alice")
@@ -154,44 +146,52 @@ func TestAKeptReferenceRefusesReadsAfterTheMiddlewareCloses(t *testing.T) {
 		t.Errorf("the second request's JSON %q does not hold bob", js)
 	}
 	for _, read := range keptReads {
+		want := first.values[read.key]
 		d := first.data[read.key]
-		v, err := d.Get(read.property)
-		if !errors.Is(err, core.ErrElementDataClosed) {
+		if v, err := d.Get(read.property); err != nil || !reflect.DeepEqual(v, want) {
 			t.Errorf("a kept %s gave %v with error %v, want %v",
-				read.key, v, err, core.ErrElementDataClosed)
+				read.key, v, err, want)
 		}
-		r := panicked(func() { d.AsMap() })
-		if err, ok := r.(error); !ok || !errors.Is(err, core.ErrElementDataClosed) {
-			t.Errorf("AsMap of a kept %s panicked with %v, want %v",
-				read.key, r, core.ErrElementDataClosed)
+		if m := d.AsMap(); !reflect.DeepEqual(m[read.property], want) {
+			t.Errorf("AsMap of a kept %s gave %v, want %v",
+				read.key, m[read.property], want)
 		}
-		if _, err := first.fd.Get(read.key); !errors.Is(err, core.ErrElementDataClosed) {
-			t.Errorf("the kept Flow Data gave %s with error %v, want %v",
-				read.key, err, core.ErrElementDataClosed)
+		fromFlowData, err := first.fd.Get(read.key)
+		if err != nil {
+			t.Errorf("the kept Flow Data gave %s with error %v", read.key, err)
+		} else if v, _ := fromFlowData.Get(read.property); !reflect.DeepEqual(v, want) {
+			t.Errorf("the kept Flow Data's %s gave %v, want %v",
+				read.key, v, want)
 		}
 		if second.values[read.key] == nil {
 			t.Errorf("the second request read no %s", read.key)
 		}
 	}
-	for name, got := range map[string]string{
-		"JSON":       first.data[jsonbuilder.DataKey].(*jsonbuilder.Data).JSON(),
-		"JavaScript": first.data[javascriptbuilder.DataKey].(*javascriptbuilder.Data).JavaScript(),
-	} {
-		if got != "" {
-			t.Errorf("a kept %s Data gave %d bytes after close, want none",
-				name, len(got))
-		}
+	if js := first.data[jsonbuilder.DataKey].(*jsonbuilder.Data).JSON(); !strings.Contains(js, "alice") {
+		t.Errorf("a kept JSON Data gave %q, want the JSON holding alice", js)
 	}
-	if h := first.data[setheaders.DataKey].(*setheaders.Data).ResponseHeaders(); h != nil {
-		t.Errorf("a kept Set Headers Data gave %v after close, want nil", h)
+	for _, c := range []struct {
+		name, key string
+		got       any
+	}{
+		{"JSON", jsonbuilder.DataKey,
+			first.data[jsonbuilder.DataKey].(*jsonbuilder.Data).JSON()},
+		{"JavaScript", javascriptbuilder.DataKey,
+			first.data[javascriptbuilder.DataKey].(*javascriptbuilder.Data).JavaScript()},
+		{"Set Headers", setheaders.DataKey,
+			first.data[setheaders.DataKey].(*setheaders.Data).ResponseHeaders()},
+	} {
+		if want := first.values[c.key]; !reflect.DeepEqual(c.got, want) {
+			t.Errorf("a kept %s Data gave %v, want %v, the value the page "+
+				"read while its request ran", c.name, c.got, want)
+		}
 	}
 }
 
 // A page that goes on reading its Element Data from other goroutines after
-// it returns, while the middleware closes the Flow Data and later requests
-// take the pooled values, reads its own values or ErrElementDataClosed, and
-// never the values of another request.
-func TestAKeptReferenceReadRacingTheCloseNeverGivesAnotherRequest(t *testing.T) {
+// it returns, while later requests run, reads its own values and never the
+// values of another request.
+func TestAKeptReferenceReadAfterTheRequestNeverGivesAnotherRequest(t *testing.T) {
 	kept := make(chan keptRequest, 1)
 	srv := keptReferenceServer(t, kept)
 	const rounds = 50
@@ -208,8 +208,7 @@ func TestAKeptReferenceReadRacingTheCloseNeverGivesAnotherRequest(t *testing.T) 
 				d, want := first.data[read.key], first.values[read.key]
 				for !stop.Load() {
 					v, err := d.Get(read.property)
-					if err == nil && !reflect.DeepEqual(v, want) ||
-						err != nil && !errors.Is(err, core.ErrElementDataClosed) {
+					if err != nil || !reflect.DeepEqual(v, want) {
 						wrong.Add(1)
 					}
 				}
@@ -221,8 +220,7 @@ func TestAKeptReferenceReadRacingTheCloseNeverGivesAnotherRequest(t *testing.T) 
 		wg.Wait()
 		if n := wrong.Load(); n > 0 {
 			t.Fatalf("round %d: %d reads of kept Element Data gave another "+
-				"request's values or an error other than %v", i, n,
-				core.ErrElementDataClosed)
+				"request's values or an error", i, n)
 		}
 	}
 }

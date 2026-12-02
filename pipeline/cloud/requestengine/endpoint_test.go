@@ -61,3 +61,14 @@ func TestEnvCloudEndpointNamesTheVariable(t *testing.T) {
 			EnvCloudEndpoint, endpointVariable)
 	}
 }
+
+// TestEnvCloudAPIURLSetsTheVariableTheBuilderReads checks that code which
+// sets the endpoint variable through the deprecated constant still gives the
+// builder that endpoint.
+func TestEnvCloudAPIURLSetsTheVariableTheBuilderReads(t *testing.T) {
+	t.Setenv(EnvCloudAPIURL, newNameEndpoint)
+	if got := NewBuilder().endpoint; got != newNameEndpoint {
+		t.Errorf("the endpoint is %q with %s set through EnvCloudAPIURL, "+
+			"want %q", got, EnvCloudAPIURL, newNameEndpoint)
+	}
+}
