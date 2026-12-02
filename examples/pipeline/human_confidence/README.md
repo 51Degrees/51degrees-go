@@ -72,10 +72,11 @@ go test ./human_confidence
 
 The tests whose names start `TestLive` make a passive call like the
 example's against the staging cloud, because the production cloud doesn't
-serve `HumanConfidenceSource` or a passive level other than `Unknown` yet.
-`CLOUD_STAGING_ENDPOINT` names the staging cloud, with no default. With the
-key in `RESOURCE_KEY_BESPOKE_STAGING` the answer has `HumanConfidenceSource`
-set to `Passive` and a plain level. With the key in
+serve `HumanConfidenceSource` yet. `CLOUD_STAGING_ENDPOINT` names the
+staging cloud, with no default. With the key in
+`RESOURCE_KEY_BESPOKE_STAGING` the answer has `HumanConfidenceSource` set
+to `Passive` and a sealed `HumanConfidence`. A level is `High`, `Medium` or
+`Low`, and `Unknown` is not one. With the key in
 `_51DEGREES_RESOURCE_KEY_BASIC`, which is outside the Bespoke product, the
 answer names `HumanConfidenceSource` as null, with a reason. Only CI sets
 the two names without the `_51DEGREES_` prefix, in
