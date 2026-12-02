@@ -24,15 +24,12 @@ package main
 
 // Live tests of a passive call like the example's, against the staging cloud
 // named by CLOUD_STAGING_ENDPOINT, because the production cloud does not
-// serve HumanConfidenceSource or seal a Resource Key call yet. The request
-// sends a browser's User-Agent and names HumanConfidence and
-// HumanConfidenceSource, so the answer carries both whatever the key's own
-// property list holds. A call that presents a Resource Key is the browser's
-// route, so the cloud seals HumanConfidence. Only a call with a License Key
-// valid for Human Confidence gets High, Medium or Low itself. A test without
-// its endpoint or key skips and names the variable it needs. Failure
-// messages hide the key, the staging API base, its host and any sealed
-// result.
+// serve HumanConfidenceSource yet. The request sends a browser's User-Agent
+// and names HumanConfidence and HumanConfidenceSource, so the answer carries
+// both whatever the key's own property list holds. A level is High, Medium
+// or Low, and Unknown is not one. A test without its endpoint or key skips
+// and names the variable it needs. Failure messages hide the key, the
+// staging API base, its host and any sealed result.
 
 import (
 	"encoding/json"
@@ -118,15 +115,28 @@ func livePassive(t *testing.T, keyName string) map[string]any {
 	return answer.Derived
 }
 
-// levels holds the values HumanConfidence takes as a level. Any other text
-// is a sealed result.
-var levels = map[string]bool{"High": true, "Medium": true, "Low": true}
+// levels holds the values HumanConfidence takes as a level, in lower case.
+// Any other text that is not blank is a sealed result.
+var levels = map[string]bool{"high": true, "medium": true, "low": true}
+
+// isLevel reports whether value is High, Medium or Low in any letter case.
+func isLevel(value any) bool {
+	text, ok := value.(string)
+	return ok && levels[strings.ToLower(text)]
+}
 
 // isSealed reports whether value is a sealed result, being text that is not
-// blank and not a level.
+// blank and not a level in any letter case.
 func isSealed(value any) bool {
 	text, ok := value.(string)
-	return ok && strings.TrimSpace(text) != "" && !levels[text]
+	return ok && strings.TrimSpace(text) != "" && !isLevel(text)
+}
+
+// isUnknown reports whether value is Unknown in any letter case, which is
+// not a HumanConfidence value.
+func isUnknown(value any) bool {
+	text, ok := value.(string)
+	return ok && strings.EqualFold(strings.TrimSpace(text), "Unknown")
 }
 
 // describe gives the two properties for a failure message, with a sealed
@@ -140,16 +150,18 @@ func describe(derived map[string]any) string {
 		derived["humanconfidencesource"], level)
 }
 
-// The Bespoke key gets the source. The call presents a Resource Key, so
-// HumanConfidence is sealed, and the source is Passive as no browser tests
-// ran.
+// The Bespoke key gets the source, Passive as no browser tests ran, and a
+// sealed HumanConfidence.
 func TestLiveBespokeKeyGetsSourcePassive(t *testing.T) {
 	derived := livePassive(t, stagingBespokeKeyVariable)
 	if derived["humanconfidencesource"] != "Passive" {
 		t.Errorf("a request with no browser tests is passive, got %s",
 			describe(derived))
 	}
-	if !isSealed(derived["humanconfidence"]) {
+	if isUnknown(derived["humanconfidence"]) {
+		t.Errorf("Unknown is not a HumanConfidence value, got %s",
+			describe(derived))
+	} else if !isSealed(derived["humanconfidence"]) {
 		t.Errorf("a Resource Key call gets a sealed result, got %s",
 			describe(derived))
 	}
@@ -162,11 +174,12 @@ func TestLiveKeyOutsideBespokeGetsNoSource(t *testing.T) {
 	derived := livePassive(t, basicKeyVariable)
 	if source, named := derived["humanconfidencesource"]; !named ||
 		source != nil {
-		t.Errorf("a key outside Bespoke gets the source as null, got %v",
-			derived)
+		t.Errorf("a key outside Bespoke gets the source as null, got %s",
+			describe(derived))
 	}
 	if _, ok := derived["humanconfidencesourcenullreason"].(string); !ok {
-		t.Errorf("a null source comes with a reason, got %v", derived)
+		t.Errorf("a null source comes with a reason, got %s",
+			describe(derived))
 	}
 }
 
@@ -184,10 +197,19 @@ func TestRedactorHidesTheAddressAndTheKey(t *testing.T) {
 
 // A level, a blank value or no value is not a sealed result. Other text is.
 func TestIsSealedTellsALevelFromASealedResult(t *testing.T) {
-	for _, value := range []any{"High", "Medium", "Low", "", " ", nil, 3} {
+	for _, value := range []any{"High", "Medium", "Low", "high", "MEDIUM",
+		"lOw", "", " ", nil, 3} {
 		if isSealed(value) {
 			t.Errorf("%v is taken as a sealed result", value)
 		}
+	}
+	for _, value := range []any{"Unknown", "unknown", " UNKNOWN "} {
+		if !isUnknown(value) {
+			t.Errorf("%v is not taken as Unknown", value)
+		}
+	}
+	if isUnknown("High") || isUnknown("opaque-text") {
+		t.Error("a level or a sealed result is taken as Unknown")
 	}
 	if !isSealed("opaque-text") {
 		t.Error("text that is not a level is not taken as a sealed result")
