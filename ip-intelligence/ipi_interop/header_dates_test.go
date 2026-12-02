@@ -114,10 +114,10 @@ func TestHeaderDatesThatAreCalendarDates(t *testing.T) {
 }
 
 // A manager with no data loaded, before it is initialized or after Free,
-// gives the zero time.
+// gives the zero time, whether or not it had data loaded before Free.
 func TestHeaderDatesWithNoDataLoaded(t *testing.T) {
-	manager := NewResourceManager()
-	check := func(when string) {
+	check := func(manager *ResourceManager, when string) {
+		t.Helper()
 		if got := GetPublishedDate(manager); !got.IsZero() {
 			t.Errorf("%s, the published date is %v, want the zero time", when, got)
 		}
@@ -125,7 +125,15 @@ func TestHeaderDatesWithNoDataLoaded(t *testing.T) {
 			t.Errorf("%s, the next update date is %v, want the zero time", when, got)
 		}
 	}
-	check("before it is initialized")
+	manager := NewResourceManager()
+	check(manager, "before it is initialized")
 	manager.Free()
-	check("after Free")
+	check(manager, "after Free with no data loaded")
+
+	manager, _ = keysManager(t)
+	if GetPublishedDate(manager).IsZero() {
+		t.Fatal("the data file gave no published date")
+	}
+	manager.Free()
+	check(manager, "after Free with data loaded")
 }

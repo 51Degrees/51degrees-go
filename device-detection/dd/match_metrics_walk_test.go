@@ -28,11 +28,35 @@ import (
 	"testing"
 )
 
+// walkTestFileBytes is the length the copy of the data file is cut to once
+// the first graphs have been walked, so that walking any other graph fails.
+const walkTestFileBytes = 512
+
+// uaWithDriftAndDifference is a User-Agent from the evidence the tests use
+// whose hardware and platform results together, with the drift and the
+// difference below allowed, can have a drift and a difference that are not
+// zero, depending on the data file.
+const uaWithDriftAndDifference = "Test Certificate Info"
+
+// walkTestAllowedDriftAndDifference is the drift and the difference allowed
+// when matching uaWithDriftAndDifference.
+const walkTestAllowedDriftAndDifference = 10
+
 // walkFailsAfterHardware gives results that have walked the hardware graph
 // alone, read from a copy of the data file that is then cut short, so that
 // walking any other graph fails. The results and the manager are freed when
 // the test ends.
 func walkFailsAfterHardware(t *testing.T) *ResultsHash {
+	t.Helper()
+	return walkFailsAfter(t, NewConfigHash(LowMemory), uaMobile, "IsMobile")
+}
+
+// walkFailsAfter gives results for the User-Agent that have walked the
+// graphs of the properties named, read from a copy of the data file that is
+// then cut short, so that walking any other graph fails. The results and the
+// manager are freed when the test ends.
+func walkFailsAfter(t *testing.T, config *ConfigHash, userAgent string,
+	properties ...string) *ResultsHash {
 	t.Helper()
 	data, err := os.ReadFile(testDataFilePath)
 	if err != nil {
@@ -46,35 +70,43 @@ func walkFailsAfterHardware(t *testing.T) *ResultsHash {
 	// component is first read. The low memory profile reads the graphs from
 	// the file each time.
 	manager := NewResourceManager()
-	if err := InitManagerFromFile(manager, *NewConfigHash(LowMemory), "",
-		path); err != nil {
+	if err := InitManagerFromFile(manager, *config, "", path); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(manager.Free)
 	results := NewResultsHash(manager, 1, 0)
 	t.Cleanup(results.Free)
-	if err := results.MatchUserAgent(uaMobile); err != nil {
+	if err := results.MatchUserAgent(userAgent); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := results.HasValues("IsMobile"); err != nil {
-		t.Fatal(err)
+	for _, property := range properties {
+		if _, err := results.HasValues(property); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if results.Count() < 2 {
+	if results.Count() <= len(properties) {
 		t.Fatalf("the results hold %d results, want one for each component",
 			results.Count())
 	}
-	if err := os.Truncate(path, headerDateBytes); err != nil {
+	if err := os.Truncate(path, walkTestFileBytes); err != nil {
 		t.Fatal(err)
 	}
 	return results
 }
 
 // The totals have no error to return, so the read whose walk fails adds up
-// the metrics of the graphs walked before it. Here every graph but the
-// hardware one fails, so that read gives the totals a later read gives once
-// no graph is left to walk, being those of the hardware graph.
+// the metrics of the graphs walked before it. Here the hardware and platform
+// graphs are walked and every other graph fails, so that read gives the
+// totals a later read gives once no graph is left to walk, being those of the
+// hardware and platform graphs. Iterations, MatchedNodes and Method are never
+// 0 for graphs that matched. Drift and Difference depend on the data file, so
+// their cases are skipped when it gives 0 for them, as 0 cannot tell the two
+// answers apart.
 // See https://github.com/51Degrees/specifications/blob/6570727d2af6967390d3c4fbec77b9cf0540d3f3/device-detection-specification/pipeline-elements/device-detection-on-premise.md?plain=1#L248-L262
 func TestMatchMetricsWhenAWalkFails(t *testing.T) {
+	config := NewConfigHash(LowMemory)
+	config.SetDrift(walkTestAllowedDriftAndDifference)
+	config.SetDifference(walkTestAllowedDriftAndDifference)
 	for name, read := range map[string]func(*ResultsHash) int32{
 		"Iterations":   (*ResultsHash).Iterations,
 		"Drift":        (*ResultsHash).Drift,
@@ -85,24 +117,52 @@ func TestMatchMetricsWhenAWalkFails(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			results := walkFailsAfterHardware(t)
+			results := walkFailsAfter(t, config, uaWithDriftAndDifference,
+				"IsMobile", "PlatformName")
 			got := read(results)
 			// Each read walks graphs until one fails, so a read for each
 			// result leaves no graph to walk.
 			for i := 0; i < results.Count(); i++ {
 				read(results)
 			}
-			if want := read(results); got != want {
+			want := read(results)
+			if got != want {
 				t.Errorf("%s is %d on the read whose walk fails, want %d, "+
-					"the total of the hardware graph", name, got, want)
+					"the total of the hardware and platform graphs",
+					name, got, want)
 			}
-			// The hardware graph matched this User-Agent, so these are not
-			// zero. Drift and Difference can be.
-			if got == 0 && name != "Drift" && name != "Difference" {
-				t.Errorf("%s is 0 on the read whose walk fails, want the "+
-					"total of the hardware graph", name)
+			if want == 0 {
+				if name == "Drift" || name == "Difference" {
+					t.Skipf("the data file gives a %s of 0 for this "+
+						"User-Agent", name)
+				}
+				t.Errorf("%s is 0 once no graph is left to walk, want the "+
+					"total of the hardware and platform graphs", name)
 			}
 		})
+	}
+}
+
+// After Free, the totals give 0 and the method none.
+func TestMatchMetricsAfterFree(t *testing.T) {
+	results := NewResultsHash(newManager(t, testDataFilePath), 1, 0)
+	t.Cleanup(results.Free)
+	if err := results.MatchUserAgent(uaMobile); err != nil {
+		t.Fatal(err)
+	}
+	results.Free()
+	for name, got := range map[string]int32{
+		"Iterations":   results.Iterations(),
+		"Drift":        results.Drift(),
+		"Difference":   results.Difference(),
+		"MatchedNodes": results.MatchedNodes(),
+	} {
+		if got != 0 {
+			t.Errorf("%s is %d after Free, want 0", name, got)
+		}
+	}
+	if got := results.Method(); got != None {
+		t.Errorf("Method is %d after Free, want None", got)
 	}
 }
 
