@@ -170,6 +170,22 @@ func TestAKeptReferenceReadsItsOwnValuesAfterTheRequestEnds(t *testing.T) {
 	if js := first.data[jsonbuilder.DataKey].(*jsonbuilder.Data).JSON(); !strings.Contains(js, "alice") {
 		t.Errorf("a kept JSON Data gave %q, want the JSON holding alice", js)
 	}
+	for _, c := range []struct {
+		name, key string
+		got       any
+	}{
+		{"JSON", jsonbuilder.DataKey,
+			first.data[jsonbuilder.DataKey].(*jsonbuilder.Data).JSON()},
+		{"JavaScript", javascriptbuilder.DataKey,
+			first.data[javascriptbuilder.DataKey].(*javascriptbuilder.Data).JavaScript()},
+		{"Set Headers", setheaders.DataKey,
+			first.data[setheaders.DataKey].(*setheaders.Data).ResponseHeaders()},
+	} {
+		if want := first.values[c.key]; !reflect.DeepEqual(c.got, want) {
+			t.Errorf("a kept %s Data gave %v, want %v, the value the page "+
+				"read while its request ran", c.name, c.got, want)
+		}
+	}
 }
 
 // A page that goes on reading its Element Data from other goroutines after
