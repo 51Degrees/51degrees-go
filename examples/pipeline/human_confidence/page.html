@@ -113,22 +113,46 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     .catch(function (error) { show("passive-level", String(error), FAIL); });
 
   // Step 3. The server redeems the sealed value with its License Key.
-  function redeem(value) {
+  function redeem(sealedResult) {
     var body = new URLSearchParams();
-    body.set("value", value);
+    body.set("sealedResult", sealedResult);
     return fetch("redeem", { method: "POST", body: body })
       .then(function (r) { return r.json(); });
   }
 
+  // What happened to the sealed value: success, expired, replayed,
+  // unreadable or unconfirmed. The cloud says so in status, and gives
+  // humanConfidence on every answer, Medium on any status but success, so
+  // status is read first. Earlier cloud releases said so in result on a
+  // failure, and gave only humanConfidence on a success.
+  function outcome(answer) {
+    if (answer.status) {
+      return answer.status;
+    }
+    if (answer.result) {
+      return answer.result;
+    }
+    return answer.humanConfidence ? "success" : "";
+  }
+
+  // Only a success shows the Value, or the reason the cloud gave in its
+  // place.
   function showRedeemed(answer) {
+    var status = outcome(answer);
+    if (status !== "success") {
+      show("redeem-detail", status || answer.error || "no answer", FAIL);
+      show("redeem-level", "no level", NONE);
+      return;
+    }
+    show("redeem-detail", typeof answer.secondsSinceVerified === "number"
+      ? "redeemed " + answer.secondsSinceVerified + " s after the check"
+      : "redeemed", PASS);
     if (answer.humanConfidence) {
-      show("redeem-detail", "redeemed " + answer.secondsSinceVerified
-        + " s after the check", PASS);
       show("redeem-level", answer.humanConfidence,
         levelClass(answer.humanConfidence));
     } else {
-      show("redeem-detail", answer.result || answer.error || "no answer", FAIL);
-      show("redeem-level", "no level", NONE);
+      show("redeem-level", answer.humanConfidenceNullReason || "no level",
+        NONE);
     }
   }
 
@@ -171,8 +195,8 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
         again.onclick = function () {
           redeem(value).then(function (second) {
             document.getElementById("again-result").textContent =
-              " Second redeem: " + (second.result || second.humanConfidence
-                || second.error);
+              " Second redeem: " + (outcome(second) || second.error
+                || "no answer");
           });
         };
       }).catch(function (error) {

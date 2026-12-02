@@ -18,10 +18,20 @@ The page shows three rows, one for each step.
    completes, `HumanConfidenceSource` is `Active` and `HumanConfidence`
    holds a sealed value. The browser can't read it or change it.
 3. **Redeem.** The page hands the sealed value to the server, which sends
-   it to the cloud's `hc/redeem` with the account's License Key and returns
-   the cloud's answer as it is. A sealed value redeems once, within ten
+   it to the cloud's `hc/redeem` as `sealedResult`, with the account's
+   License Key, and returns the cloud's answer as it is. The answer's
+   `status` is `success`, `expired`, `replayed`, `unreadable` or
+   `unconfirmed`. Every answer carries `humanConfidence`, which is `Medium`
+   on any status but `success`, so the page reads `status` and shows the
+   Value only on `success`. A sealed value redeems once, within ten
    seconds. The page then offers to redeem the same value again, which
    answers `replayed`.
+
+The server also sends the sealed value as `value`, the name earlier cloud
+releases read, and the page reads `result` where an answer has no
+`status`, as those releases answered, so the example works against either.
+The server reads `value` from a page too, where `sealedResult` is missing
+or empty.
 
 ## What you need
 
@@ -88,11 +98,13 @@ browser that has run the tests, so these tests don't check it.
 
 1. The first row shows `Passive` and a level.
 2. After a few seconds, the second row shows `Active` and a sealed value.
-3. The third row shows the level the server redeemed.
+3. The third row shows `redeemed` and the Value the server redeemed.
 4. **Redeem the same value again** shows `replayed`.
 
 Results vary by browser and device. A sealed value redeemed more than ten
-seconds after the tests answers `expired`.
+seconds after the tests answers `expired`, and the third row then shows
+`expired` and no level. An answer of `unconfirmed` comes with HTTP 503,
+which the server passes on with the answer.
 
 If the second row stays `Passive`, the browser tests didn't run. The cloud
 you're using may not have the tests yet, or the Resource Key may not

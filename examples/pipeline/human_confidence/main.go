@@ -32,8 +32,9 @@
 //     completes, HumanConfidenceSource is Active and HumanConfidence holds
 //     a sealed value the browser can't read.
 //  3. Redeem. The page hands the sealed value to this server, which sends
-//     it with the License Key to hc/redeem and returns the cloud's answer
-//     as it is. The License Key stays on this server.
+//     it as sealedResult with the License Key to hc/redeem and returns the
+//     cloud's answer as it is. The answer's status says whether the redeem
+//     succeeded. The License Key stays on this server.
 //
 // Environment variables
 //
@@ -266,9 +267,15 @@ func (e *example) passive(w http.ResponseWriter, r *http.Request) {
 }
 
 // redeem sends the sealed value with the License Key to the cloud and
-// returns its answer unchanged.
+// returns its answer unchanged. The sealed value goes as sealedResult, the
+// name the cloud reads, and again as value, the name earlier cloud releases
+// read, so the example works against either.
 func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
-	fields := url.Values{"value": {r.FormValue("value")}}
+	sealedResult := sealedResultFrom(r)
+	fields := url.Values{
+		"sealedResult": {sealedResult},
+		"value":        {sealedResult},
+	}
 	if e.cfg.License != "" {
 		fields.Set("license", e.cfg.License)
 	}
@@ -286,6 +293,16 @@ func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(response.StatusCode)
 	io.Copy(w, response.Body)
+}
+
+// sealedResultFrom gives the sealed value the page sent, as sealedResult or,
+// from a page served before that name, as value. An empty field counts as
+// not sent, and sealedResult wins when the page sent both.
+func sealedResultFrom(r *http.Request) string {
+	if sealedResult := r.FormValue("sealedResult"); sealedResult != "" {
+		return sealedResult
+	}
+	return r.FormValue("value")
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

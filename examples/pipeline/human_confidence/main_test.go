@@ -61,7 +61,7 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 		properties:   properties,
 		passiveBody:  `{"derived":{"humanconfidencesource":"Passive","humanconfidence":"Medium"}}`,
 		redeemStatus: http.StatusOK,
-		redeemBody:   `{"humanConfidence":"High","secondsSinceVerified":2}`,
+		redeemBody:   redeemAnswers[0].body,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v4/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
@@ -247,25 +247,117 @@ func TestPassiveAsksForTheHeadersAgainAfterAFailure(t *testing.T) {
 	}
 }
 
-func TestRedeemPassesTheAnswerOn(t *testing.T) {
-	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.redeemStatus = http.StatusConflict
-	cloud.redeemBody = `{"result":"replayed","extra":1}`
+// redeemAnswers are the answers hc/redeem gives, one for each status. Each
+// is HTTP 200 but unconfirmed, which is 503. humanConfidence is in every
+// answer, and is Medium unless the status is success.
+var redeemAnswers = []struct {
+	status int
+	body   string
+}{
+	{http.StatusOK, `{"humanConfidence":"High","status":"success",` +
+		`"verifiedAt":"2026-11-28T09:00:00Z","secondsSinceVerified":2}`},
+	{http.StatusOK, `{"humanConfidence":"Medium","status":"expired",` +
+		`"verifiedAt":"2026-11-28T09:00:00Z","secondsSinceVerified":11}`},
+	{http.StatusOK, `{"humanConfidence":"Medium","status":"replayed"}`},
+	{http.StatusOK, `{"humanConfidence":"Medium","status":"unreadable"}`},
+	{http.StatusServiceUnavailable,
+		`{"humanConfidence":"Medium","status":"unconfirmed"}`},
+}
+
+// postRedeem posts form to the example's /redeem and returns the status
+// code and body, with the fields the cloud was sent.
+func postRedeem(t *testing.T, cloud *fakeCloud, form url.Values) (int, string, url.Values) {
+	t.Helper()
 	example := startExample(t, cloud)
-	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"value": {"sealed-value"}})
+	response, err := http.PostForm(example.URL+"/redeem", form)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := readBody(t, response)
-	if response.StatusCode != http.StatusConflict || body != cloud.redeemBody {
-		t.Errorf("redeem gave %d %q", response.StatusCode, body)
-	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if cloud.redeemed.Get("value") != "sealed-value" ||
-		cloud.redeemed.Get("license") != testLicense {
-		t.Error("the cloud was not sent the value and the License Key")
+	return response.StatusCode, body, cloud.redeemed
+}
+
+// Each answer reaches the page with the cloud's status code and body
+// unchanged, and the cloud is sent the sealed value under both names, with
+// the License Key.
+func TestRedeemPassesTheAnswerOn(t *testing.T) {
+	for _, answer := range redeemAnswers {
+		cloud := newFakeCloud(t, "HumanConfidence")
+		cloud.redeemStatus = answer.status
+		cloud.redeemBody = answer.body
+		code, body, sent := postRedeem(t, cloud,
+			url.Values{"sealedResult": {"sealed-value"}})
+		if code != answer.status || body != answer.body {
+			t.Errorf("redeem gave %d %q, want %d %q",
+				code, body, answer.status, answer.body)
+		}
+		if sent.Get("sealedResult") != "sealed-value" ||
+			sent.Get("value") != "sealed-value" ||
+			sent.Get("license") != testLicense {
+			t.Errorf("the cloud was not sent the sealed value under both "+
+				"names and the License Key, got %v", fieldNames(sent))
+		}
+	}
+}
+
+// A page served before sealedResult sends value, and the cloud still gets
+// the sealed value under both names.
+func TestRedeemReadsValueFromAnEarlierPage(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	_, _, sent := postRedeem(t, cloud, url.Values{"value": {"sealed-value"}})
+	if sent.Get("sealedResult") != "sealed-value" ||
+		sent.Get("value") != "sealed-value" {
+		t.Errorf("the cloud was not sent the sealed value under both "+
+			"names, got %v", fieldNames(sent))
+	}
+}
+
+// sealedResult wins when the page sends both names, and an empty
+// sealedResult counts as not sent.
+func TestRedeemPrefersSealedResult(t *testing.T) {
+	for _, test := range []struct {
+		form url.Values
+		want string
+	}{
+		{url.Values{"sealedResult": {"current"}, "value": {"earlier"}}, "current"},
+		{url.Values{"sealedResult": {""}, "value": {"earlier"}}, "earlier"},
+	} {
+		cloud := newFakeCloud(t, "HumanConfidence")
+		_, _, sent := postRedeem(t, cloud, test.form)
+		if sent.Get("sealedResult") != test.want || sent.Get("value") != test.want {
+			t.Errorf("a page sending %v gave the cloud %q and %q, want %q",
+				fieldNames(test.form), sent.Get("sealedResult"),
+				sent.Get("value"), test.want)
+		}
+	}
+}
+
+// fieldNames gives the names in form, without their values, for a failure
+// message.
+func fieldNames(form url.Values) []string {
+	names := make([]string, 0, len(form))
+	for name := range form {
+		names = append(names, name)
+	}
+	return names
+}
+
+// The page posts the sealed value as sealedResult and reads status, which
+// nothing else checks because the server also reads value.
+func TestPageSendsSealedResultAndReadsStatus(t *testing.T) {
+	for _, want := range []string{
+		`body.set("sealedResult", sealedResult)`,
+		`answer.status`,
+		`answer.result`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not have %s", want)
+		}
+	}
+	if strings.Contains(page, `body.set("value"`) {
+		t.Error("the page still posts value")
 	}
 }
 
@@ -275,7 +367,7 @@ func TestRedeemNotFoundSaysServiceDoesNotRedeem(t *testing.T) {
 	cloud.redeemBody = "not found"
 	example := startExample(t, cloud)
 	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"value": {"sealed-value"}})
+		url.Values{"sealedResult": {"sealed-value"}})
 	if err != nil {
 		t.Fatal(err)
 	}
