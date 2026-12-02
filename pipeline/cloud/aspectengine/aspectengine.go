@@ -36,6 +36,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
 )
 
 // configuratorURL is where a Resource Key with the products needed is made.
@@ -45,12 +46,12 @@ const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_me
 // Concrete engines embed it, set their data key and properties, and implement
 // Process using the parsing helpers provided here.
 //
-// Cloud Aspect Engines consume no Evidence directly and MUST NOT have a cache
-// added (there is no Evidence key to cache on); apply caching to the Cloud
-// Request Engine instead.
+// Cloud Aspect Engines consume no Evidence, so there is no key to cache on,
+// and a cache given to one is ignored with a warning (see SetCache).
 type BaseCloudAspectEngine struct {
 	*engines.BaseAspectEngine
 	missingProductLogged sync.Once
+	cacheIgnoredLogged   sync.Once
 
 	// requestEngine is the Cloud Request Engine of the first Pipeline the
 	// engine was added to, which its Properties come from.
@@ -203,6 +204,23 @@ func (e *BaseCloudAspectEngine) logMissingProduct() {
 		e.Logger().Warn("the Resource Key includes no product for this "+
 			"Cloud Aspect Engine, so it gives no Properties",
 			"product", e.DataKey(), "configurator", configuratorURL)
+	})
+}
+
+// SetCache keeps no cache and logs one warning, however often it is called.
+// The engine reads the Cloud Request Engine's answer for each request and
+// uses no Evidence, so a cache would have no key and would give every request
+// the first request's values. Code that sets a cache still builds and runs.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#configuration-options
+func (e *BaseCloudAspectEngine) SetCache(c cache.Cache) {
+	if c == nil {
+		return
+	}
+	e.cacheIgnoredLogged.Do(func() {
+		e.Logger().Warn("the cache given to this Cloud Aspect Engine is "+
+			"ignored, because the engine uses no Evidence and each request "+
+			"gets the values the cloud service returned for it",
+			"engine", e.DataKey())
 	})
 }
 
