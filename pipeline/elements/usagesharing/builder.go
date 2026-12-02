@@ -257,12 +257,6 @@ func (b *Builder) Build() *Element {
 			"maximum queue size %d is negative. Set it to zero or more",
 			cfg.maxQueueSize), nil)
 	}
-	if cfg.err == nil && cfg.addTimeout <= 0 {
-		cfg.err = core.NewConfigurationError(fmt.Sprintf("usage sharing: the "+
-			"add timeout %s is not above zero, so an entry is discarded "+
-			"whenever the queue has no room for it at that moment. Set "+
-			"the add timeout above zero", cfg.addTimeout), nil)
-	}
 
 	client := b.httpClient
 	if client == nil {
@@ -298,6 +292,15 @@ func (b *Builder) Build() *Element {
 		cancelSends: cancelSends,
 		packages:    packages(),
 		processID:   newProcessID(),
+	}
+	// An add timeout of zero or less still builds, as it always has, and
+	// an entry is then discarded whenever the queue has no room for it at
+	// that moment.
+	if cfg.addTimeout <= 0 {
+		e.Logger().Warn(fmt.Sprintf("usage sharing: the add timeout %s is "+
+			"not above zero, so an entry is discarded whenever the queue "+
+			"has no room for it at that moment. Set the add timeout above "+
+			"zero to wait for room", cfg.addTimeout))
 	}
 	return e
 }
