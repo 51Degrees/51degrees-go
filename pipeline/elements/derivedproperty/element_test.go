@@ -253,6 +253,48 @@ func TestPipelineCheckFindsAParallelGroup(t *testing.T) {
 	}
 }
 
+// Until the 51Degrees JavaScript has run, the data holds the string Unknown
+// for device.IsVisible and device.HasWebDriver. HumanConfidence then has no
+// value, with a message naming the property, and never answers Unknown.
+func TestUnmeasuredWindowGivesNoValue(t *testing.T) {
+	for _, name := range []string{"IsVisible", "HasWebDriver"} {
+		t.Run(name, func(t *testing.T) {
+			values := map[string]map[string]any{"device": {}, "ip": humanValues["ip"]}
+			for k, v := range humanValues["device"] {
+				values["device"][k] = v
+			}
+			values["device"][name] = "Unknown"
+			e := humanConfidence(t)
+			b := core.NewPipelineBuilder()
+			for _, stub := range sourcesFor(e, values) {
+				b.AddFlowElement(stub)
+			}
+			p, err := b.AddFlowElement(e).Build()
+			if err != nil {
+				t.Fatalf("the pipeline was not built: %v", err)
+			}
+			defer p.Close()
+			fd := p.CreateFlowData()
+			if err := fd.Process(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := core.Get[*Data](fd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, err := GetAs[engines.AspectPropertyValue[string]](data, "HumanConfidence")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value.HasValue() || !strings.Contains(value.NoValueMessage(), "device."+name) {
+				got, _ := value.Value()
+				t.Errorf("HumanConfidence is %q, %v, %q, want no value naming device.%s",
+					got, value.HasValue(), value.NoValueMessage(), name)
+			}
+		})
+	}
+}
+
 // A request with no Element Data under a key a script reads gives no value,
 // and the error is logged once for the script.
 func TestNoElementDataIsLoggedOnce(t *testing.T) {
@@ -345,7 +387,7 @@ func TestMetadata(t *testing.T) {
 	for _, v := range scripts[0].Output.Values {
 		values = append(values, v.Name)
 	}
-	if strings.Join(values, ",") != "High,Medium,Low,Unknown" {
+	if strings.Join(values, ",") != "High,Medium,Low" {
 		t.Errorf("values %v", values)
 	}
 	if len(scripts[0].Output.Dependencies) != 10 {
