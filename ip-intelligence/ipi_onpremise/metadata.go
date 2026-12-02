@@ -74,7 +74,8 @@ func (e *Engine) PublishedDate() time.Time {
 }
 
 // NextUpdateDate is the date after which the data file in use expects a newer
-// one, or the zero time when it gives none or no data file is loaded.
+// one, or the zero time before a data file is loaded or when the header's date
+// is not a day of the calendar, as it is when the file gives none.
 func (e *Engine) NextUpdateDate() time.Time {
 	return e.nextUpdateDate()
 }

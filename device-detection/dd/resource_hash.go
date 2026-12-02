@@ -367,31 +367,45 @@ func initHttpHeaderKeys(manager *ResourceManager) {
 
 // GetPublishedDate returns the date the loaded data file was published, from
 // its header, or the zero time when the manager has no data loaded or the
-// header's date is not a day of the calendar.
+// header's date is not a day of the calendar. It must not be called while
+// Free is running, as the C library does not allow the manager to be read
+// while it is freed.
 func GetPublishedDate(manager *ResourceManager) time.Time {
-	if !loaded(manager) {
+	cManager := loadedManager(manager)
+	if cManager == nil {
 		return time.Time{}
 	}
 	var date C.fiftyoneDegreesDate
-	return headerTime(bool(C.HashGetPublished(manager.CPtr, &date)), date)
+	return headerTime(bool(C.HashGetPublished(cManager, &date)), date)
 }
 
 // GetNextUpdateDate returns the date after which the loaded data file expects
 // a new data file to be available, or the zero time when the manager has no
-// data loaded or the header's date is not a day of the calendar.
+// data loaded or the header's date is not a day of the calendar. It must not
+// be called while Free is running, as the C library does not allow the
+// manager to be read while it is freed.
 func GetNextUpdateDate(manager *ResourceManager) time.Time {
-	if !loaded(manager) {
+	cManager := loadedManager(manager)
+	if cManager == nil {
 		return time.Time{}
 	}
 	var date C.fiftyoneDegreesDate
-	return headerTime(bool(C.HashGetNextUpdate(manager.CPtr, &date)), date)
+	return headerTime(bool(C.HashGetNextUpdate(cManager, &date)), date)
 }
 
-// loaded reports whether the manager has data loaded, as the C functions
-// that read the header dates need a data set to read them from. A manager
-// has none before it is initialized or after Free.
-func loaded(manager *ResourceManager) bool {
-	return manager != nil && manager.CPtr != nil && manager.CPtr.active != nil
+// loadedManager gives the C manager when it has data loaded, or nil when it
+// has none, as the C functions that read the header dates need a data set to
+// read them from. A manager has none before it is initialized or after Free.
+// The C manager is read once, so the check and the call use the same one.
+func loadedManager(manager *ResourceManager) *C.ResourceManager {
+	if manager == nil {
+		return nil
+	}
+	cManager := manager.CPtr
+	if cManager == nil || cManager.active == nil {
+		return nil
+	}
+	return cManager
 }
 
 // headerTime gives a date the C library read from the header, or the zero
