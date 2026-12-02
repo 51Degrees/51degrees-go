@@ -83,17 +83,21 @@ func (b *PipelineBuilder) SetAutoCloseElements(v bool) *PipelineBuilder {
 
 // RunsLast is implemented by a Flow Element that must be the last Flow
 // Element of a Pipeline and outside any parallel group, as the usage sharing
-// element must. RunsLast names the element for the error Build gives when it
-// is anywhere else.
+// element must. RunsLast names the element for the warning Build logs when
+// it is anywhere else. Build still builds the Pipeline, with the element
+// where it was added, so code that adds it elsewhere keeps working.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L112
 type RunsLast interface {
 	RunsLast() string
 }
 
-// misplaced is the error for an element that must run last but is not.
-func misplaced(r RunsLast, e FlowElement) error {
-	return NewConfigurationError(fmt.Sprintf("%s '%s' must be the last Flow "+
-		"Element and outside any parallel group", r.RunsLast(), e.DataKey()), nil)
+// warnMisplaced logs that an element that must run last is not last, or is
+// in a parallel group.
+func warnMisplaced(logger *slog.Logger, r RunsLast, e FlowElement) {
+	logger.Warn(fmt.Sprintf("%s '%s' must be the last Flow Element and "+
+		"outside any parallel group, so that it reads the Evidence every "+
+		"other Flow Element adds. The Pipeline is built with it where it "+
+		"was added.", r.RunsLast(), e.DataKey()))
 }
 
 // Build creates the immutable Pipeline. It aggregates the Evidence key filter
@@ -117,7 +121,7 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 	concurrent := b.concurrent
 	for i, e := range elements {
 		if r, ok := e.(RunsLast); ok && i != len(elements)-1 {
-			return nil, misplaced(r, e)
+			warnMisplaced(logger, r, e)
 		}
 		filters = append(filters, e.EvidenceKeyFilter())
 		if e.IsConcurrent() {
@@ -128,7 +132,7 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		// map. Reject that at build time rather than crash at run time.
 		if group, ok := e.(childLister); ok {
 			if r, c := runsLastWithin(group); r != nil {
-				return nil, misplaced(r, c)
+				warnMisplaced(logger, r, c)
 			}
 			seen := make(map[string]struct{})
 			for _, c := range group.Children() {

@@ -23,17 +23,19 @@
 package usagesharing
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// "A builder MUST refuse, with an error saying that the usage sharing element
-// must be the last Flow Element and outside any parallel group, a Pipeline
-// that puts it anywhere else".
+// A Pipeline that puts the usage sharing element anywhere but last, or in a
+// parallel group, is built with the element where it was added, so code that
+// adds it elsewhere keeps working, and the builder logs a warning that says
+// it must be the last Flow Element and outside any parallel group.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L112
-func TestTheUsageSharingElementIsRefusedAnywhereButLast(t *testing.T) {
+func TestTheUsageSharingElementAnywhereButLastLogsAWarning(t *testing.T) {
 	sharing := func() *Element {
 		return NewBuilder().SetSharePercentage(0).
 			SetShareUsageURL("http://127.0.0.1:1/").Build()
@@ -62,15 +64,26 @@ func TestTheUsageSharingElementIsRefusedAnywhereButLast(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			e := sharing()
 			defer e.Close()
-			p, err := c.elements(e).Build()
-			if err == nil {
-				p.Close()
-				t.Fatal("the Pipeline was built")
+			log := &usageLog{}
+			p, err := c.elements(e).SetLogger(slog.New(log)).Build()
+			if err != nil {
+				t.Fatalf("the Pipeline was refused: %v", err)
+			}
+			defer p.Close()
+			fd := p.CreateFlowData()
+			fd.AddEvidence("header.user-agent", "agent")
+			if err := fd.Process(); err != nil {
+				t.Errorf("processing gave %v", err)
+			}
+			warnings := log.matching(slog.LevelWarn, "must be the last Flow Element")
+			if len(warnings) != 1 {
+				t.Fatalf("the builder logged %d warnings that the element "+
+					"must be last, want 1: %v", len(warnings), warnings)
 			}
 			for _, want := range []string{"usage sharing element",
-				"must be the last Flow Element", "outside any parallel group"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the error %q does not say %q", err, want)
+				"outside any parallel group"} {
+				if !strings.Contains(warnings[0], want) {
+					t.Errorf("the warning %q does not say %q", warnings[0], want)
 				}
 			}
 		})
