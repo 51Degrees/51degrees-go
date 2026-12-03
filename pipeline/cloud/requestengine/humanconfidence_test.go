@@ -133,11 +133,22 @@ func TestASealedRequestDoesNotNameThePropertiesTwice(t *testing.T) {
 	}
 }
 
-// With no list, the request asks for every Property, so nothing is added
-// that would narrow it.
-func TestASealedRequestWithNoListAsksForEverything(t *testing.T) {
+// With no list, a sealed request still names both Properties, as every
+// language's does, so the answer carries HumanConfidenceSource where the
+// Resource Key alone doesn't include it.
+func TestASealedRequestWithNoListNamesBothProperties(t *testing.T) {
 	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
 	r.sealed("sealed")
+	if got := r.cs.lastForm.Get("values"); got !=
+		"derived.HumanConfidence,derived.HumanConfidenceSource" {
+		t.Errorf("values is %q", got)
+	}
+}
+
+// A request with no sealed result and no list still sends no values.
+func TestARequestWithNoListAndNoSealedResultSendsNoValues(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	r.send("header.user-agent", "test")
 	if r.cs.lastForm.Has("values") {
 		t.Errorf("values is %q, want none", r.cs.lastForm.Get("values"))
 	}

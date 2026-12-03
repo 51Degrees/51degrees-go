@@ -656,11 +656,14 @@ func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, string) {
 	form := e.credentials()
 	evidence := e.resolveEvidence(fd)
 	transaction, notRedeemed := e.humanConfidenceFields(fd, evidence)
-	if len(e.requestedProperties) > 0 {
-		values := e.requestedProperties
-		if transaction != "" {
-			values = withProperties(values, humanConfidenceProperties)
-		}
+	// A sealed request always names both Human Confidence Properties, with
+	// or without a configured list, so the answer carries
+	// HumanConfidenceSource where the Resource Key alone doesn't include it.
+	values := e.requestedProperties
+	if transaction != "" {
+		values = withProperties(values, humanConfidenceProperties)
+	}
+	if len(values) > 0 {
 		form.Set("values", strings.Join(values, ","))
 	}
 	for field, value := range evidence {
