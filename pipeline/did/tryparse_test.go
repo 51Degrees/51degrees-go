@@ -37,7 +37,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SWAN-community/owid-go"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/did/internal/owid"
 )
 
 // countOffset is where the four byte payload length sits in a test

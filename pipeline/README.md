@@ -20,10 +20,11 @@ Go 1.22 or later is required.
 
 The implementation favors the standard library: `log/slog` for logging,
 `encoding/json` for configuration, and `net/http` for HTTP and the web
-integration. The third-party dependencies are
+integration. The one third-party dependency is
 [`fsnotify`](https://github.com/fsnotify/fsnotify), used to watch data files for
-changes, and [`owid-go`](https://github.com/SWAN-community/owid-go), which the
-*did* package reads the envelope of a 51Did with.
+changes. The *did* package reads the envelope of a 51Did with the OWID parser
+from [`owid-go`](https://github.com/SWAN-community/owid-go), held in
+`did/internal/owid` under its Apache 2.0 license, so it needs no other module.
 
 The [tested versions](https://51degrees.com/documentation/_product_summaries__tested_versions.html?utm_source=github&utm_medium=readme&utm_campaign=51degrees-go&utm_content=readme.md&utm_term=tested-versions)
 page shows the versions that are currently tested against. The software may run

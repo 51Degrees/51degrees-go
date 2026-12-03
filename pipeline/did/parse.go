@@ -26,7 +26,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/SWAN-community/owid-go"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/did/internal/owid"
 )
 
 // ParseStatus says why a value is not a 51Did. The values up to

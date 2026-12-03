@@ -29,7 +29,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/SWAN-community/owid-go"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/did/internal/owid"
 )
 
 // The payload layout. None of it is exported, because the only reason to
@@ -119,7 +119,7 @@ func FromByteArray(b []byte) (*FodID, error) {
 //
 // The error is a [*ParseError] whenever the OWID is not a 51Did, including
 // a nil OWID, which is refused with [ParseStatusMissingInput].
-func FromOwid(o *owid.OWID) (*FodID, error) {
+func FromOwid(o *Owid) (*FodID, error) {
 	if o == nil {
 		return nil, &ParseError{Status: ParseStatusMissingInput}
 	}
@@ -260,7 +260,7 @@ func (f *FodID) MatchKey() []byte {
 func (f *FodID) Terms() (string, bool) { return termsAddressFor(f.termsIndex) }
 
 // Owid returns a copy of the envelope as an OWID.
-func (f *FodID) Owid() *owid.OWID {
+func (f *FodID) Owid() *Owid {
 	o, _ := owid.FromByteArray(f.bytes)
 	return o
 }
@@ -309,7 +309,7 @@ func (f *FodID) Verify(publicKeyPEM string) (bool, error) {
 
 // SignatureStatus returns the OWID library's answer for the signature
 // against the public key given as PEM.
-func (f *FodID) SignatureStatus(publicKeyPEM string) owid.SignatureStatus {
+func (f *FodID) SignatureStatus(publicKeyPEM string) OwidSignatureStatus {
 	return f.envelope.SignatureStatusWithPublicKey(publicKeyPEM)
 }
 
