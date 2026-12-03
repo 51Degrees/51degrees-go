@@ -13,15 +13,18 @@ differs from what it would generate. Line endings are not compared.
 
 The generated files keep the line endings of the cxx files they are made
 from, so on Windows check cxx out with core.autocrlf set to false. Without
--Check the script stops before writing anything if Git added carriage returns
-to cxx files as it checked them out, and says how to write those files again.
+-Check the script stops before writing anything if the line endings of a cxx
+file differ from those Git stores, as they do when Git adds carriage returns
+on checkout, and says how to write those files again.
 
-Needs awk. On Windows the awk Git for Windows provides is used when it is
-installed, and otherwise the first awk on the path.
+Needs awk and PowerShell 7.4 or later. On Windows the awk installed with git
+is used when there is one, and otherwise the first awk on the path.
 
 .EXAMPLE
 ./ci/update-amalgamation.ps1
 #>
+# 7.4 is the first version whose > keeps the bytes of awk's output.
+#Requires -Version 7.4
 param (
     [switch]$Check
 )
@@ -31,8 +34,13 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $src = "cxx/src"
 
-# BINMODE below is set for the awk Git for Windows provides.
-$awk = $IsWindows ? "$env:ProgramFiles/Git/usr/bin/awk.exe" : $null
+# BINMODE below is set for the awk installed with Git for Windows, which is
+# three folders above git's exec path.
+$awk = $null
+if ($IsWindows) {
+    $gitRoot = Split-Path (Split-Path (Split-Path (git --exec-path)))
+    $awk = Join-Path $gitRoot "usr/bin/awk.exe"
+}
 if (!$awk -or !(Test-Path $awk)) {
     $awk = (Get-Command awk -ErrorAction SilentlyContinue).Source
 }
@@ -66,17 +74,21 @@ $release = git -C (Join-Path $root cxx) tag --points-at HEAD |
 $version = if ($release) { "$release ($commit)" } else { $commit }
 $header = "/* Generated from 51degrees-cxx $version by ci/update-amalgamation.ps1. Do not edit by hand. */"
 
-# The generated files keep the line endings of the cxx files, so files Git
-# added carriage returns to would give a carriage return on every line. -Check
-# ignores line endings, so only writing is stopped.
+# The generated files keep the line endings of the cxx files, so a cxx file
+# whose line endings differ from those Git stores would change them, on nearly
+# every line when Git adds carriage returns on checkout. -Check ignores line
+# endings, so only writing is stopped.
 if (!$Check) {
-    $converted = @(git -C (Join-Path $root cxx) ls-files --eol -- src |
-        Where-Object { $_ -match '^i/lf\s+w/(crlf|mixed)' })
-    if ($converted) {
-        throw ("Git added carriage returns to $($converted.Count) cxx files as it " +
-            "checked them out. Set core.autocrlf to false in cxx, then run " +
-            "'git -C cxx rm --cached -r -q .' and 'git -C cxx reset --hard' to " +
-            "write them again, which discards any uncommitted change in cxx.")
+    $cxx = Join-Path $root cxx
+    $changed = @(git -C $cxx ls-files --eol -- src |
+        Where-Object { $_ -match '^i/(\S+)\s+w/(\S+)' -and $Matches[1] -ne $Matches[2] } |
+        ForEach-Object { ($_ -split "`t", 2)[1] })
+    if ($changed) {
+        $files = $changed.Count -eq 1 ? "1 cxx file" : "$($changed.Count) cxx files"
+        throw ("The line endings of $files differ from those Git stores, for example " +
+            "$($changed[0]). To write the files again, which discards any " +
+            "uncommitted change in cxx, run 'git -C `"$cxx`" config core.autocrlf false', " +
+            "then 'git -C `"$cxx`" rm --cached -r -q .', then 'git -C `"$cxx`" reset --hard'.")
     }
 }
 
