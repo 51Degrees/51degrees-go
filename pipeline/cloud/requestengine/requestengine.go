@@ -337,8 +337,10 @@ func (e *CloudRequestEngine) PublicProperties() (map[string]ProductMeta, error) 
 func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 	// While recovering, bypass all outbound calls, discovery included, and
 	// signal temporary unavailability, so a struggling server is not hammered
-	// and consumer requests do not stall.
+	// and consumer requests do not stall. The failure is stored, so the Cloud
+	// Aspect Engines add no error of their own for it.
 	if until, inRecovery := e.inRecovery(); inRecovery {
+		e.storeFailed(fd)
 		return &TemporarilyUnavailableError{RecoveryUntil: until}
 	}
 
@@ -352,6 +354,7 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 
 	task, err := e.startRequest(e.buildForm(fd))
 	if err != nil {
+		e.storeFailed(fd)
 		return err
 	}
 	data := newCloudRequestData()
@@ -424,9 +427,10 @@ func (e *CloudRequestEngine) Close() error {
 	return e.BaseAspectEngine.Close()
 }
 
-// storeFailed records that the request ran but failed, so a downstream Cloud
-// Aspect Engine can tell this apart from the request engine never running (for
-// example under suppressed exceptions, where Process's error is only logged).
+// storeFailed records that the engine processed fd but has no response for
+// it, so a downstream Cloud Aspect Engine can tell this apart from the
+// request engine never running (for example under suppressed exceptions,
+// where Process's error is only logged), and adds no error of its own.
 func (e *CloudRequestEngine) storeFailed(fd core.FlowData) {
 	data := newCloudRequestData()
 	data.failed = true
