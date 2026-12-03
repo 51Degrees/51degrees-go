@@ -4,34 +4,57 @@ Human Confidence says how likely it is that a person is looking at a web
 page. The program in this folder is a small web server and one page that
 show it working, the way a publisher's website would use it. It's a web
 demo rather than a console program, because the browser tests only run in a
-browser. It uses only the Go standard library.
+browser. It uses the Pipeline API's Cloud Request Engine and Human Confidence
+Engine.
 
 ## The flow
 
-The page shows three rows, one for each step.
+The page shows three rows, one for each step. Each row shows the two
+Properties `HumanConfidenceSource` and `HumanConfidence`, or the reason the
+Pipeline gives where one has no value. The second row shows them as the
+client script gives them, and the page sends the sealed result to the
+server whatever its source.
 
-1. **Passive.** The server asks the cloud, passing on the visitor's request
-   headers (only those the cloud lists in its `evidencekeys`) and IP
-   address. It shows `HumanConfidenceSource` and `HumanConfidence` from the
-   answer.
-2. **Active.** The page loads the 51Degrees client script. When the script
+1. **Passive.** The server processes the visitor's request headers (only
+   those the cloud lists in its `evidencekeys`) and IP address through its
+   Pipeline, and reads the two Properties.
+2. **Active.** The server gives each page it serves an id and a
+   transaction, which the Cloud Request Engine issues and keeps
+   (`HumanConfidencePage`). The page loads the 51Degrees client script from
+   the page's script address, which carries the transaction. When the script
    completes, `HumanConfidenceSource` is `Active` and `HumanConfidence`
    holds a sealed result. The browser can't read it or change it.
-3. **Redeem.** The page hands the sealed result to the server, which sends
-   it to the cloud's `hc/redeem` as `sealedResult`, with the account's
-   License Key, and returns the cloud's answer as it is. The answer's
-   `status` is `success`, `expired`, `replayed`, `unreadable` or
-   `unconfirmed`. Every answer carries `humanConfidence`, which is `Medium`
-   on any status but `success`, so the page reads `status` and shows the
-   Value only on `success`. A sealed result redeems once, within ten
-   seconds. The page then offers to redeem the same sealed result again,
-   which answers `replayed`.
+3. **Read with the sealed result.** The page sends the sealed result back to
+   the server as `humanconfidence`, with its page id as
+   `humanconfidencepage`, which the server adds as the Evidence
+   `query.humanconfidence` and `query.humanconfidencepage`, and the server
+   reads the two Properties again. The Cloud Request Engine redeems the
+   sealed result in the request it already makes, with the account's
+   License Key and the transaction it kept for the page, so the server never
+   redeems anything itself. `HumanConfidenceSource` is the source the cloud
+   gives, `Active` here, and `HumanConfidence` is the redeemed Value. A
+   sealed result redeems once, within ten seconds. Where it can't be
+   redeemed, for any reason, `HumanConfidence` is `Medium` and
+   `HumanConfidenceSource` has no value, with a message that says why. The
+   page then offers to send the same sealed result again, which gives
+   `Medium`, because the page's transaction has been used.
 
-The server also sends the sealed result as `value`, the name earlier cloud
-releases read, and the page reads `result` where an answer has no
-`status`, as those releases answered, so the example works against either.
-The server reads `value` from a page too, where `sealedResult` is missing
-or empty.
+The transaction is kept in the server process that served the page, so the
+request with the sealed result has to reach that process.
+
+The client script reports complete only after the browser tests have run
+and one more request has answered, so the second row fills a few seconds
+after the first. A page can read the first answer's Properties sooner
+through the client script's change handlers.
+
+Where a page sets a Content Security Policy, it must allow these for the
+browser tests to run. Otherwise `HumanConfidenceSource` stays `Passive`.
+
+| Directive | Must allow |
+| --- | --- |
+| `script-src` | The cloud's host, and `'unsafe-eval'` |
+| `connect-src` | The cloud's host |
+| `worker-src` | `blob:` |
 
 ## What you need
 
@@ -42,7 +65,7 @@ or empty.
 - **Leave the Resource Key's domain list empty,** or include `localhost`
   and the server's own address. The server calls the cloud with the same
   key, and a call from a server has no `Origin` header.
-- **A License Key** of the same account. The server uses it to redeem. It
+- **A License Key** of the same account. The server's Cloud Request Engine uses it to redeem. It
   never goes in the page.
 
 ## Environment variables
@@ -97,26 +120,27 @@ browser that has run the tests, so these tests don't check it.
 ## What you should see
 
 1. The first row shows `Passive` and a level.
-2. After a few seconds, the second row shows `Active` and a sealed result.
-3. The third row shows `redeemed` and the Value the server redeemed.
-4. **Redeem the same sealed result again** shows `replayed`.
+2. After a few seconds, the second row shows the source the client script
+   gives, `Active` where the Resource Key includes `HumanConfidenceSource`,
+   and a sealed result.
+3. The third row shows `Active` and the redeemed Value.
+4. **Send the same sealed result again** shows that no transaction is kept
+   for the page, and `Medium`.
 
-Results vary by browser and device. A sealed result redeemed more than ten
-seconds after the tests answers `expired`, and the third row then shows
-`expired` and no level. An answer of `unconfirmed` comes with HTTP 503,
-which the server passes on with the answer. Where the cloud refuses the
-redeem, the third row shows the cloud's error, and an answer the page
-can't read, such as an empty one or an error page, shows `no answer`.
+Results vary by browser and device. A sealed result sent more than ten
+seconds after the tests gives `Medium`, and says it expired. Without a
+License Key, the third row shows `Medium`, and says so.
 
-If the second row stays `Passive`, the browser tests didn't run. The cloud
-you're using may not have the tests yet, or the Resource Key may not
-include `HumanConfidenceSource`.
+If the second row never fills, the browser tests didn't finish. A browser
+driven by a test needs the location prompt answered, as a visitor would
+answer it. If it shows no HumanConfidence, there is nothing to send, and
+the Resource Key may not include `HumanConfidence`.
 
 ## What a run costs
 
 Every call to the cloud is one use against the subscription behind the
 keys. A page load makes several, being the server's passive call, the
-client script's calls, and the redeem.
+client script's calls, and the server's call with the sealed result.
 
 ## Find out more
 

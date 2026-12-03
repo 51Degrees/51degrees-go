@@ -52,6 +52,9 @@ type CloudRequestError struct {
 	// entries holds one error for each entry of the answer's errors array,
 	// or is nil when the array held one entry or none.
 	entries *CloudRequestErrors
+	// listed is set where the error is the answer's errors array, so its
+	// message is the remote server's own words.
+	listed bool
 }
 
 // Error returns the human-readable error message, including the cause if present.
@@ -149,7 +152,9 @@ func NewCloudResponseErrors(messages []string, status int, headers http.Header) 
 	case 0:
 		return nil
 	case 1:
-		return NewCloudResponseError(messages[0], status, headers)
+		e := NewCloudResponseError(messages[0], status, headers)
+		e.listed = true
+		return e
 	}
 	entries := make([]*CloudRequestError, len(messages))
 	for i, message := range messages {
@@ -158,5 +163,6 @@ func NewCloudResponseErrors(messages []string, status int, headers http.Header) 
 	all := NewCloudResponseError(
 		strings.Join(messages, cloudErrorSeparator), status, headers)
 	all.entries = &CloudRequestErrors{Errors: entries}
+	all.listed = true
 	return all
 }

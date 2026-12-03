@@ -45,6 +45,9 @@ fine against other versions, but additional caution should be applied.
     51Degrees cloud service.
   - *cloud/aspectengine* - The base for Cloud Aspect Engines, which deserialize
     the cloud response into typed data.
+  - *cloud/humanconfidence* - The Human Confidence Engine, which gives
+    HumanConfidence and HumanConfidenceSource and redeems a sealed Human
+    Confidence result. See [Human Confidence](#human-confidence).
 - **elements** - Common Flow Elements used by multiple other packages.
   - *elements/sequence* - Tracks the session id and callback sequence.
   - *elements/jsonbuilder* - Serializes Flow Data into JSON.
@@ -142,6 +145,65 @@ http.ListenAndServe(":5151", mw.Handler(myAppHandler))
 
 The example at [examples/pipeline/3_clientside_evidence](../examples/pipeline/3_clientside_evidence)
 stands up the middleware and exercises the full client-side round-trip.
+
+## Human Confidence
+
+HumanConfidence says how confident the cloud service is that a person is
+using the browser, as `High`, `Medium` or `Low`. HumanConfidenceSource says
+how it was worked out: `Passive` from the request alone, or `Active` where the
+browser also ran the 51Degrees browser tests. Both are in the `derived`
+Element Data.
+
+After the browser tests run, the page gets HumanConfidence sealed, so the
+browser can't read or change it. The page sends it back to your server as the
+`humanconfidence` parameter, which the web integration adds as the Evidence
+`query.humanconfidence`. Add the Human Confidence Engine
+(`cloud/humanconfidence`) after the Cloud Request Engine, and after any
+Derived Property Element. On a request that carries a sealed result, the
+Cloud Request Engine sends it in its one request, and the Human Confidence
+Engine gives HumanConfidence the redeemed Value and HumanConfidenceSource
+the source the cloud service gives. Your code only reads the two Properties
+and never redeems anything itself. A sealed result redeems once, within 10
+seconds, and needs the License Key of the same account set on the Cloud
+Request Engine. Where it isn't redeemed, for any reason, HumanConfidence is
+`Medium` and HumanConfidenceSource has no value, with a message that says
+why.
+
+A page whose request names HumanConfidence also gets the browser tests, so the
+client script's complete handlers run later than they otherwise would, by the
+time the tests take and one more request. A page can read the first
+response's Properties sooner through its change handlers.
+
+Where a page sets a Content Security Policy, it must allow these for the
+browser tests to run. Otherwise HumanConfidenceSource stays `Passive`.
+
+| Directive | Must allow |
+|-----------|------------|
+| `script-src` | The cloud service's host, and `'unsafe-eval'` |
+| `connect-src` | The cloud service's host |
+| `worker-src` | `blob:` |
+
+Each sealed result is bound to the page that asked for it by a transaction.
+When your server serves a page, it asks the Cloud Request Engine for a
+`HumanConfidencePage`, which holds a new page id and a transaction the engine
+keeps. The page loads the client script from the page's `ScriptURL`, which
+carries the transaction, and sends the page's `ID` back beside its sealed
+result as the `humanconfidencepage` parameter, the Evidence
+`query.humanconfidencepage`. The engine redeems with the transaction it kept
+for that page, once, and then lets it go. A transaction is kept for 10
+minutes, for at most 10,000 pages, the oldest let go first, and your code
+never reads it. A sealed result with no transaction kept for its page isn't
+sent, and isn't redeemed. The transactions are kept in the process that
+served the page, so the request with the sealed result has to reach it. See
+the Human Confidence example in `examples/pipeline/human_confidence`.
+
+No error or log entry the Cloud Request Engine writes holds the License Key,
+a sealed result or a transaction, in whole or in part. The engine never
+follows a redirect.
+
+The engine follows the
+[Human Confidence](https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md)
+specification's draft.
 
 ## Thread safety
 
