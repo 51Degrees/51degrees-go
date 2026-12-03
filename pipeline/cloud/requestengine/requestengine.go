@@ -806,6 +806,13 @@ const maxLoggedContentBytes = 512
 // it in its answer.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
 func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets []string) error {
+	if status >= 300 && status < 400 {
+		// The body and the Location header are left out, as either can
+		// repeat what the request sent.
+		return NewCloudResponseError(fmt.Sprintf("Cloud service at '%s' "+
+			"returned status code '%d', a redirect, which is not followed",
+			url, status), status, headers)
+	}
 	if msgs := extractMessages(raw, "errors"); len(msgs) > 0 {
 		for i, msg := range msgs {
 			msgs[i] = hide(msg, secrets)
