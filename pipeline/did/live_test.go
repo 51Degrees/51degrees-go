@@ -79,6 +79,7 @@ var clientLiveSnippets = map[string]string{
 type clientLive struct {
 	t        *testing.T
 	resource string
+	license  string
 	c        *Client
 }
 
@@ -100,18 +101,28 @@ func newClientLive(t *testing.T) *clientLive {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &clientLive{t: t, resource: resource, c: c}
+	return &clientLive{t: t, resource: resource,
+		license: os.Getenv(clientLiveLicenseVariable), c: c}
 }
 
 // get makes a request to the cloud with the User-Agent given, and returns
 // the status and body.
 func (l *clientLive) get(method, address, userAgent string) (int, string) {
 	l.t.Helper()
+	return l.getWith(method, address, userAgent, nil)
+}
+
+// getWith is get with the extra request headers given.
+func (l *clientLive) getWith(method, address, userAgent string, headers map[string]string) (int, string) {
+	l.t.Helper()
 	req, err := http.NewRequest(method, address, nil)
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	req.Header.Set("User-Agent", userAgent)
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		l.t.Fatal(err)
@@ -304,18 +315,75 @@ func TestLive_AConsentStringSetsTheUsageIsIndirectBit(t *testing.T) {
 }
 
 // createAsABrowser makes a 51Did the way a page does, sending the snippet
-// values with the request.
+// values with the request and naming the 51Did Properties.
+//
+// A Resource Key whose Properties include HumanConfidence requests it on
+// every call, and where the cloud hands out the browser tests too, the
+// page's first answer carries no 51Did. The 51Did comes on a later call
+// with the browser test answers, which this test can't make, so it then
+// asks with the License Key alone, in the X-51D-License-Key header, which
+// requests only the 51Did Properties it names. Python's live test does the
+// same.
 func (l *clientLive) createAsABrowser() *FodID {
 	l.t.Helper()
-	q := url.Values{"id.usage": {"standard"}}
+	q := url.Values{"id.usage": {"standard"},
+		"values": {"FODiD.IdProbGlobal", "FODiD.IdProbLic"}}
 	for k, v := range clientLiveSnippets {
 		q.Set(k, v)
 	}
-	ids, f := l.identifiersFor(q, http.MethodGet, clientLiveChrome)
+	status, body := l.get(http.MethodGet,
+		l.c.Endpoint()+url.PathEscape(l.resource)+".json?"+q.Encode(), clientLiveChrome)
+	if status != http.StatusOK {
+		l.t.Fatalf("the json endpoint answered %d: %.300s", status, body)
+	}
+	f := l.fodid(body)
+	ids := l.identifiers(f)
+	if len(ids) == 0 && clientLiveWaitsForBrowserTests(body) {
+		if l.license == "" {
+			l.t.Skipf("The 51Did waits for the browser test answers, and %s "+
+				"is not set to ask without them.", clientLiveLicenseVariable)
+		}
+		status, body = l.getWith(http.MethodGet, l.c.Endpoint()+"json?"+q.Encode(),
+			clientLiveChrome, map[string]string{"X-51D-License-Key": l.license})
+		if status != http.StatusOK {
+			l.t.Fatalf("the json endpoint answered the License Key call %d: %.300s",
+				status, strings.ReplaceAll(body, l.license, "(hidden)"))
+		}
+		f = l.fodid(body)
+		ids = l.identifiers(f)
+	}
 	if len(ids) == 0 {
 		l.t.Fatalf("the cloud gave no 51Did for a browser shaped request: %s", clientLiveNullReason(f))
 	}
 	return ids[len(ids)-1]
+}
+
+// clientLiveWaitsForBrowserTests reports whether an answer requested
+// HumanConfidence, its derived member holding it with a value or without,
+// and handed out the browser tests as a non-empty
+// browserderived.BrowserTestsJavaScript. Only then does the cloud hold the
+// 51Did back.
+func clientLiveWaitsForBrowserTests(body string) bool {
+	var answer map[string]interface{}
+	if json.Unmarshal([]byte(body), &answer) != nil {
+		return false
+	}
+	member := func(parent interface{}, name string) interface{} {
+		m, _ := parent.(map[string]interface{})
+		for key, value := range m {
+			if strings.EqualFold(key, name) {
+				return value
+			}
+		}
+		return nil
+	}
+	derived, _ := member(answer, "derived").(map[string]interface{})
+	requested := false
+	for key := range derived {
+		requested = requested || strings.EqualFold(key, "humanconfidence")
+	}
+	script, _ := member(member(answer, "browserderived"), "browsertestsjavascript").(string)
+	return requested && strings.TrimSpace(script) != ""
 }
 
 // verifyContext is step one of the browser check, the call the page makes,
