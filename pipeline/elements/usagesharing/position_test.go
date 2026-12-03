@@ -35,19 +35,20 @@ import (
 
 // A Pipeline that puts the usage sharing element anywhere but last, or in a
 // parallel group, is built, so code that adds it elsewhere keeps working,
-// and the builder logs a warning that says it must be the last Flow Element
-// and outside any parallel group. One in a parallel group is moved to the
-// end of the Pipeline, and one elsewhere stays where it was added.
+// and the builder logs one warning that says it must be the last Flow
+// Element and outside any parallel group. The element is moved to the end of
+// the Pipeline, so it reads the Evidence every other element adds.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L112
 func TestTheUsageSharingElementAnywhereButLastLogsAWarning(t *testing.T) {
 	sharing := func() *Element {
 		return NewBuilder().SetSharePercentage(0).
 			SetShareUsageURL("http://127.0.0.1:1/").Build()
 	}
-	engine := func() core.FlowElement {
-		return &userAgentEngine{BaseElement: core.NewBaseElement("device",
+	engineKeyed := func(key string) core.FlowElement {
+		return &userAgentEngine{BaseElement: core.NewBaseElement(key,
 			core.NewWhitelistFilter("header.user-agent"), nil)}
 	}
+	engine := func() core.FlowElement { return engineKeyed("device") }
 	for _, c := range []struct {
 		name     string
 		elements func(e *Element) *core.PipelineBuilder
@@ -55,6 +56,10 @@ func TestTheUsageSharingElementAnywhereButLastLogsAWarning(t *testing.T) {
 		{"first", func(e *Element) *core.PipelineBuilder {
 			return core.NewPipelineBuilder().AddFlowElement(e).
 				AddFlowElement(engine())
+		}},
+		{"in the middle", func(e *Element) *core.PipelineBuilder {
+			return core.NewPipelineBuilder().AddFlowElement(engine()).
+				AddFlowElement(e).AddFlowElement(engineKeyed("location"))
 		}},
 		{"in a parallel group", func(e *Element) *core.PipelineBuilder {
 			return core.NewPipelineBuilder().AddParallel(engine(), e)
@@ -85,10 +90,15 @@ func TestTheUsageSharingElementAnywhereButLastLogsAWarning(t *testing.T) {
 					"must be last, want 1: %v", len(warnings), warnings)
 			}
 			for _, want := range []string{"usage sharing element",
-				"outside any parallel group"} {
+				"outside any parallel group", "to the end of the Pipeline"} {
 				if !strings.Contains(warnings[0], want) {
 					t.Errorf("the warning %q does not say %q", warnings[0], want)
 				}
+			}
+			elements := p.FlowElements()
+			if last := elements[len(elements)-1]; last != core.FlowElement(e) {
+				t.Errorf("the last element is %s, want the usage sharing "+
+					"element", last.DataKey())
 			}
 		})
 	}
