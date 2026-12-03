@@ -76,10 +76,10 @@ const (
 type CloudRequestData struct {
 	*engines.BaseAspectData
 	failed bool
-	// sealed says what became of a sealed Human Confidence result the Flow
-	// Data carries. It's empty where the request sent the sealed result, or
-	// where there was none, and otherwise the message HumanConfidenceSource
-	// gives for why it wasn't redeemed.
+	// notRedeemed says what became of a sealed Human Confidence result the
+	// Flow Data carries. It's empty where the request sent the sealed
+	// result, or where there was none, and otherwise the message
+	// HumanConfidenceSource gives for why it wasn't redeemed.
 	notRedeemed string
 	// task is the request, nil where the engine failed before starting one.
 	task *requestTask
@@ -723,11 +723,13 @@ const maxLoggedContentBytes = 512
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
 func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets []string) error {
 	if status >= 300 && status < 400 {
-		// The body and the Location header are left out, as either can
-		// repeat what the request sent.
+		// Any 3xx is a failure, as the engine never follows a redirect and
+		// sends no conditional request that a 304 would answer. The body and
+		// the Location header are left out, as either can repeat what the
+		// request sent.
 		return NewCloudResponseError(fmt.Sprintf("Cloud service at '%s' "+
-			"returned status code '%d', a redirect, which is not followed",
-			url, status), status, headers)
+			"returned status code '%d', and the engine never follows a "+
+			"redirect", url, status), status, headers)
 	}
 	if msgs := extractMessages(raw, "errors"); len(msgs) > 0 {
 		for i, msg := range msgs {
