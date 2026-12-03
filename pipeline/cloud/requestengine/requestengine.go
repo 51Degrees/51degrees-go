@@ -75,6 +75,8 @@ const (
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/pipeline-elements/cloud-request-engine.md?plain=1#L200-L202
 type CloudRequestData struct {
 	*engines.BaseAspectData
+	// failed is set where the engine sent no request for the Flow Data, or
+	// could not start one.
 	failed bool
 	// notRedeemed says what became of a sealed Human Confidence result the
 	// Flow Data carries. It's empty where the request sent the sealed
@@ -127,7 +129,7 @@ func (d *CloudRequestData) Response() (string, error) {
 	t := d.task
 	if t == nil {
 		if d.failed {
-			return "", core.NewDataError("the cloud request failed")
+			return "", core.NewDataError("the cloud request failed or was not sent")
 		}
 		v, err := d.BaseAspectData.Get(JSONResponseProperty)
 		s, _ := v.(string)
@@ -142,10 +144,11 @@ func (d *CloudRequestData) Response() (string, error) {
 	return t.body, t.err
 }
 
-// Failed reports whether the cloud request ran but failed, waiting for it to
-// finish. It lets a downstream Cloud Aspect Engine distinguish a failed
-// request from one that never ran (so a missing Property can be reported as
-// a cloud-request failure rather than the engine not being present).
+// Failed reports whether the Cloud Request Engine has no response for this
+// Flow Data, because the request failed or wasn't sent, waiting for a
+// request that was sent to finish. It lets a downstream Cloud Aspect Engine
+// tell this apart from a Pipeline with no Cloud Request Engine, so a missing
+// Property can be reported as a failed cloud request.
 func (d *CloudRequestData) Failed() bool {
 	if d.failed {
 		return true
@@ -344,11 +347,28 @@ func (e *CloudRequestEngine) PublicProperties() (map[string]ProductMeta, error) 
 // the request, and never reads the Flow Data.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/pipeline-elements/cloud-request-engine.md?plain=1#L364-L382
 func (e *CloudRequestEngine) Process(fd core.FlowData) error {
+	// Every exit that adds no request, a panic included, adds Element Data
+	// marked failed, so the Cloud Aspect Engines add no error of their own.
+	// A panic still reaches the Pipeline, which records it as this engine's
+	// error. The Element Data says why a sealed Human Confidence result the
+	// Flow Data carries wasn't redeemed: notRedeemed where an exit has set
+	// it, and otherwise a failed request.
+	added := false
+	notRedeemed, known := "", false
+	defer func() {
+		if !added {
+			if !known {
+				notRedeemed = e.unansweredMessage(fd, true)
+			}
+			e.storeFailed(fd, notRedeemed)
+		}
+	}()
+
 	// While recovering, bypass all outbound calls, discovery included, and
 	// signal temporary unavailability, so a struggling server is not hammered
 	// and consumer requests do not stall.
 	if until, inRecovery := e.inRecovery(); inRecovery {
-		e.storeFailed(fd, e.unansweredMessage(fd, false))
+		notRedeemed, known = e.unansweredMessage(fd, false), true
 		return &TemporarilyUnavailableError{RecoveryUntil: until}
 	}
 
@@ -356,23 +376,25 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 	// transient failure then, it is retried here, so a failure is a processing
 	// error that SuppressProcessExceptions covers.
 	if err := e.retryDiscovery(); err != nil {
-		e.storeFailed(fd, e.unansweredMessage(fd, true))
 		return err
 	}
 
-	form, notRedeemed := e.buildForm(fd)
+	// buildForm takes the page's transaction, so from here the reason is
+	// the one it gives, or a failed request where it sent the sealed result.
+	form, reason := e.buildForm(fd)
+	notRedeemed, known = reason, true
+	if notRedeemed == "" && CarriesSealedResult(fd) {
+		notRedeemed = msgRequestFailed
+	}
 	task, err := e.startRequest(form)
 	if err != nil {
-		if notRedeemed == "" && CarriesSealedResult(fd) {
-			notRedeemed = msgRequestFailed
-		}
-		e.storeFailed(fd, notRedeemed)
 		return err
 	}
 	data := newCloudRequestData()
 	data.task = task
-	data.notRedeemed = notRedeemed
+	data.notRedeemed = reason
 	fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data })
+	added = true
 	return nil
 }
 
@@ -441,9 +463,10 @@ func (e *CloudRequestEngine) Close() error {
 }
 
 // storeFailed adds this engine's Element Data marked failed, for a Flow Data
-// the engine has no response for, so a downstream Cloud Aspect Engine can
-// tell this apart from the request engine never running. notRedeemed is why
-// a sealed Human Confidence result the Flow Data carries wasn't redeemed.
+// the engine has no response for. A Cloud Aspect Engine after it can then
+// tell a failed request from a Pipeline with no Cloud Request Engine, and
+// adds no error of its own. notRedeemed is why a sealed Human Confidence
+// result the Flow Data carries wasn't redeemed.
 func (e *CloudRequestEngine) storeFailed(fd core.FlowData, notRedeemed string) {
 	data := newCloudRequestData()
 	data.failed = true
