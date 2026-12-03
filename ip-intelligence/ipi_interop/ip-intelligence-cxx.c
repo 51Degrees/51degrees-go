@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx 163f928162b622ae5630520d8e649fee7cc30a7f by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 4918ab925ec88046c85d396664c56e416b67c2c7 by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -6176,7 +6176,9 @@ typedef struct fiftyone_degrees_resource_manager_t {
  * to manage access to.
  * The resourceHandle parameter must point to the handle within the resource
  * under management so that the handle can be assigned to the resource before
- * the resource is placed under management.
+ * the resource is placed under management. If there is not enough memory for
+ * the handle, the handle is set to NULL, the manager has no active handle,
+ * and the resource stays with the caller.
  *
  * @param manager the resource manager to initialise with the resource
  * @param resource pointer to the resource which the manager should manage
@@ -6193,7 +6195,8 @@ EXTERNAL void fiftyoneDegreesResourceManagerInit(
 /**
  * Frees any data associated with the manager and releases the manager. The
  * resource, and the memory of a handle still in use, are freed when the last
- * use is released. It must not run at the same time as
+ * use is released. It allocates no memory, and leaves the manager with no
+ * active handle. It must not run at the same time as
  * #fiftyoneDegreesResourceHandleIncUse or #fiftyoneDegreesResourceReplace
  * for the same manager, and neither may be called after it.
  *
@@ -6238,7 +6241,8 @@ EXTERNAL int32_t fiftyoneDegreesResourceHandleGetUse(
  * not being used it will be freed. Otherwise it is left to the decrement 
  * function to free the resource when the usage count is zero. The memory of
  * the replaced handle itself, a few tens of bytes, is kept until the manager
- * is freed, because a thread can still be reading it.
+ * is freed, because a thread can still be reading it. If there is not enough
+ * memory for the new handle, it is set to NULL and the manager is unchanged.
  * @param manager the resource manager to initialise with the resource
  * @param newResource pointer to the resource which the manager should manage
  * access to
@@ -8146,9 +8150,10 @@ void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet);
  * @param initDataSet init method used to initialise the new data set from the
  * memory pointer provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -8179,9 +8184,10 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
  * @param initDataSet init method used to initialise the new data set from the
  * file provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -13706,13 +13712,15 @@ static StatusCode allocate(
 
 static StatusCode replace(
 	ResourceManager *manager,
-	DataSetBase *replacement) {
+	DataSetBase *replacement,
+	void(*freeDataSet)(void*)) {
 
-	// Switch the active data set for the new one.
+	// Switch the active data set for the new one. If there is not enough
+	// memory to do so, the data set in use stays, and the replacement is
+	// freed with the engine's free method, which frees all it holds.
 	ResourceReplace(manager, replacement, &replacement->handle);
 	if (replacement->handle == NULL) {
-		DataSetFree(replacement);
-		Free(replacement);
+		freeDataSet(replacement);
 		return INSUFFICIENT_MEMORY;
 	}
 
@@ -14020,7 +14028,7 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
 		existing->masterFileName,
 		sizeof(replacement->masterFileName));
 
-	status = replace(manager, replacement);
+	status = replace(manager, replacement, freeDataSet);
 	DataSetRelease(existing);
 	return status;
 }
@@ -14071,7 +14079,7 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromFile(
 		return status;
 	}
 
-	status = replace(manager, replacement);
+	status = replace(manager, replacement, freeDataSet);
 	DataSetRelease(existing);
 	return status;
 }
@@ -16090,9 +16098,11 @@ static int countAllSegments(void* state, HeadersGetMethod get) {
 			segments = countHeaderSegments(STRING(item.data.ptr)); // header is string
 			count += segments;
 
-			// If there are more than one segment then this is a pseudo header 
-			// and the count should also include the full header.
-			if (segments > 1) {
+			// A name holding a separator is a pseudo header, whatever number
+			// of segments it has. addHeadersFromDataSet adds a header for the
+			// full name and addHeadersFromHeader one for each segment, so the
+			// full name is counted as well as the segments.
+			if (strchr(name, PSEUDO_HEADER_SEP) != NULL) {
 				count++;
 			}
 		}
@@ -17763,6 +17773,16 @@ static int getShardFromPointer(void *pointer) {
 }
 
 /**
+ * Returns the key the tracker records an allocation under, the address with
+ * every bit inverted. The record then holds nothing that points to the
+ * memory, so the address sanitizer's leak checker still reports memory the
+ * tracker records but nothing else points to.
+ */
+static int64_t getKeyFromPointer(void *pointer) {
+	return (int64_t)~(uint64_t)(uintptr_t)pointer;
+}
+
+/**
  * Creates the tracker's locks and trees the first time any thread needs
  * them. A thread that finds another setting up waits for it, which takes
  * only as long as creating the locks.
@@ -17833,7 +17853,7 @@ static void trackAllocation(void* pointer, size_t size) {
 	assert(record != NULL);
 	assert(shard < FIFTYONE_DEGREES_MEMORY_TRACKER_SHARDS);
 	fiftyoneDegreesTreeNodeInit(&record->tree, &state.roots[shard]);
-	record->tree.key = (int64_t)(intptr_t)pointer;
+	record->tree.key = getKeyFromPointer(pointer);
 	record->size = size;
 
 	// A record for the same address is left from memory the standard free
@@ -17869,7 +17889,7 @@ static void untrackAllocation(void *pointer) {
 	SHARD_LOCK(shard);
 	record = (allocation*)fiftyoneDegreesTreeFind(
 		&state.roots[shard],
-		(int64_t)(intptr_t)pointer);
+		getKeyFromPointer(pointer));
 	// Memory the tracker did not allocate has no record, as when another
 	// thread frees memory it allocated before the size functions pointed the
 	// allocation functions here. It is freed without being counted.
@@ -20955,15 +20975,16 @@ static void releaseHandleMemory(ResourceHandle *handle) {
 }
 
 /**
- * Returns the handle to the resource that is ready to be set for the manager,
- * or NULL if the handle was not successfully created.
+ * Sets the handle to the resource that is ready to be set for the manager,
+ * or to NULL if there was not enough memory to create it.
  * @param manager of the resource
  * @param resource to be assigned to the manager
- * @parma resourceHandle reference to the handle within the resource
+ * @param resourceHandle reference to the handle within the resource
+ * @param freeResource method that frees the resource
  */
 static void setupResource(
-	ResourceManager *manager, 
-	void *resource, 
+	ResourceManager *manager,
+	void *resource,
 	ResourceHandle **resourceHandle,
 	void(*freeResource)(void*)) {
 
@@ -20972,6 +20993,10 @@ static void setupResource(
 		MallocAligned(
 			sizeof(void*),
 			sizeof(RetainedHandle));
+	if (retained == NULL) {
+		*resourceHandle = NULL;
+		return;
+	}
 	ResourceHandle *handle = &retained->handle;
 	retained->replaced = NULL;
 	retained->owners = HANDLE_MEMORY_OWNERS;
@@ -21018,25 +21043,39 @@ void fiftyoneDegreesResourceManagerFree(
 	assert(manager->active == NULL ||
 		(COUNTER_READ(manager->active->counter) & ACTIVE) != 0);
 	if (manager->active != NULL) {
-
-		ResourceHandle* newHandlePointer;
-		ResourceHandle* handle;
+		ResourceHandle* handle = (ResourceHandle*)manager->active;
 		ResourceHandle* replaced;
-		fiftyoneDegreesResourceReplace(
-			manager,
-			NULL,
-			&newHandlePointer);
+		long counter;
+
+		// Nothing allocates here, so a manager is freed when no memory is
+		// left. The active handle loses its active bit as a replaced one
+		// does, and its resource is freed now if it has no users. Otherwise
+		// its last release frees it.
+		manager->active = NULL;
+#ifndef FIFTYONE_DEGREES_NO_THREADING
+		do {
+			counter = COUNTER_READ(handle->counter);
+		} while (FIFTYONE_DEGREES_INTERLOCK_EXCHANGE(
+			handle->counter,
+			counter - ACTIVE,
+			counter) != counter);
+#else
+		counter = handle->counter;
+		handle->counter -= ACTIVE;
+#endif
+		assert((counter & ACTIVE) != 0);
+		if (counter == ACTIVE) {
+			freeHandle(handle);
+		}
 
 		// Nothing may take a handle from a manager being freed, so it can let
-		// go of every handle it has replaced. The memory of a handle still in
-		// use is freed when its last reference goes.
-		for (handle = ((RetainedHandle*)newHandlePointer)->replaced;
-			handle != NULL;
-			handle = replaced) {
+		// go of the active handle and every handle it has replaced. The
+		// memory of a handle still in use is freed when its last reference
+		// goes.
+		for (; handle != NULL; handle = replaced) {
 			replaced = ((RetainedHandle*)handle)->replaced;
 			releaseHandleMemory(handle);
 		}
-		FreeAligned(newHandlePointer);
 	}
 }
 
@@ -21111,12 +21150,17 @@ void fiftyoneDegreesResourceReplace(
 	ResourceHandle* oldHandle;
 	long counter;
 
-	// Add the new resource to the manager replacing the existing one.
+	// Add the new resource to the manager replacing the existing one. If
+	// there is not enough memory for its handle, the handle is NULL and the
+	// manager is unchanged.
 	setupResource(
 		manager,
 		newResource,
 		newResourceHandle,
 		ACTIVE_READ(manager)->freeResource);
+	if (*newResourceHandle == NULL) {
+		return;
+	}
 #ifndef FIFTYONE_DEGREES_NO_THREADING
 	// Switch the active handle for the manager to the newly created one. If
 	// another thread switched it first, the swap fails, so try again with the
