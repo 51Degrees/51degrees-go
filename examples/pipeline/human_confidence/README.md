@@ -18,22 +18,23 @@ Pipeline gives where one has no value.
    Pipeline, and reads the two Properties.
 2. **Active.** The page loads the 51Degrees client script. When the script
    completes, `HumanConfidenceSource` is `Active` and `HumanConfidence`
-   holds a sealed value. The browser can't read it or change it.
-3. **Read with the sealed result.** The page sends the sealed value back to
+   holds a sealed result. The browser can't read it or change it.
+3. **Read with the sealed result.** The page sends the sealed result back to
    the server as `humanconfidence`, which the server adds as the Evidence
    `query.humanconfidence`, and the server reads the two Properties again.
-   Its Pipeline redeems the sealed value through the Cloud Request Engine's
-   request, with the account's License Key, so the server never redeems
-   anything itself. `HumanConfidenceSource` is `Active`, and
-   `HumanConfidence` is the redeemed Value. A sealed value redeems once,
+   The Cloud Request Engine redeems the sealed result in the request it
+   already makes, with the account's License Key, so the server never
+   redeems anything itself. `HumanConfidenceSource` is `Active`, and
+   `HumanConfidence` is the redeemed Value. A sealed result redeems once,
    within ten seconds. Where it can't be redeemed, for any reason,
    `HumanConfidence` is `Medium`. The page then offers to send the same
-   value again, which gives `Medium`, because it has been redeemed.
+   sealed result again, which gives `Medium`, because it has been redeemed.
 
-The Pipeline binds a page's sealed value to a transaction it keeps for the
-page, when the page's requests go through the Pipeline with a session id.
-This page loads the cloud's script itself, so its sealed value is made with
-no transaction, and the Pipeline redeems it with none.
+The Cloud Request Engine binds a page's sealed result to a transaction it
+keeps for the page, when the page's requests go through the Pipeline with a
+session id. This page loads the cloud's script itself, so its sealed result
+is made with no transaction, and the Cloud Request Engine redeems it with
+none.
 
 The client script reports complete only after the browser tests have run
 and one more request has answered, so the second row fills a few seconds
@@ -58,7 +59,7 @@ browser tests to run. Otherwise `HumanConfidenceSource` stays `Passive`.
 - **Leave the Resource Key's domain list empty,** or include `localhost`
   and the server's own address. The server calls the cloud with the same
   key, and a call from a server has no `Origin` header.
-- **A License Key** of the same account. The server's Pipeline uses it to redeem. It
+- **A License Key** of the same account. The server's Cloud Request Engine uses it to redeem. It
   never goes in the page.
 
 ## Environment variables
@@ -98,10 +99,11 @@ go test ./human_confidence
 
 The tests whose names start `TestLive` make a passive call like the
 example's against the staging cloud, because the production cloud doesn't
-serve `HumanConfidenceSource` or a passive level other than `Unknown` yet.
-`CLOUD_STAGING_ENDPOINT` names the staging cloud, with no default. With the
-key in `RESOURCE_KEY_BESPOKE_STAGING` the answer has `HumanConfidenceSource`
-set to `Passive` and a plain level. With the key in
+serve `HumanConfidenceSource` yet. `CLOUD_STAGING_ENDPOINT` names the
+staging cloud, with no default. With the key in
+`RESOURCE_KEY_BESPOKE_STAGING` the answer has `HumanConfidenceSource` set
+to `Passive` and a sealed `HumanConfidence`. A level is `High`, `Medium` or
+`Low`, and `Unknown` is not one. With the key in
 `_51DEGREES_RESOURCE_KEY_BASIC`, which is outside the Bespoke product, the
 answer names `HumanConfidenceSource` as null, with a reason. Only CI sets
 the two names without the `_51DEGREES_` prefix, in
@@ -112,11 +114,11 @@ browser that has run the tests, so these tests don't check it.
 ## What you should see
 
 1. The first row shows `Passive` and a level.
-2. After a few seconds, the second row shows `Active` and a sealed value.
+2. After a few seconds, the second row shows `Active` and a sealed result.
 3. The third row shows `Active` and the redeemed Value.
 4. **Send the same sealed result again** shows `Active, Medium`.
 
-Results vary by browser and device. A sealed value sent more than ten
+Results vary by browser and device. A sealed result sent more than ten
 seconds after the tests gives `Medium`. Without a License Key, the third row
 shows `Medium`.
 

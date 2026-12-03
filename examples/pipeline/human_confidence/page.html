@@ -70,6 +70,13 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
   </p>
 
   <p class="c-eg-page__lead" id="note"></p>
+
+  <h3 class="c-eg-page__subtitle">Find out more</h3>
+  <ul class="c-eg-page__links">
+    <li><a href="https://51degrees.com/documentation/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more">Documentation</a></li>
+    <li><a href="https://51degrees.com/pricing?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more">Pricing</a></li>
+    <li><a href="https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more">Contact us</a></li>
+  </ul>
 </div>
 
 <script>
@@ -117,8 +124,8 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     .catch(function (error) { show("passive-level", String(error), FAIL); });
 
   // Step 3. The page sends the sealed result back as humanconfidence, and
-  // the server reads the two Properties for that request. Its Pipeline
-  // redeems the sealed result with the License Key.
+  // the server reads the two Properties for that request. Its Cloud Request
+  // Engine redeems the sealed result with the License Key.
   function redeem(value) {
     var body = new URLSearchParams();
     body.set("humanconfidence", value);
@@ -156,7 +163,7 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
         return;
       }
       show("active-source", "Active after " + seconds(), PASS);
-      show("active-value", "sealed value, " + String(value).length
+      show("active-value", "sealed result, " + String(value).length
         + " characters, unreadable here", NONE);
       redeem(value).then(function (reading) {
         showReading("redeem", reading);

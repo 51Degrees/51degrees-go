@@ -28,6 +28,7 @@ package ipi_onpremise
 import (
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -56,7 +57,9 @@ func resultsHeld(d *Data) bool {
 // when the Element Data is no longer needed." Close releases the native
 // results at once, rather than when the garbage collector next runs, which
 // "fails to clean resources up fast enough" because it cannot see the native
-// memory. A second Close does nothing.
+// memory. A Property read before Close still gives the value read, as the
+// Device Detection data does, and one not read before gives ErrDataFreed. A
+// second Close does nothing.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/features/resource-cleanup.md?plain=1#L47-L52
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/features/resource-cleanup.md?plain=1#L60-L61
 func TestCloseFreesTheNativeResultsAtOnce(t *testing.T) {
@@ -66,7 +69,8 @@ func TestCloseFreesTheNativeResultsAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := closer(t, data)
-	if _, err := data.Get("a"); err != nil {
+	read, err := data.Get("a")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
@@ -74,6 +78,10 @@ func TestCloseFreesTheNativeResultsAtOnce(t *testing.T) {
 	}
 	if !results.freed {
 		t.Error("Close did not free the native results")
+	}
+	if v, err := data.Get("a"); err != nil || !reflect.DeepEqual(v, read) {
+		t.Errorf("a Property read before Close gave %v with error %v "+
+			"after it, want %v, the value read", v, err, read)
 	}
 	if _, err := data.Get("b"); !errors.Is(err, ErrDataFreed) {
 		t.Errorf("Get after Close gave %v, want ErrDataFreed", err)

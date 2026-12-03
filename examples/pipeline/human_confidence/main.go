@@ -30,12 +30,12 @@
 //     address, and reads the two Properties.
 //  2. Active. The page loads the 51Degrees client script. When the script
 //     completes, HumanConfidenceSource is Active and HumanConfidence holds
-//     a sealed value the browser can't read.
-//  3. Redeemed. The page sends the sealed value back to this server as
+//     a sealed result the browser can't read.
+//  3. Redeemed. The page sends the sealed result back to this server as
 //     humanconfidence. The server processes that request and reads the two
-//     Properties again. The Pipeline redeems the sealed value with the
-//     License Key, so this server never redeems anything itself, and the
-//     License Key stays on it.
+//     Properties again. The Cloud Request Engine, a flow element in the
+//     Pipeline, redeems the sealed result with the License Key, so this
+//     server never redeems anything itself, and the License Key stays on it.
 //
 // Environment variables
 //
@@ -193,7 +193,8 @@ func (e *example) passive(w http.ResponseWriter, r *http.Request) {
 }
 
 // redeem reads the two Properties for a request that carries the sealed
-// value the page sent as humanconfidence. The Pipeline redeems it.
+// result the page sent as humanconfidence. The Cloud Request Engine redeems
+// it.
 func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, e.read(r, r.FormValue("humanconfidence")))
 }
@@ -201,7 +202,7 @@ func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
 // read processes the visitor's request and gives what the page shows for
 // the two Properties. Only the request headers the cloud lists in its
 // Evidence keys are passed on, so headers such as Authorization stay on this
-// server. A sealed value goes in as the Evidence query.humanconfidence,
+// server. A sealed result goes in as the Evidence query.humanconfidence,
 // which is what the web integration makes of the page's humanconfidence
 // parameter.
 func (e *example) read(r *http.Request, sealed string) reading {

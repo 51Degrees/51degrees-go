@@ -70,6 +70,8 @@ type pipeline struct {
 	suppressProcessExceptions bool
 	closeElements             bool
 	filter                    EvidenceKeyFilter
+	// lateWrites records the late writes logged for this Pipeline.
+	lateWrites lateWarnings
 
 	// properties is the elements' Property metadata, gathered on first use
 	// and again until every element has loaded its Properties, after which
@@ -199,7 +201,7 @@ func (p *pipeline) process(fd *flowData) error {
 	defer p.inFlight.Done()
 
 	// Each element's Element Data is open for writing while it processes,
-	// and read only once it has finished.
+	// and a write once it has finished is a late write.
 	for i, e := range p.elements {
 		since := fd.head.Load()
 		fd.openForWriting(p.writes[i])

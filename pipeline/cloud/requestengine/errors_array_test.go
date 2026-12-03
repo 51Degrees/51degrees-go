@@ -128,3 +128,44 @@ func TestOneEntryOfACloudErrorsArrayIsOneError(t *testing.T) {
 		t.Errorf("the message is %q, want %q", one.Message, want)
 	}
 }
+
+// Code that reads the error of an answer holding several errors entries as a
+// *CloudRequestError, by its concrete type or through errors.As, gets one
+// whose message joins every entry, with the status code and headers.
+func TestACloudErrorsArrayIsACloudRequestErrorHoldingEveryEntry(t *testing.T) {
+	want := []string{"first thing wrong", "second thing wrong"}
+	cs := &cloudServer{
+		jsonStatus: http.StatusBadRequest,
+		jsonBody:   `{"errors":["` + want[0] + `","` + want[1] + `"]}`,
+	}
+	srv := httptest.NewServer(cs.handler())
+	defer srv.Close()
+	p, err := core.NewPipelineBuilder().AddFlowElement(buildEngine(t, srv)).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	err = processAndRead(p.CreateFlowData())
+
+	cre, ok := err.(*CloudRequestError)
+	if !ok {
+		t.Fatalf("want a *CloudRequestError, got %T: %v", err, err)
+	}
+	joined := want[0] + "; " + want[1]
+	if cre.Message != joined {
+		t.Errorf("the message is %q, want %q", cre.Message, joined)
+	}
+	if cre.StatusCode != http.StatusBadRequest || cre.Headers == nil {
+		t.Errorf("the error carries status %d and headers %v, want %d and "+
+			"the response headers", cre.StatusCode, cre.Headers,
+			http.StatusBadRequest)
+	}
+	var first *CloudRequestError
+	if !errors.As(err, &first) || first.Message != joined {
+		t.Errorf("errors.As reached %v, want the error whose message is %q",
+			first, joined)
+	}
+	if got, wantText := err.Error(), "cloud request error: "+joined; got != wantText {
+		t.Errorf("the error says %q, want %q", got, wantText)
+	}
+}

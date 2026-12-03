@@ -23,7 +23,7 @@
 package humanconfidence_test
 
 import (
-	"strings"
+	"errors"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/humanconfidence"
@@ -31,9 +31,10 @@ import (
 )
 
 // The engine's data, the derived Element Data, cannot be written once it has
-// processed.
+// processed. A late write panics, as it does for the Derived Property
+// Element, because the data holds its values in a map that takes no lock.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L156-L158
-func TestEngineDataIsReadOnlyOnceProcessed(t *testing.T) {
+func TestEngineDataWrittenLate(t *testing.T) {
 	p, err := core.NewPipelineBuilder().AddFlowElement(humanconfidence.New(nil)).Build()
 	if err != nil {
 		t.Fatalf("build: %v", err)
@@ -50,10 +51,9 @@ func TestEngineDataIsReadOnlyOnceProcessed(t *testing.T) {
 	}
 	defer func() {
 		r := recover()
-		err, ok := r.(error)
-		if !ok || !strings.Contains(err.Error(), "finished processing") {
+		if err, ok := r.(error); !ok || !errors.Is(err, core.ErrElementDataFinished) {
 			t.Errorf("a write after processing panicked with %v, want an "+
-				"error saying processing has finished", r)
+				"error that wraps %q", r, core.ErrElementDataFinished)
 		}
 	}()
 	data.Set("written-after-processing", true)

@@ -127,8 +127,13 @@ func (e *Engine) newDeviceData(results deviceResults) *DeviceData {
 // the data file, or a match metric Property, is read from the native results
 // when it is requested, and kept. Any other name is looked up in the values
 // Set has stored, and gives an error when it is not there. A Property of the
-// engine read after Close or Free gives ErrDataFreed.
+// engine read after Close or Free gives ErrDataFreed. Once the Flow Data that
+// held the DeviceData is closed, every read gives ErrDataFreed, including the
+// values already read and those Set stored.
 func (d *DeviceData) Get(propertyName string) (any, error) {
+	if d.Closed() {
+		return nil, ErrDataFreed
+	}
 	key := strings.ToLower(propertyName)
 	if value, ok := d.read[key]; ok {
 		return value, nil
@@ -154,6 +159,8 @@ func (d *DeviceData) Get(propertyName string) (any, error) {
 // file the engine was made with and every match metric Property, each under
 // its name in lower case as Get gives it, reading from the native results
 // any not yet read. After Close or Free, those not yet read are left out.
+// Once the Flow Data that held the DeviceData is closed, it panics with an
+// error that wraps core.ErrElementDataClosed.
 func (d *DeviceData) AsMap() map[string]any {
 	m := d.BaseAspectData.AsMap()
 	if m == nil {

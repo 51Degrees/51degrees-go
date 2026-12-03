@@ -210,7 +210,7 @@ func TestPageHasKeysAndNoStore(t *testing.T) {
 	if strings.Contains(body, testLicense) {
 		t.Error("the page holds the License Key")
 	}
-	if strings.Contains(body, "contact-us") {
+	if strings.Contains(body, contactUs) {
 		t.Error("the page says the key lacks HumanConfidence when it has it")
 	}
 }
@@ -353,12 +353,12 @@ func TestRedeemTwiceGivesMedium(t *testing.T) {
 	}
 }
 
-// The example never redeems a sealed result itself. It hands it to the
-// Pipeline as Evidence, which sends it in the JSON call with the License
-// Key, and nothing calls hc/redeem. The page loads the cloud's script
-// itself, so the Pipeline keeps no transaction for it, and the sealed
-// result, made with none, goes with none.
-func TestRedeemIsThePipelines(t *testing.T) {
+// The example never redeems a sealed result itself. It adds it to the Flow
+// Data as Evidence, and the Cloud Request Engine sends it in the JSON call
+// with the License Key, so nothing calls hc/redeem. The page loads the
+// cloud's script itself, so the Cloud Request Engine keeps no transaction
+// for it, and the sealed result, made with none, goes with none.
+func TestTheCloudRequestEngineRedeems(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
 	redeemAnswer(t, example, "sealed-High")
@@ -387,8 +387,8 @@ func TestRedeemWithoutALicenseKeyGivesMedium(t *testing.T) {
 	}
 }
 
-// A JSON call that fails still gives Medium and Active, as the Pipeline does
-// for any sealed result it couldn't redeem.
+// A JSON call that fails still gives Medium and Active, as the Human
+// Confidence Engine does for any sealed result that wasn't redeemed.
 func TestRedeemWhenTheCloudFailsGivesMedium(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	cloud.jsonStatus, cloud.jsonBody = http.StatusInternalServerError, `{"error":"broken"}`

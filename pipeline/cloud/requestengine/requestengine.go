@@ -43,6 +43,7 @@ import (
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
 )
 
 // DataKey is the Element Data key under which the Cloud Request Engine stores
@@ -114,9 +115,13 @@ func (d *CloudRequestData) AddedToFlowData(fd core.FlowData, key string, data co
 // the error the request failed with. The first reader to meet a failure
 // while the Flow Data is processed adds it once to the Flow Data's errors as
 // an error of the Cloud Request Engine. A failure met once processing has
-// finished reaches only the reader, because nothing can be added then.
+// finished reaches only the reader, because adding it then would be a late
+// write.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/pipeline-elements/cloud-request-engine.md?plain=1#L364-L382
 func (d *CloudRequestData) Response() (string, error) {
+	if d.Closed() {
+		return "", fmt.Errorf("cannot get '%s': %w", JSONResponseProperty, core.ErrElementDataClosed)
+	}
 	t := d.task
 	if t == nil {
 		if d.failed {
@@ -270,6 +275,9 @@ type CloudRequestEngine struct {
 	products     atomic.Pointer[map[string]ProductMeta]
 	evidenceKeys atomic.Pointer[core.WhitelistFilter]
 
+	// cacheIgnoredLogged makes SetCache warn once.
+	cacheIgnoredLogged sync.Once
+
 	// productsFailed is true from a failed request for the accessible
 	// Properties until one succeeds.
 	productsFailed atomic.Bool
@@ -407,6 +415,19 @@ func (e *CloudRequestEngine) startRequest(form url.Values) (*requestTask, error)
 		t.body = body
 	}()
 	return t, nil
+}
+
+// SetCache keeps no cache and logs one warning, however often it is called.
+// Every request reaches the cloud service, so an answer made for one visitor
+// is never served to another. Code that sets a cache still builds and runs.
+func (e *CloudRequestEngine) SetCache(c cache.Cache) {
+	if c == nil {
+		return
+	}
+	e.cacheIgnoredLogged.Do(func() {
+		e.Logger().Warn("the cache given to the Cloud Request Engine is " +
+			"ignored, because every request is sent to the cloud service")
+	})
 }
 
 // Close waits for every request the engine has started, so that closing the
@@ -778,8 +799,9 @@ func (e *CloudRequestEngine) setCommonHeaders(req *http.Request) {
 const maxLoggedContentBytes = 512
 
 // checkResponse implements the error scenarios required of cloud HTTP requests.
-// An errors array holding more than one entry gives one error for each, held
-// together in a CloudRequestErrors.
+// An errors array holding more than one entry gives one CloudRequestError
+// whose message joins them, wrapping a CloudRequestErrors that holds one
+// error for each.
 // The License Key is masked in each message, as the cloud service may write
 // it in its answer.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
@@ -817,10 +839,11 @@ func (e *CloudRequestEngine) logWarnings(raw []byte, secrets []string) {
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#start-up-activity
 
 // discoverAtBuild makes both discovery requests in parallel, so the build
-// waits for one timeout at most. A 4xx answer to either is a configuration
-// error that no retry can fix, so it fails the build. Any other failure, being
-// the service unreachable, a timeout, a 5xx answer or a body that cannot be
-// read, is logged as a warning, and the first use retries what is missing.
+// waits for one timeout at most. A 4xx answer to either, other than a 429, is
+// a configuration error that no retry can fix, so it fails the build. Any
+// other failure, being the service unreachable, a timeout, a 429, a 5xx answer
+// or a body that cannot be read, is logged as a warning, and the first use
+// retries what is missing.
 func (e *CloudRequestEngine) discoverAtBuild() error {
 	errs := make([]error, 2)
 	var wg sync.WaitGroup
@@ -843,10 +866,13 @@ func (e *CloudRequestEngine) discoverAtBuild() error {
 	return nil
 }
 
-// isDefinitive reports whether err is a 4xx answer from the cloud service.
+// isDefinitive reports whether err is a 4xx answer from the cloud service
+// other than a 429. A 429 means the service is limiting the rate of requests
+// for now (RFC 6585 section 4), so a later request can succeed.
 func isDefinitive(err error) bool {
 	var cre *CloudRequestError
-	return errors.As(err, &cre) && cre.StatusCode >= 400 && cre.StatusCode < 500
+	return errors.As(err, &cre) && cre.StatusCode >= 400 &&
+		cre.StatusCode < 500 && cre.StatusCode != http.StatusTooManyRequests
 }
 
 // retryDiscovery fetches whichever discovery result the build could not, and
