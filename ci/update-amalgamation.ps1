@@ -12,9 +12,10 @@ With -Check, nothing is written, and the script fails if a committed file
 differs from what it would generate. Line endings are not compared.
 
 The generated files keep the line endings of the cxx files they are made
-from, so on Windows check cxx out with core.autocrlf set to false.
+from, so on Windows check cxx out with core.autocrlf set to false. Files
+already checked out keep their line endings until they are checked out again.
 
-Needs awk, which Git for Windows provides.
+Needs awk. On Windows, use the awk Git for Windows provides.
 
 .EXAMPLE
 ./ci/update-amalgamation.ps1
@@ -66,8 +67,9 @@ try {
     foreach ($output in $outputs.Keys) {
         $generated = [System.IO.Path]::GetTempFileName()
         try {
-            # BINMODE=3 stops awk on Windows removing carriage returns from
-            # what it reads and writes. Other awks ignore the variable.
+            # BINMODE=3 stops Git for Windows' awk removing carriage returns
+            # as it reads. awk on Linux and macOS has no text mode, so the
+            # setting changes nothing there.
             & $awk -v BINMODE=3 -f ci/amalgamate.awk @($outputs[$output]) > $generated
             $text = $header + "`n" + [System.IO.File]::ReadAllText($generated)
         } finally {
