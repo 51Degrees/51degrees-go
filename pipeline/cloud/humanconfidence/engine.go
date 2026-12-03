@@ -22,8 +22,9 @@
 
 // Package humanconfidence is the Human Confidence Engine. It gives the two
 // Properties a consumer reads, HumanConfidence and HumanConfidenceSource, in
-// the derived Element Data, and is how a Pipeline redeems a sealed Human
-// Confidence result that a page sends back to the publisher's server.
+// the derived Element Data. With the Cloud Request Engine before it, the two
+// flow elements redeem a sealed Human Confidence result that a page sends
+// back to the publisher's server.
 //
 // A sealed result arrives as the Evidence query.humanconfidence, which the
 // web integration adds from the page's humanconfidence parameter. The Cloud
