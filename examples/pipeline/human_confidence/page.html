@@ -156,7 +156,10 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     window.fod.complete(function (data) {
       var derived = (data && data.derived) || {};
       var value = derived.humanconfidence;
-      show("active-source", "complete after " + seconds(), NONE);
+      // The source is shown as the client script gives it, and decides
+      // nothing.
+      show("active-source", (derived.humanconfidencesource || "not returned")
+        + " after " + seconds(), NONE);
       if (!value) {
         show("active-value", "not returned", NONE);
         show("redeem-source", "nothing to send", NONE);

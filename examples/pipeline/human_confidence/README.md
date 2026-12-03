@@ -11,7 +11,9 @@ Engine.
 
 The page shows three rows, one for each step. Each row shows the two
 Properties `HumanConfidenceSource` and `HumanConfidence`, or the reason the
-Pipeline gives where one has no value.
+Pipeline gives where one has no value. The second row shows them as the
+client script gives them, and the page sends the sealed result to the
+server whatever its source.
 
 1. **Passive.** The server processes the visitor's request headers (only
    those the cloud lists in its `evidencekeys`) and IP address through its
@@ -118,7 +120,9 @@ browser that has run the tests, so these tests don't check it.
 ## What you should see
 
 1. The first row shows `Passive` and a level.
-2. After a few seconds, the second row shows `Active` and a sealed result.
+2. After a few seconds, the second row shows the source the client script
+   gives, `Active` where the Resource Key includes `HumanConfidenceSource`,
+   and a sealed result.
 3. The third row shows `Active` and the redeemed Value.
 4. **Send the same sealed result again** shows that no transaction is kept
    for the page, and `Medium`.
@@ -127,9 +131,10 @@ Results vary by browser and device. A sealed result sent more than ten
 seconds after the tests gives `Medium`, and says it expired. Without a
 License Key, the third row shows `Medium`, and says so.
 
-If the second row stays `Passive`, the browser tests didn't run. The cloud
-you're using may not have the tests yet, or the Resource Key may not
-include `HumanConfidenceSource`.
+If the second row never fills, the browser tests didn't finish. A browser
+driven by a test needs the location prompt answered, as a visitor would
+answer it. If it shows no HumanConfidence, there is nothing to send, and
+the Resource Key may not include `HumanConfidence`.
 
 ## What a run costs
 
