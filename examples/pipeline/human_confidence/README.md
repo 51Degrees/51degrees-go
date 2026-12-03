@@ -16,12 +16,22 @@ The page shows three rows, one for each step.
    answer.
 2. **Active.** The page loads the 51Degrees client script. When the script
    completes, `HumanConfidenceSource` is `Active` and `HumanConfidence`
-   holds a sealed value. The browser can't read it or change it.
-3. **Redeem.** The page hands the sealed value to the server, which sends
-   it to the cloud's `hc/redeem` with the account's License Key and returns
-   the cloud's answer as it is. A sealed value redeems once, within ten
-   seconds. The page then offers to redeem the same value again, which
-   answers `replayed`.
+   holds a sealed result. The browser can't read it or change it.
+3. **Redeem.** The page hands the sealed result to the server, which sends
+   it to the cloud's `hc/redeem` as `sealedResult`, with the account's
+   License Key, and returns the cloud's answer as it is. The answer's
+   `status` is `success`, `expired`, `replayed`, `unreadable` or
+   `unconfirmed`. Every answer carries `humanConfidence`, which is `Medium`
+   on any status but `success`, so the page reads `status` and shows the
+   Value only on `success`. A sealed result redeems once, within ten
+   seconds. The page then offers to redeem the same sealed result again,
+   which answers `replayed`.
+
+The server also sends the sealed result as `value`, the name earlier cloud
+releases read, and the page reads `result` where an answer has no
+`status`, as those releases answered, so the example works against either.
+The server reads `value` from a page too, where `sealedResult` is missing
+or empty.
 
 ## What you need
 
@@ -72,10 +82,11 @@ go test ./human_confidence
 
 The tests whose names start `TestLive` make a passive call like the
 example's against the staging cloud, because the production cloud doesn't
-serve `HumanConfidenceSource` or a passive level other than `Unknown` yet.
-`CLOUD_STAGING_ENDPOINT` names the staging cloud, with no default. With the
-key in `RESOURCE_KEY_BESPOKE_STAGING` the answer has `HumanConfidenceSource`
-set to `Passive` and a plain level. With the key in
+serve `HumanConfidenceSource` yet. `CLOUD_STAGING_ENDPOINT` names the
+staging cloud, with no default. With the key in
+`RESOURCE_KEY_BESPOKE_STAGING` the answer has `HumanConfidenceSource` set
+to `Passive` and a sealed `HumanConfidence`. A level is `High`, `Medium` or
+`Low`, and `Unknown` is not one. With the key in
 `_51DEGREES_RESOURCE_KEY_BASIC`, which is outside the Bespoke product, the
 answer names `HumanConfidenceSource` as null, with a reason. Only CI sets
 the two names without the `_51DEGREES_` prefix, in
@@ -86,12 +97,16 @@ browser that has run the tests, so these tests don't check it.
 ## What you should see
 
 1. The first row shows `Passive` and a level.
-2. After a few seconds, the second row shows `Active` and a sealed value.
-3. The third row shows the level the server redeemed.
-4. **Redeem the same value again** shows `replayed`.
+2. After a few seconds, the second row shows `Active` and a sealed result.
+3. The third row shows `redeemed` and the Value the server redeemed.
+4. **Redeem the same sealed result again** shows `replayed`.
 
-Results vary by browser and device. A sealed value redeemed more than ten
-seconds after the tests answers `expired`.
+Results vary by browser and device. A sealed result redeemed more than ten
+seconds after the tests answers `expired`, and the third row then shows
+`expired` and no level. An answer of `unconfirmed` comes with HTTP 503,
+which the server passes on with the answer. Where the cloud refuses the
+redeem, the third row shows the cloud's error, and an answer the page
+can't read, such as an empty one or an error page, shows `no answer`.
 
 If the second row stays `Passive`, the browser tests didn't run. The cloud
 you're using may not have the tests yet, or the Resource Key may not

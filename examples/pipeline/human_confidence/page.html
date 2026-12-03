@@ -63,11 +63,18 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
 
   <p class="c-eg-page__lead">
     <button type="button" id="again" class="b-btn b-btn--secondary"
-      style="display: none">Redeem the same value again</button>
+      style="display: none">Redeem the same sealed result again</button>
     <span id="again-result"></span>
   </p>
 
   <p class="c-eg-page__lead" id="note"></p>
+
+  <h3 class="c-eg-page__subtitle">Find out more</h3>
+  <ul class="c-eg-page__links">
+    <li><a href="https://51degrees.com/documentation/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more">Documentation</a></li>
+    <li><a href="https://51degrees.com/pricing?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more">Pricing</a></li>
+    <li><a href="https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more">Contact us</a></li>
+  </ul>
 </div>
 
 <script>
@@ -112,24 +119,78 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     })
     .catch(function (error) { show("passive-level", String(error), FAIL); });
 
-  // Step 3. The server redeems the sealed value with its License Key.
-  function redeem(value) {
+  // Step 3. The server redeems the sealed result with its License Key. The
+  // answer is null where it is empty, isn't JSON or never came.
+  function redeem(sealedResult) {
     var body = new URLSearchParams();
-    body.set("value", value);
+    body.set("sealedResult", sealedResult);
     return fetch("redeem", { method: "POST", body: body })
-      .then(function (r) { return r.json(); });
+      .then(function (r) { return r.text(); })
+      .then(parseAnswer, function () { return null; });
+  }
+
+  // The answer as an object, or null where it is empty or isn't JSON, such
+  // as an error page from a proxy.
+  function parseAnswer(text) {
+    try {
+      var answer = JSON.parse(text);
+      return answer !== null && typeof answer === "object" ? answer : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // What happened to the sealed result: success, expired, replayed,
+  // unreadable or unconfirmed. The cloud says so in status, and gives
+  // humanConfidence on every answer, Medium on any status but success, so
+  // status is read first. Earlier cloud releases said so in result on a
+  // failure, and gave only humanConfidence on a success.
+  function outcome(answer) {
+    if (answer.status) {
+      return answer.status;
+    }
+    if (answer.result) {
+      return answer.result;
+    }
+    return answer.humanConfidence ? "success" : "";
+  }
+
+  // The error in an answer, being the example server's own error or the
+  // cloud's errors list.
+  function errorText(answer) {
+    if (answer.error) {
+      return String(answer.error);
+    }
+    if (Array.isArray(answer.errors) && answer.errors.length > 0) {
+      return answer.errors.join(" ");
+    }
+    return "";
+  }
+
+  // What the redeem row shows for an answer. Only a success shows the
+  // Value. Any other answer shows what happened, or the error, and no level.
+  function redeemShown(answer) {
+    if (!answer) {
+      return { redeemed: false, detail: "no answer", level: "no level" };
+    }
+    var status = outcome(answer);
+    if (status !== "success") {
+      return { redeemed: false,
+        detail: status || errorText(answer) || "no answer",
+        level: "no level" };
+    }
+    return { redeemed: true,
+      detail: typeof answer.secondsSinceVerified === "number"
+        ? "redeemed " + answer.secondsSinceVerified + " s after the check"
+        : "redeemed",
+      level: answer.humanConfidence || "no level" };
   }
 
   function showRedeemed(answer) {
-    if (answer.humanConfidence) {
-      show("redeem-detail", "redeemed " + answer.secondsSinceVerified
-        + " s after the check", PASS);
-      show("redeem-level", answer.humanConfidence,
-        levelClass(answer.humanConfidence));
-    } else {
-      show("redeem-detail", answer.result || answer.error || "no answer", FAIL);
-      show("redeem-level", "no level", NONE);
-    }
+    var shown = redeemShown(answer);
+    show("redeem-detail", shown.detail, shown.redeemed ? PASS : FAIL);
+    show("redeem-level", shown.level,
+      shown.redeemed ? levelClass(shown.level) : NONE);
   }
 
   // Step 2. The client script runs the browser tests, sends the answers,
@@ -162,7 +223,7 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
         return;
       }
       show("active-source", "Active after " + seconds(), PASS);
-      show("active-value", "sealed value, " + String(value).length
+      show("active-value", "sealed result, " + String(value).length
         + " characters, unreadable here", NONE);
       redeem(value).then(function (answer) {
         showRedeemed(answer);
@@ -171,12 +232,9 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
         again.onclick = function () {
           redeem(value).then(function (second) {
             document.getElementById("again-result").textContent =
-              " Second redeem: " + (second.result || second.humanConfidence
-                || second.error);
+              " Second redeem: " + redeemShown(second).detail;
           });
         };
-      }).catch(function (error) {
-        show("redeem-detail", String(error), FAIL);
       });
     });
   };

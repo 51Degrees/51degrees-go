@@ -60,8 +60,9 @@ func (e *closingEngine) Process(fd core.FlowData) error {
 	return nil
 }
 
-// The middleware closes the Flow Data of each request when the request ends,
-// and that cleans up the Element Data that needs it. So a page that never
+// When each request ends the middleware cleans up the Element Data that
+// needs it, with core.CloseResources, for a page and for the JavaScript and
+// JSON endpoints. So a page that never
 // reads the Element Data, and the JavaScript and JSON endpoints, leave
 // nothing to the garbage collector.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L18

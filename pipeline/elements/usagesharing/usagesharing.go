@@ -158,8 +158,8 @@ type record struct {
 	evidence  map[string]string // key: full evidence key, value: raw value
 }
 
-// RunsLast names the element for the error a Pipeline builder gives when it
-// is anywhere but last, or in a parallel group. It runs last so that it
+// RunsLast names the element for the warning a Pipeline builder logs when
+// it is anywhere but last, or in a parallel group. It runs last so that it
 // shares the Evidence every other Flow Element has added, and outside any
 // group so that nothing changes the Evidence while it reads it.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L119
@@ -333,11 +333,7 @@ func requestEvidence(w core.WebRequest) map[string]string {
 // again, rather than once for each entry, which on a busy server would flood
 // it.
 func (e *Element) enqueue(rec *record) bool {
-	timer := time.NewTimer(e.cfg.addTimeout)
-	defer timer.Stop()
-	select {
-	case e.queue <- rec:
-	case <-timer.C:
+	if !e.add(rec) {
 		if e.discarded.Add(1) == 1 {
 			e.Logger().Warn("usage sharing queue is full, so entries are " +
 				"discarded until there is room")
@@ -354,6 +350,29 @@ func (e *Element) enqueue(rec *record) bool {
 		}
 	}
 	return true
+}
+
+// add puts rec on the queue when it has room, and otherwise waits up to the
+// add timeout for room. A select with an expired timer and a queue with room
+// picks either at random, so the queue is tried first, and an add timeout of
+// zero or less discards an entry only when the queue is full.
+func (e *Element) add(rec *record) bool {
+	select {
+	case e.queue <- rec:
+		return true
+	default:
+	}
+	if e.cfg.addTimeout <= 0 {
+		return false
+	}
+	timer := time.NewTimer(e.cfg.addTimeout)
+	defer timer.Stop()
+	select {
+	case e.queue <- rec:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // OnPipelineAdded records the fully-qualified Flow Element names used in the

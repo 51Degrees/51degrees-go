@@ -23,20 +23,26 @@
 package requestengine
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// The Cloud Request Engine's data cannot be written once it has processed.
-func TestCloudRequestEngineDataIsReadOnlyOnceProcessed(t *testing.T) {
+// A write to the Cloud Request Engine's data once it has processed goes
+// ahead, and logs a warning.
+func TestCloudRequestEngineDataWrittenLate(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	srv := httptest.NewServer(cs.handler())
 	defer srv.Close()
 	e := buildEngine(t, srv)
-	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	logger, log := lateWriteLogger()
+	p, err := core.NewPipelineBuilder().SetLogger(logger).
+		AddFlowElement(e).Build()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -50,20 +56,59 @@ func TestCloudRequestEngineDataIsReadOnlyOnceProcessed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	wantWriteToPanic(t, data)
+	wantLateWriteWarning(t, data, log)
 }
 
-// wantWriteToPanic fails t unless a write to d panics with an error saying
-// processing has finished.
-func wantWriteToPanic(t *testing.T, d core.ElementData) {
+// lateWriteLog keeps what a logger writes.
+type lateWriteLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lateWriteLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lateWriteLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// lateWriteLogger gives a logger that writes to the lateWriteLog it gives.
+func lateWriteLogger() (*slog.Logger, *lateWriteLog) {
+	log := &lateWriteLog{}
+	return slog.New(slog.NewTextHandler(log, nil)), log
+}
+
+// lateWriteWarning is part of the warning a late write to Element Data
+// logs when the value is stored.
+const lateWriteWarning = "A value was written to Element Data after the " +
+	"Flow Elements that write it finished processing"
+
+// wantLateWriteWarning fails t unless a write to d once processing has
+// finished goes ahead with no panic, stores the value, and logs a
+// warning to log.
+func wantLateWriteWarning(t *testing.T, d core.ElementData, log *lateWriteLog) {
 	t.Helper()
-	defer func() {
-		r := recover()
-		err, ok := r.(error)
-		if !ok || !strings.Contains(err.Error(), "finished processing") {
-			t.Errorf("a write after processing panicked with %v, want an "+
-				"error saying processing has finished", r)
-		}
-	}()
-	d.Set("written-after-processing", true)
+	if r := panicOf(func() { d.Set("written-after-processing", true) }); r != nil {
+		t.Errorf("a write after processing panicked with %v", r)
+	}
+	if v, err := d.Get("written-after-processing"); err != nil || v != true {
+		t.Errorf("the value written after processing reads back as %v with "+
+			"error %v, want true", v, err)
+	}
+	if !strings.Contains(log.String(), lateWriteWarning) {
+		t.Errorf("a write after processing logged no warning. The log "+
+			"is:\n%s", log)
+	}
+}
+
+// panicOf runs f and gives what it panicked with, or nil.
+func panicOf(f func()) (r any) {
+	defer func() { r = recover() }()
+	f()
+	return nil
 }

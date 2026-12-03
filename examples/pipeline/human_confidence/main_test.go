@@ -23,12 +23,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -61,7 +63,7 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 		properties:   properties,
 		passiveBody:  `{"derived":{"humanconfidencesource":"Passive","humanconfidence":"Medium"}}`,
 		redeemStatus: http.StatusOK,
-		redeemBody:   `{"humanConfidence":"High","secondsSinceVerified":2}`,
+		redeemBody:   redeemAnswers[0].body,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v4/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +163,7 @@ func TestPageHasKeysAndNoStore(t *testing.T) {
 	if strings.Contains(body, testLicense) {
 		t.Error("the page holds the License Key")
 	}
-	if strings.Contains(body, "contact-us") {
+	if strings.Contains(body, contactUs) {
 		t.Error("the page says the key lacks HumanConfidence when it has it")
 	}
 }
@@ -247,25 +249,241 @@ func TestPassiveAsksForTheHeadersAgainAfterAFailure(t *testing.T) {
 	}
 }
 
-func TestRedeemPassesTheAnswerOn(t *testing.T) {
-	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.redeemStatus = http.StatusConflict
-	cloud.redeemBody = `{"result":"replayed","extra":1}`
+// redeemAnswers are the answers hc/redeem gives, one for each status. Each
+// is HTTP 200 but unconfirmed, which is 503. humanConfidence is in every
+// answer, and is Medium unless the status is success.
+var redeemAnswers = []struct {
+	status int
+	body   string
+}{
+	{http.StatusOK, `{"humanConfidence":"High","status":"success",` +
+		`"verifiedAt":"2026-11-28T09:00:00Z","secondsSinceVerified":2}`},
+	{http.StatusOK, `{"humanConfidence":"Medium","status":"expired",` +
+		`"verifiedAt":"2026-11-28T09:00:00Z","secondsSinceVerified":11}`},
+	{http.StatusOK, `{"humanConfidence":"Medium","status":"replayed"}`},
+	{http.StatusOK, `{"humanConfidence":"Medium","status":"unreadable"}`},
+	{http.StatusServiceUnavailable,
+		`{"humanConfidence":"Medium","status":"unconfirmed"}`},
+}
+
+// postRedeem posts form to the example's /redeem and returns the status
+// code and body, with the fields the cloud was sent.
+func postRedeem(t *testing.T, cloud *fakeCloud,
+	form url.Values) (int, string, url.Values) {
+	t.Helper()
 	example := startExample(t, cloud)
-	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"value": {"sealed-value"}})
+	response, err := http.PostForm(example.URL+"/redeem", form)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := readBody(t, response)
-	if response.StatusCode != http.StatusConflict || body != cloud.redeemBody {
-		t.Errorf("redeem gave %d %q", response.StatusCode, body)
-	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if cloud.redeemed.Get("value") != "sealed-value" ||
-		cloud.redeemed.Get("license") != testLicense {
-		t.Error("the cloud was not sent the value and the License Key")
+	return response.StatusCode, body, cloud.redeemed
+}
+
+// Each answer reaches the page with the cloud's status code and body
+// unchanged, and the cloud is sent the sealed result under both names,
+// with the License Key.
+func TestRedeemPassesTheAnswerOn(t *testing.T) {
+	for _, answer := range redeemAnswers {
+		cloud := newFakeCloud(t, "HumanConfidence")
+		cloud.redeemStatus = answer.status
+		cloud.redeemBody = answer.body
+		code, body, sent := postRedeem(t, cloud,
+			url.Values{"sealedResult": {"sealed-result"}})
+		if code != answer.status || body != answer.body {
+			t.Errorf("redeem gave %d %q, want %d %q",
+				code, body, answer.status, answer.body)
+		}
+		if sent.Get("sealedResult") != "sealed-result" ||
+			sent.Get("value") != "sealed-result" ||
+			sent.Get("license") != testLicense {
+			t.Errorf("the cloud was not sent the sealed result under both "+
+				"names and the License Key, got %v", fieldNames(sent))
+		}
+	}
+}
+
+// A page served before sealedResult sends value, and the cloud still gets
+// the sealed result under both names.
+func TestRedeemReadsValueFromAnEarlierPage(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	_, _, sent := postRedeem(t, cloud,
+		url.Values{"value": {"sealed-result"}})
+	if sent.Get("sealedResult") != "sealed-result" ||
+		sent.Get("value") != "sealed-result" {
+		t.Errorf("the cloud was not sent the sealed result under both "+
+			"names, got %v", fieldNames(sent))
+	}
+}
+
+// sealedResult wins when the page sends both names, and an empty
+// sealedResult counts as not sent.
+func TestRedeemPrefersSealedResult(t *testing.T) {
+	for _, test := range []struct {
+		form url.Values
+		want string
+	}{
+		{url.Values{"sealedResult": {"current"}, "value": {"earlier"}},
+			"current"},
+		{url.Values{"sealedResult": {""}, "value": {"earlier"}},
+			"earlier"},
+	} {
+		cloud := newFakeCloud(t, "HumanConfidence")
+		_, _, sent := postRedeem(t, cloud, test.form)
+		if sent.Get("sealedResult") != test.want ||
+			sent.Get("value") != test.want {
+			t.Errorf("a page sending %v gave the cloud %q and %q, want %q",
+				fieldNames(test.form), sent.Get("sealedResult"),
+				sent.Get("value"), test.want)
+		}
+	}
+}
+
+// fieldNames gives the names in form, without their values, for a failure
+// message.
+func fieldNames(form url.Values) []string {
+	names := make([]string, 0, len(form))
+	for name := range form {
+		names = append(names, name)
+	}
+	return names
+}
+
+// The page posts the sealed result as sealedResult. Nothing else checks
+// this, because the server also reads value.
+func TestPagePostsSealedResult(t *testing.T) {
+	if !strings.Contains(page, `body.set("sealedResult", sealedResult)`) {
+		t.Error("the page does not post sealedResult")
+	}
+	if strings.Contains(page, `body.set("value"`) {
+		t.Error("the page still posts value")
+	}
+}
+
+// jsFunction gives the source of the named function in the page, from
+// "function name(" to its closing brace. The functions it reads hold no
+// brace in a string.
+func jsFunction(t *testing.T, name string) string {
+	t.Helper()
+	start := strings.Index(page, "function "+name+"(")
+	if start < 0 {
+		t.Fatalf("the page has no function %s", name)
+	}
+	depth := 0
+	for i := start; i < len(page); i++ {
+		switch page[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return page[start : i+1]
+			}
+		}
+	}
+	t.Fatalf("the page's function %s has no closing brace", name)
+	return ""
+}
+
+// shownRow is what the page's redeemShown gives for an answer.
+type shownRow struct {
+	Redeemed bool   `json:"redeemed"`
+	Detail   string `json:"detail"`
+	Level    string `json:"level"`
+}
+
+// pageScript runs the page's functions that decide the redeem row over
+// each body read from standard input, a JSON array of strings, and writes
+// what redeemShown gives for each as a JSON array.
+const pageScript = `
+var bodies = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(bodies.map(function (body) {
+  return redeemShown(parseAnswer(body));
+})));
+`
+
+// The page shows a level only when the redeem succeeded. This runs the
+// page's own functions under Node over every shape of answer: each status
+// the cloud gives, the answers of earlier cloud releases, an answer with
+// both status and result, the cloud's errors list, the example server's
+// own error, and an answer that is empty or isn't a JSON object. Without
+// node on the PATH the test skips.
+func TestPageShowsALevelOnlyOnSuccess(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on the PATH, so the page's script can't run " +
+			"and this test is skipped.")
+	}
+	noLevel := func(detail string) shownRow {
+		return shownRow{false, detail, "no level"}
+	}
+	tests := []struct {
+		body string
+		want shownRow
+	}{
+		{redeemAnswers[0].body,
+			shownRow{true, "redeemed 2 s after the check", "High"}},
+		{redeemAnswers[1].body, noLevel("expired")},
+		{redeemAnswers[2].body, noLevel("replayed")},
+		{redeemAnswers[3].body, noLevel("unreadable")},
+		{redeemAnswers[4].body, noLevel("unconfirmed")},
+		{`{"humanConfidence":"Medium","status":"success"}`,
+			shownRow{true, "redeemed", "Medium"}},
+		// The answers of earlier cloud releases.
+		{`{"humanConfidence":"Low","secondsSinceVerified":3}`,
+			shownRow{true, "redeemed 3 s after the check", "Low"}},
+		{`{"result":"replayed"}`, noLevel("replayed")},
+		{`{"humanConfidence":"Medium","result":"expired"}`,
+			noLevel("expired")},
+		{`{"humanConfidence":"Medium","status":"unreadable",` +
+			`"result":"unreadable"}`, noLevel("unreadable")},
+		// Errors.
+		{`{"errors":["No License Key."]}`, noLevel("No License Key.")},
+		{`{"error":"The service doesn't redeem Human Confidence."}`,
+			noLevel("The service doesn't redeem Human Confidence.")},
+		// Answers that aren't a JSON object, or hold nothing.
+		{``, noLevel("no answer")},
+		{`<html><body>503 Service Unavailable</body></html>`,
+			noLevel("no answer")},
+		{`null`, noLevel("no answer")},
+		{`"text"`, noLevel("no answer")},
+		{`{}`, noLevel("no answer")},
+	}
+	script := `"use strict";` + "\n"
+	for _, name := range []string{
+		"parseAnswer", "outcome", "errorText", "redeemShown"} {
+		script += jsFunction(t, name) + "\n"
+	}
+	bodies := make([]string, len(tests))
+	for i, test := range tests {
+		bodies[i] = test.body
+	}
+	input, err := json.Marshal(bodies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(node, "-e", script+pageScript)
+	command.Stdin = bytes.NewReader(input)
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("node failed, %v: %s", err, stderr.String())
+	}
+	var got []shownRow
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatalf("node gave %q, %v", output, err)
+	}
+	if len(got) != len(tests) {
+		t.Fatalf("node gave %d rows for %d answers", len(got), len(tests))
+	}
+	for i, test := range tests {
+		if got[i] != test.want {
+			t.Errorf("the page shows %+v for %q, want %+v",
+				got[i], test.body, test.want)
+		}
 	}
 }
 
@@ -275,7 +493,7 @@ func TestRedeemNotFoundSaysServiceDoesNotRedeem(t *testing.T) {
 	cloud.redeemBody = "not found"
 	example := startExample(t, cloud)
 	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"value": {"sealed-value"}})
+		url.Values{"sealedResult": {"sealed-result"}})
 	if err != nil {
 		t.Fatal(err)
 	}

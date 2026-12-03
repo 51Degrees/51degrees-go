@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx d25b009e3c66a27e079b128f0e56c28cdeeecf3d by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 4918ab925ec88046c85d396664c56e416b67c2c7 by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -257,6 +257,7 @@
 #define fiftyoneDegreesFreeAligned ipi_fiftyoneDegreesFreeAligned
 #define fiftyoneDegreesGetCollectionKeyTypeForStoredValueType ipi_fiftyoneDegreesGetCollectionKeyTypeForStoredValueType
 #define fiftyoneDegreesHeaderGetIndex ipi_fiftyoneDegreesHeaderGetIndex
+#define fiftyoneDegreesHeaderHasUniqueId ipi_fiftyoneDegreesHeaderHasUniqueId
 #define fiftyoneDegreesHeadersCreate ipi_fiftyoneDegreesHeadersCreate
 #define fiftyoneDegreesHeadersFree ipi_fiftyoneDegreesHeadersFree
 #define fiftyoneDegreesHeadersGetHeaderFromUniqueId ipi_fiftyoneDegreesHeadersGetHeaderFromUniqueId
@@ -5530,6 +5531,11 @@ struct fiftyone_degrees_header_t {
 	fiftyoneDegreesHeaderPtrs* segmentHeaders; /**< Array of pointers to raw
 												  headers that form this pseudo
 												  header */
+	fiftyoneDegreesHeaderID* otherHeaderIds; /**< Unique ids of the other
+											 strings in the data set that hold
+											 this name ignoring case, or NULL
+											 if there are none */
+	uint32_t otherHeaderIdsCount; /**< Number of ids in otherHeaderIds */
 };
 
 #define FIFTYONE_DEGREES_HEADERS_MEMBERS \
@@ -5599,10 +5605,11 @@ EXTERNAL int fiftyoneDegreesHeaderGetIndex(
 
 /**
  * Gets a pointer to the header in the headers structure with a unique id
- * matching the one provided. If the headers structure does not contain a
- * header with the unique id, NULL will be returned.
- * This method assumes that the headers in the structure are unique, if they
- * are not, then the first matching header will be returned.
+ * matching the one provided. Header names are case-insensitive, so a data set
+ * that holds the same name more than once, for example `X-Device-User-Agent`
+ * and `x-Device-User-Agent`, has one header with a unique id for each, and
+ * every one of those ids returns that header. If the headers structure does
+ * not contain a header with the unique id, NULL will be returned.
  * @param headers pointer to the headers structure to search
  * @param uniqueId id to search for
  * @return pointer to the matching header, or NULL
@@ -5610,6 +5617,17 @@ EXTERNAL int fiftyoneDegreesHeaderGetIndex(
 EXTERNAL fiftyoneDegreesHeader* fiftyoneDegreesHeadersGetHeaderFromUniqueId(
 	fiftyoneDegreesHeaders *headers,
     fiftyoneDegreesHeaderID uniqueId);
+
+/**
+ * Determines if the unique id is one of the header's, either its headerId or
+ * one of its otherHeaderIds. Only a header from the data set has unique ids.
+ * @param header to check
+ * @param uniqueId id of a string in the data set
+ * @return true if the string holds the name of the header, otherwise false
+ */
+EXTERNAL bool fiftyoneDegreesHeaderHasUniqueId(
+	fiftyoneDegreesHeader *header,
+	fiftyoneDegreesHeaderID uniqueId);
 
 /**
  * Frees the memory allocated by the #fiftyoneDegreesHeadersCreate method.
@@ -5811,7 +5829,8 @@ EXTERNAL uint32_t fiftyoneDegreesEvidenceIterate(
  * single header does not use the buffer but has the same limit, so one that
  * could not fit with a null terminator is ignored in the same way. When the
  * buffer is null nothing is assembled and no limit applies, which suits a
- * caller only checking which headers are present.
+ * caller only checking which headers are present. A null entry in the headers
+ * is skipped.
  *
  * @param evidence key value pairs including prefixes
  * @param prefixes one or more prefix flags to return values for
@@ -6047,7 +6066,9 @@ typedef struct fiftyone_degrees_resource_manager_t {
  * to manage access to.
  * The resourceHandle parameter must point to the handle within the resource
  * under management so that the handle can be assigned to the resource before
- * the resource is placed under management.
+ * the resource is placed under management. If there is not enough memory for
+ * the handle, the handle is set to NULL, the manager has no active handle,
+ * and the resource stays with the caller.
  *
  * @param manager the resource manager to initialise with the resource
  * @param resource pointer to the resource which the manager should manage
@@ -6064,7 +6085,8 @@ EXTERNAL void fiftyoneDegreesResourceManagerInit(
 /**
  * Frees any data associated with the manager and releases the manager. The
  * resource, and the memory of a handle still in use, are freed when the last
- * use is released. It must not run at the same time as
+ * use is released. It allocates no memory, and leaves the manager with no
+ * active handle. It must not run at the same time as
  * #fiftyoneDegreesResourceHandleIncUse or #fiftyoneDegreesResourceReplace
  * for the same manager, and neither may be called after it.
  *
@@ -6109,7 +6131,8 @@ EXTERNAL int32_t fiftyoneDegreesResourceHandleGetUse(
  * not being used it will be freed. Otherwise it is left to the decrement 
  * function to free the resource when the usage count is zero. The memory of
  * the replaced handle itself, a few tens of bytes, is kept until the manager
- * is freed, because a thread can still be reading it.
+ * is freed, because a thread can still be reading it. If there is not enough
+ * memory for the new handle, it is set to NULL and the manager is unchanged.
  * @param manager the resource manager to initialise with the resource
  * @param newResource pointer to the resource which the manager should manage
  * access to
@@ -6919,10 +6942,17 @@ EXTERNAL uint32_t fiftyoneDegreesComponentGetDefaultProfileId(
 /**
  * Where the component's key value pairs relate to headers creates an array of
  * pointers to the relevant headers in the same order as the key value pairs.
+ * Keys whose names differ only in case point to the same header, as
+ * #fiftyoneDegreesHeadersGetHeaderFromUniqueId finds it from either key. A
+ * key that is not the unique id of any header means the data cannot be used,
+ * so the exception is set to #FIFTYONE_DEGREES_STATUS_CORRUPT_DATA and NULL
+ * is returned, so that no entry in the array is ever NULL.
  * @param component to get the headers for
  * @param headers array to find the corresponding header in
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h
+ * @return the array of headers, or NULL if a key names no header or the
+ * memory could not be allocated
  */
 EXTERNAL fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	fiftyoneDegreesComponent* component,
@@ -9582,9 +9612,10 @@ void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet);
  * @param initDataSet init method used to initialise the new data set from the
  * memory pointer provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -9615,9 +9646,10 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
  * @param initDataSet init method used to initialise the new data set from the
  * file provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -9757,8 +9789,10 @@ fiftyoneDegreesException *exception) { \
  */
 typedef struct fiftyone_degrees_dataset_device_detection_t {
 	fiftyoneDegreesDataSetBase b; /**< Base structure members */
-	uint32_t uniqueUserAgentHeaderIndex; /**< The unique HTTP header for the 
-										 field name "User-Agent" */
+	uint32_t uniqueUserAgentHeaderIndex; /**< The unique HTTP header for the
+										 field name "User-Agent", or a value
+										 not less than the count of unique
+										 headers if there is none */
 	fiftyoneDegreesHeaderPtrArray *ghevHeaders; /**< Array of get high entropy 
 											    values headers that must all be 
 											    present to prevent the 
@@ -13243,6 +13277,7 @@ MAP_TYPE(WeightedItemList)
 #define PropertiesRequiredNamesFewerThan fiftyoneDegreesPropertiesRequiredNamesFewerThan /**< Synonym for #fiftyoneDegreesPropertiesRequiredNamesFewerThan function. */
 #define CollectionGetIsMemoryOnly fiftyoneDegreesCollectionGetIsMemoryOnly /**< Synonym for #fiftyoneDegreesCollectionGetIsMemoryOnly function. */
 #define HeaderGetIndex fiftyoneDegreesHeaderGetIndex /**< Synonym for #fiftyoneDegreesHeaderGetIndex function. */
+#define HeaderHasUniqueId fiftyoneDegreesHeaderHasUniqueId /**< Synonym for #fiftyoneDegreesHeaderHasUniqueId function. */
 #define FileWrite fiftyoneDegreesFileWrite /**< Synonym for #fiftyoneDegreesFileWrite function. */
 #define FilePoolInit fiftyoneDegreesFilePoolInit /**< Synonym for #fiftyoneDegreesFilePoolInit function. */
 #define FileCreateDirectory fiftyoneDegreesFileCreateDirectory /**< Synonym for #fiftyoneDegreesFileCreateDirectory function. */
