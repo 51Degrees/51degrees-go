@@ -150,23 +150,22 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
       show("active-source", "no fod object on the page", FAIL);
       return;
     }
+    // The page never tests HumanConfidenceSource. It sends whatever
+    // HumanConfidence the client script gives, and the server reads both
+    // Properties after its Cloud Request Engine has redeemed it.
     window.fod.complete(function (data) {
       var derived = (data && data.derived) || {};
-      var source = derived.humanconfidencesource;
       var value = derived.humanconfidence;
-      if (source !== "Active") {
-        show("active-source", (source || "not returned") + " after "
-          + seconds(), NONE);
-        show("active-value", value || "not returned", levelClass(value));
-        show("redeem-source", "nothing to redeem", NONE);
+      show("active-source", "complete after " + seconds(), NONE);
+      if (!value) {
+        show("active-value", "not returned", NONE);
+        show("redeem-source", "nothing to send", NONE);
         show("redeem-level", "", NONE);
-        document.getElementById("note").textContent = "The browser tests "
-          + "didn't run, so the result stays passive. The cloud may not "
-          + "have this page's tests yet, or the Resource Key may not "
-          + "include HumanConfidenceSource.";
+        document.getElementById("note").textContent = "The client script "
+          + "gave no HumanConfidence, so there is nothing to send to the "
+          + "server. The Resource Key may not include HumanConfidence.";
         return;
       }
-      show("active-source", "Active after " + seconds(), PASS);
       show("active-value", "sealed result, " + String(value).length
         + " characters, unreadable here", NONE);
       redeem(value).then(function (reading) {
