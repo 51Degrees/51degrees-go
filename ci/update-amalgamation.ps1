@@ -12,10 +12,12 @@ With -Check, nothing is written, and the script fails if a committed file
 differs from what it would generate. Line endings are not compared.
 
 The generated files keep the line endings of the cxx files they are made
-from, so on Windows check cxx out with core.autocrlf set to false. Files
-already checked out keep their line endings until they are checked out again.
+from, so on Windows check cxx out with core.autocrlf set to false. Without
+-Check the script stops before writing anything if Git added carriage returns
+to cxx files as it checked them out, and says how to write those files again.
 
-Needs awk. On Windows, use the awk Git for Windows provides.
+Needs awk. On Windows the awk Git for Windows provides is used when it is
+installed, and otherwise the first awk on the path.
 
 .EXAMPLE
 ./ci/update-amalgamation.ps1
@@ -29,8 +31,11 @@ $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $src = "cxx/src"
 
-$awk = (Get-Command awk -ErrorAction SilentlyContinue).Source
-if (!$awk -and $IsWindows) { $awk = "$env:ProgramFiles/Git/usr/bin/awk.exe" }
+# BINMODE below is set for the awk Git for Windows provides.
+$awk = $IsWindows ? "$env:ProgramFiles/Git/usr/bin/awk.exe" : $null
+if (!$awk -or !(Test-Path $awk)) {
+    $awk = (Get-Command awk -ErrorAction SilentlyContinue).Source
+}
 if (!$awk -or !(Test-Path $awk)) { throw "awk was not found" }
 
 # The same order on every platform.
@@ -60,6 +65,20 @@ $release = git -C (Join-Path $root cxx) tag --points-at HEAD |
     Where-Object { $_ -match '^\d+\.\d+\.\d+$' } | Select-Object -First 1
 $version = if ($release) { "$release ($commit)" } else { $commit }
 $header = "/* Generated from 51degrees-cxx $version by ci/update-amalgamation.ps1. Do not edit by hand. */"
+
+# The generated files keep the line endings of the cxx files, so files Git
+# added carriage returns to would give a carriage return on every line. -Check
+# ignores line endings, so only writing is stopped.
+if (!$Check) {
+    $converted = @(git -C (Join-Path $root cxx) ls-files --eol -- src |
+        Where-Object { $_ -match '^i/lf\s+w/(crlf|mixed)' })
+    if ($converted) {
+        throw ("Git added carriage returns to $($converted.Count) cxx files as it " +
+            "checked them out. Set core.autocrlf to false in cxx, then run " +
+            "'git -C cxx rm --cached -r -q .' and 'git -C cxx reset --hard' to " +
+            "write them again, which discards any uncommitted change in cxx.")
+    }
+}
 
 $stale = @()
 Push-Location $root
