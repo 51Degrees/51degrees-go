@@ -159,8 +159,9 @@ func (b *ClientBuilder) SetResourceKey(key string) *ClientBuilder {
 
 // SetLicenseKey sets a License Key of the same account as the Resource
 // Key. It is needed to redeem where the account holds License Keys, and for
-// a Human Confidence Value. It is sent only in a request body, never in a
-// URL, and never appears in an error.
+// a Human Confidence Value. It is sent in the redeem request's body and in
+// VerifyDetailed's X-51D-License-Key header, never in a URL, and never
+// appears in an error.
 func (b *ClientBuilder) SetLicenseKey(key string) *ClientBuilder {
 	b.licenseKey = key
 	return b
@@ -184,14 +185,16 @@ func (b *ClientBuilder) SetCloudRequestOrigin(origin string) *ClientBuilder {
 
 // SetHTTPClient sets the HTTP client the requests are made with. The
 // Client uses a copy whose redirect policy refuses every redirect, so the
-// one given is not changed.
+// one given is not changed. Where the given client has no timeout, the copy
+// takes the one SetTimeout sets, or DefaultTimeout.
 func (b *ClientBuilder) SetHTTPClient(c *http.Client) *ClientBuilder {
 	b.httpClient = c
 	return b
 }
 
-// SetTimeout sets how long a request waits for the remote server, where no
-// HTTP client is set. It is DefaultTimeout where none is set.
+// SetTimeout sets how long a request waits for the remote server. It is
+// DefaultTimeout where none is set. It applies to a client given with
+// SetHTTPClient only where that client has no timeout of its own.
 func (b *ClientBuilder) SetTimeout(d time.Duration) *ClientBuilder {
 	b.timeout = d
 	return b
@@ -222,14 +225,17 @@ func (b *ClientBuilder) Build() (*Client, error) {
 	if c.now == nil {
 		c.now = func() time.Time { return time.Now().UTC() }
 	}
+	timeout := b.timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
 	if b.httpClient != nil {
 		copied := *b.httpClient
+		if copied.Timeout == 0 {
+			copied.Timeout = timeout
+		}
 		c.http = &copied
 	} else {
-		timeout := b.timeout
-		if timeout <= 0 {
-			timeout = DefaultTimeout
-		}
 		c.http = &http.Client{Timeout: timeout}
 	}
 	if c.endpoint == "" {

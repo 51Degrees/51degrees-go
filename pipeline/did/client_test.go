@@ -949,3 +949,35 @@ func TestClient_ErrorsHoldNoResourceKey(t *testing.T) {
 		}
 	}
 }
+
+// A client given with SetHTTPClient that has no timeout of its own takes
+// the one SetTimeout sets, and one that has a timeout keeps it. The client
+// given is not changed.
+func TestSetTimeout_AppliesToAGivenClientWithNone(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		given time.Duration
+		set   time.Duration
+		want  time.Duration
+	}{
+		{"no timeout, SetTimeout", 0, 300 * time.Millisecond, 300 * time.Millisecond},
+		{"no timeout, none set", 0, 0, DefaultTimeout},
+		{"its own timeout", 5 * time.Second, 300 * time.Millisecond, 5 * time.Second},
+	} {
+		given := &http.Client{Timeout: tc.given}
+		b := NewClientBuilder().SetResourceKey(clientResource).SetHTTPClient(given)
+		if tc.set > 0 {
+			b.SetTimeout(tc.set)
+		}
+		c, err := b.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.http.Timeout != tc.want {
+			t.Errorf("%s: the timeout is %v, want %v", tc.name, c.http.Timeout, tc.want)
+		}
+		if given.Timeout != tc.given {
+			t.Errorf("%s: the given client was changed", tc.name)
+		}
+	}
+}
