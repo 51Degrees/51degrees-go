@@ -22,184 +22,136 @@
 
 package requestengine
 
-// The transaction the engine keeps for each page, by the page's session id,
-// and how a sealed Human Confidence result is redeemed with it.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#the-transaction
+// The transaction the engine issues and keeps for each page, and how a
+// sealed Human Confidence result is redeemed with it.
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#the-transaction
 
 import (
 	"bytes"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// page is a Pipeline holding an engine that keeps transactions, against cs.
-type page struct {
-	t  *testing.T
-	cs *cloudServer
-	p  core.Pipeline
+func TestAPageTransactionIsTakenOnce(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	page := r.page()
+	if len(page.ID()) != 24 || len(page.transaction) != 24 {
+		t.Errorf("the id %q and transaction have %d and %d characters, want 24",
+			page.ID(), len(page.ID()), len(page.transaction))
+	}
+	r.send(HumanConfidenceEvidence, "sealed", PageEvidence, page.ID())
+	if r.cs.lastForm.Get("transaction") != page.transaction ||
+		r.cs.lastForm.Get("humanconfidence") != "sealed" {
+		t.Errorf("the redeem was %v", r.cs.lastForm)
+	}
+	// Used once, so the page's next sealed result isn't sent.
+	fd := r.send(HumanConfidenceEvidence, "sealed-again", PageEvidence, page.ID())
+	if r.cs.lastForm.Has("transaction") || r.cs.lastForm.Has("humanconfidence") {
+		t.Errorf("a used transaction redeemed again: %v", r.cs.lastForm)
+	}
+	wantSealed(t, fd, "Medium", "", msgNoTransaction)
 }
 
-func newPage(t *testing.T, cs *cloudServer, license string, setup ...func(*Builder)) *page {
-	t.Helper()
-	srv := httptest.NewServer(cs.handler())
-	t.Cleanup(srv.Close)
-	b := NewBuilder().SetResourceKey("test-key").SetLicenseKey(license).
-		SetEndpoint(srv.URL + "/").SetHTTPClient(srv.Client())
-	for _, s := range setup {
-		s(b)
+// A transaction is taken whether or not it's used, so a sealed result sent
+// with no License Key uses up the page.
+func TestAPageTransactionIsTakenWithNoLicenseKey(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "", nil)
+	page := r.page()
+	fd := r.send(HumanConfidenceEvidence, "sealed", PageEvidence, page.ID())
+	if r.cs.lastForm.Has("humanconfidence") || r.cs.lastForm.Has("transaction") {
+		t.Errorf("a sealed result was sent with no License Key: %v", r.cs.lastForm)
 	}
-	e, err := b.Build()
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-	e.KeepHumanConfidenceTransactions()
-	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
-	if err != nil {
-		t.Fatalf("build: %v", err)
-	}
-	t.Cleanup(func() { p.Close() })
-	return &page{t, cs, p}
-}
-
-// request processes a request with evidence, in pairs of key and value, and
-// gives its Cloud Request Data. The form sent is cs.lastForm.
-func (pg *page) request(evidence ...string) *CloudRequestData {
-	pg.t.Helper()
-	fd := pg.p.CreateFlowData()
-	for i := 0; i+1 < len(evidence); i += 2 {
-		fd.AddEvidence(evidence[i], evidence[i+1])
-	}
-	if err := processAndRead(fd); err != nil {
-		pg.t.Fatalf("process: %v", err)
-	}
-	data, err := fd.Get(DataKey)
-	if err != nil {
-		pg.t.Fatalf("get: %v", err)
-	}
-	return data.(*CloudRequestData)
-}
-
-func TestAPageHasOneTransactionOnEveryRequest(t *testing.T) {
-	pg := newPage(t, &cloudServer{jsonBody: `{}`}, "test-license")
-	pg.request(SessionIDEvidence, "page-a")
-	first := pg.cs.lastForm.Get("transaction")
-	pg.request(SessionIDEvidence, "page-a")
-	second := pg.cs.lastForm.Get("transaction")
-	pg.request(SessionIDEvidence, "page-b")
-	other := pg.cs.lastForm.Get("transaction")
-	if first == "" || first != second {
-		t.Errorf("the page's requests carried %q and %q, want one transaction", first, second)
-	}
-	if other == "" || other == first {
-		t.Errorf("another page carried %q, want a transaction of its own", other)
+	wantSealed(t, fd, "Medium", "", msgNoLicenseKey)
+	if r.e.transactions.holds(page.ID(), time.Now()) {
+		t.Error("the page's transaction is still kept")
 	}
 }
 
-// The transaction is the one the engine kept, never one from the request,
-// and the request's transaction and challenge, under any prefix, are left
-// out.
-func TestTheKeptTransactionIsTheOnlyOne(t *testing.T) {
-	pg := newPage(t, &cloudServer{jsonBody: `{}`}, "test-license")
-	pg.request(SessionIDEvidence, "page-a")
-	kept := pg.cs.lastForm.Get("transaction")
-	pg.request(SessionIDEvidence, "page-a", "query.transaction", "from-the-page",
-		"cookie.Challenge", "from-a-cookie")
-	if got := pg.cs.lastForm["transaction"]; len(got) != 1 || got[0] != kept {
-		t.Errorf("the call held transaction %v, want only %q", got, kept)
-	}
-	for field := range pg.cs.lastForm {
-		if strings.EqualFold(field, "challenge") {
-			t.Errorf("the call held %s", field)
-		}
-	}
-}
-
-func TestASealedResultRedeemsWithItsPagesTransactionOnce(t *testing.T) {
-	pg := newPage(t, &cloudServer{jsonBody: `{}`}, "test-license")
-	pg.request(SessionIDEvidence, "page-a")
-	kept := pg.cs.lastForm.Get("transaction")
-	data := pg.request(SessionIDEvidence, "page-a", HumanConfidenceEvidence, "sealed",
-		"query.transaction", "from-the-page")
-	if got := pg.cs.lastForm["transaction"]; len(got) != 1 || got[0] != kept {
-		t.Errorf("the redeem held transaction %v, want only %q", got, kept)
-	}
-	if pg.cs.lastForm.Get("humanconfidence") != "sealed" || !data.RedeemsHumanConfidence() {
-		t.Error("the sealed result was not redeemed")
-	}
-	// The transaction was used, so a second sealed result from the page goes
-	// with none, and the answer decides it.
-	pg.request(SessionIDEvidence, "page-a", HumanConfidenceEvidence, "sealed-again")
-	if pg.cs.lastForm.Has("transaction") {
-		t.Errorf("a used transaction was sent again, %q", pg.cs.lastForm.Get("transaction"))
-	}
-	// The page's next request is given a new transaction.
-	pg.request(SessionIDEvidence, "page-a")
-	if next := pg.cs.lastForm.Get("transaction"); next == "" || next == kept {
-		t.Errorf("the page's next request carried %q", next)
-	}
-}
-
-// A sealed result with no transaction kept for its request is sent with
-// none, as the cloud service redeems one made with none, while
-// RedeemWithoutTransaction is true.
-func TestASealedResultWithNoKeptTransactionIsSentWithNone(t *testing.T) {
-	if !RedeemWithoutTransaction {
-		t.Skip("a sealed result with no kept transaction is not sent")
-	}
-	pg := newPage(t, &cloudServer{jsonBody: `{}`}, "test-license")
+// A sealed result is never sent with no transaction: with no page id, a
+// page id never issued, or one of another process.
+func TestASealedResultWithNoKeptTransactionIsNotSent(t *testing.T) {
 	for name, evidence := range map[string][]string{
-		"no session id":             {HumanConfidenceEvidence, "sealed"},
-		"nothing kept for the page": {SessionIDEvidence, "never-seen", HumanConfidenceEvidence, "sealed"},
+		"no page id":       {HumanConfidenceEvidence, "sealed"},
+		"an unknown id":    {HumanConfidenceEvidence, "sealed", PageEvidence, "never-issued"},
+		"an empty page id": {HumanConfidenceEvidence, "sealed", PageEvidence, ""},
 	} {
-		data := pg.request(append(evidence, "query.transaction", "from-the-page")...)
-		if pg.cs.lastForm.Get("humanconfidence") != "sealed" || !data.RedeemsHumanConfidence() {
-			t.Errorf("%s: the sealed result was not sent to be redeemed", name)
+		r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+		r.page()
+		fd := r.send(append(evidence, "query.transaction", "from-the-page")...)
+		if r.cs.lastForm.Has("humanconfidence") || r.cs.lastForm.Has("transaction") {
+			t.Errorf("%s: the call held %v", name, r.cs.lastForm)
 		}
-		if pg.cs.lastForm.Has("transaction") {
-			t.Errorf("%s: the call held transaction %q", name, pg.cs.lastForm.Get("transaction"))
-		}
+		wantSealed(t, fd, "Medium", "", msgNoTransaction)
 	}
 }
 
-// Without a License Key nothing redeems, so the sealed result is not sent.
-func TestNoLicenseKeyRedeemsNothing(t *testing.T) {
-	pg := newPage(t, &cloudServer{jsonBody: `{}`}, "")
-	pg.request(SessionIDEvidence, "page-a")
-	data := pg.request(SessionIDEvidence, "page-a", HumanConfidenceEvidence, "sealed")
-	if pg.cs.lastForm.Has("humanconfidence") || data.RedeemsHumanConfidence() {
-		t.Error("a sealed result was sent to be redeemed with no License Key")
-	}
-}
-
-// An engine that keeps no transactions sends a request with no sealed result
-// as before, the request's own transaction included.
-func TestAnEngineThatKeepsNoTransactionsChangesNothing(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{}`}
-	sealedRequest(t, cs, nil, map[string]string{
-		SessionIDEvidence: "page-a", "query.transaction": "the-pages-own"})
-	if got := cs.lastForm.Get("transaction"); got != "the-pages-own" {
-		t.Errorf("transaction is %q", got)
+func TestTwoPagesNeverShareAnIDOrATransaction(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	first, second := r.page(), r.page()
+	if first.ID() == second.ID() || first.transaction == second.transaction {
+		t.Error("two pages share an id or a transaction")
 	}
 }
 
 func TestAnExpiredTransactionIsNotUsed(t *testing.T) {
 	now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-	pg := newPage(t, &cloudServer{jsonBody: `{}`}, "test-license", func(b *Builder) {
-		b.setClock(func() time.Time { return now })
-	})
-	pg.request(SessionIDEvidence, "page-a")
-	kept := pg.cs.lastForm.Get("transaction")
-	now = now.Add(TransactionLifetime)
-	pg.request(SessionIDEvidence, "page-a", HumanConfidenceEvidence, "sealed")
-	if got := pg.cs.lastForm.Get("transaction"); got == kept {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil,
+		func(b *Builder) { b.setClock(func() time.Time { return now }) })
+	page := r.page()
+	now = now.Add(transactionLifetime)
+	fd := r.send(HumanConfidenceEvidence, "sealed", PageEvidence, page.ID())
+	if r.cs.lastForm.Has("transaction") {
 		t.Error("an expired transaction was used")
+	}
+	wantSealed(t, fd, "Medium", "", msgNoTransaction)
+}
+
+// The oldest page is let go when the store is full, so a new page always
+// gets a transaction.
+func TestTheOldestPageIsLetGoWhenTheStoreIsFull(t *testing.T) {
+	var kept transactions
+	now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	oldest, err := kept.issue(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest HumanConfidencePage
+	for i := 0; i < maxTransactions; i++ {
+		if newest, err = kept.issue(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(kept.kept) != maxTransactions {
+		t.Errorf("%d are kept, want %d", len(kept.kept), maxTransactions)
+	}
+	if _, ok := kept.take(oldest.ID(), now); ok {
+		t.Error("the oldest page was kept")
+	}
+	if got, ok := kept.take(newest.ID(), now); !ok || got != newest.transaction {
+		t.Error("the newest page got no transaction")
+	}
+}
+
+// The script address carries the transaction, and formatting a page shows
+// only its id.
+func TestTheScriptURLCarriesTheTransactionAndFormattingDoesNot(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	page := r.page()
+	got := page.ScriptURL("https://cloud.example.test/api/v4/", "a key/x")
+	want := "https://cloud.example.test/api/v4/a%20key%2Fx.js?transaction=" +
+		page.transaction
+	if got != want {
+		t.Errorf("ScriptURL is %q, want %q", got, want)
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		shown := fmt.Sprintf(verb, page)
+		if !strings.Contains(shown, page.ID()) || strings.Contains(shown, page.transaction) {
+			t.Errorf("%s shows %q", verb, shown)
+		}
 	}
 }
 
@@ -208,68 +160,36 @@ func TestAnExpiredTransactionIsNotUsed(t *testing.T) {
 // in its answer.
 func TestNoMessageHoldsTheSealedResultTheTransactionOrTheLicenseKey(t *testing.T) {
 	const license, sealed = "license-key-0123456789", "sealed-result-ABCDEFGH"
-	cs := &cloudServer{jsonBody: `{}`}
+	cs := &cloudServer{}
 	var log bytes.Buffer
-	pg := newPage(t, cs, license, func(b *Builder) {
+	r := newRedeemer(t, cs, license, nil, func(b *Builder) {
 		b.SetLogger(slog.New(slog.NewTextHandler(&log, nil)))
 	})
-	pg.request(SessionIDEvidence, "page-a")
-	transaction := cs.lastForm.Get("transaction")
-	echo := " " + license + " " + sealed + " " + transaction + " "
-	secrets := []string{license, sealed, transaction,
-		license[len(license)-4:], sealed[len(sealed)-6:], transaction[len(transaction)-6:]}
-	check := func(what, text string) {
-		t.Helper()
-		for _, secret := range secrets {
-			if strings.Contains(text, secret) {
-				t.Errorf("%s holds %q: %s", what, secret, text)
+	for _, errorsList := range []bool{false, true} {
+		page := r.page()
+		echo := " " + license + " " + sealed + " " + page.transaction + " "
+		secrets := []string{license, sealed, page.transaction,
+			license[len(license)-4:], sealed[len(sealed)-6:],
+			page.transaction[len(page.transaction)-6:]}
+		if errorsList {
+			cs.jsonStatus, cs.jsonBody = 0, fmt.Sprintf(`{"errors":[%q]}`, echo)
+		} else {
+			cs.jsonStatus = http.StatusInternalServerError
+			cs.jsonBody = fmt.Sprintf(`{"warnings":[%q],"detail":%q}`, echo, echo)
+		}
+		fd := r.p.CreateFlowData()
+		fd.AddEvidence(HumanConfidenceEvidence, sealed)
+		fd.AddEvidence(PageEvidence, page.ID())
+		err := processAndRead(fd)
+		if err == nil {
+			t.Fatal("a failed request gave no error")
+		}
+		for _, text := range []string{err.Error(), log.String()} {
+			for _, secret := range secrets {
+				if strings.Contains(text, secret) {
+					t.Errorf("errors list %v: %q holds %q", errorsList, text, secret)
+				}
 			}
 		}
-	}
-
-	cs.jsonStatus = http.StatusInternalServerError
-	cs.jsonBody = fmt.Sprintf(`{"warnings":[%q],"detail":%q}`, echo, echo)
-	fd := pg.p.CreateFlowData()
-	fd.AddEvidence(SessionIDEvidence, "page-a")
-	fd.AddEvidence(HumanConfidenceEvidence, sealed)
-	err := processAndRead(fd)
-	if err == nil {
-		t.Fatal("a failed request gave no error")
-	}
-	check("the error", err.Error())
-	check("the log", log.String())
-
-	// Another page, whose transaction the errors list echoes with the rest.
-	cs.jsonStatus = 0
-	cs.jsonBody = `{}`
-	pg.request(SessionIDEvidence, "page-b")
-	transaction = cs.lastForm.Get("transaction")
-	secrets = append(secrets, transaction, transaction[len(transaction)-6:])
-	echo = " " + license + " " + sealed + " " + transaction + " "
-	cs.jsonBody = fmt.Sprintf(`{"errors":[%q]}`, echo)
-	fd = pg.p.CreateFlowData()
-	fd.AddEvidence(SessionIDEvidence, "page-b")
-	fd.AddEvidence(HumanConfidenceEvidence, sealed)
-	if err := processAndRead(fd); err == nil {
-		t.Fatal("an errors list gave no error")
-	} else {
-		check("the errors list's error", err.Error())
-	}
-}
-
-// Once as many pages as can be kept have transactions, a new page gets none
-// until expired ones make room.
-func TestTheKeptTransactionsAreBounded(t *testing.T) {
-	var kept transactions
-	now := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-	kept.kept = make(map[string]keptTransaction, maxTransactions)
-	for i := 0; i < maxTransactions; i++ {
-		kept.kept[fmt.Sprint("page-", i)] = keptTransaction{"t", now.Add(time.Minute)}
-	}
-	if _, ok := kept.forPage("new", now); ok {
-		t.Error("a new page got a transaction past the limit")
-	}
-	if value, ok := kept.forPage("new", now.Add(2*time.Minute)); !ok || value == "" {
-		t.Error("expired transactions did not make room")
 	}
 }

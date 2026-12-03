@@ -28,14 +28,16 @@
 //
 //  1. Passive. This server processes the visitor's request headers and IP
 //     address, and reads the two Properties.
-//  2. Active. The page loads the 51Degrees client script. When the script
-//     completes, HumanConfidenceSource is Active and HumanConfidence holds
-//     a sealed result the browser can't read.
+//  2. Active. The page loads the 51Degrees client script from the address
+//     this server gave it, which carries the page's transaction. When the
+//     script completes, HumanConfidenceSource is Active and HumanConfidence
+//     holds a sealed result the browser can't read.
 //  3. Redeemed. The page sends the sealed result back to this server as
-//     humanconfidence. The server processes that request and reads the two
-//     Properties again. The Cloud Request Engine, a flow element in the
-//     Pipeline, redeems the sealed result with the License Key, so this
-//     server never redeems anything itself, and the License Key stays on it.
+//     humanconfidence, with its page id as humanconfidencepage. The server
+//     processes that request and reads the two Properties again. The Cloud
+//     Request Engine, a flow element in the Pipeline, redeems the sealed
+//     result with the License Key and the page's transaction, so this server
+//     never redeems anything itself, and the License Key stays on it.
 //
 // Environment variables
 //
@@ -115,6 +117,7 @@ type example struct {
 	http.Handler
 	cfg      config
 	pipeline core.Pipeline
+	cre      *requestengine.CloudRequestEngine
 	notice   string
 }
 
@@ -140,7 +143,7 @@ func newExample(cfg config, client *http.Client, console io.Writer) (*example, e
 		cre.Close()
 		return nil, err
 	}
-	e := &example{cfg: cfg, pipeline: pipeline}
+	e := &example{cfg: cfg, pipeline: pipeline, cre: cre}
 	products, err := cre.PublicProperties()
 	switch {
 	case err != nil:
@@ -175,12 +178,20 @@ func hasHumanConfidence(products map[string]requestengine.ProductMeta) bool {
 	return false
 }
 
-// servePage serves the page with the Resource Key and the API base. The
-// page must never come from a cache, as each load runs the tests.
+// servePage serves the page with a page id and transaction of its own,
+// which the Cloud Request Engine issues and keeps. The page loads the client
+// script from the page's script address, which carries the transaction, and
+// sends the id back beside its sealed result. The page must never come from
+// a cache, as each load runs the tests and needs a new transaction.
 func (e *example) servePage(w http.ResponseWriter, r *http.Request) {
+	hcPage, err := e.cre.HumanConfidencePage()
+	if err != nil {
+		http.Error(w, "no page id could be made", http.StatusInternalServerError)
+		return
+	}
 	body := strings.NewReplacer(
-		"__RESOURCE__", e.cfg.Resource,
-		"__API__", e.cfg.API,
+		"__SCRIPT__", hcPage.ScriptURL(e.cfg.API, e.cfg.Resource),
+		"__PAGE__", hcPage.ID(),
 		"__NOTICE__", e.notice).Replace(page)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -189,23 +200,25 @@ func (e *example) servePage(w http.ResponseWriter, r *http.Request) {
 
 // passive reads the two Properties for the visitor's request alone.
 func (e *example) passive(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, e.read(r, ""))
+	writeJSON(w, e.read(r, "", ""))
 }
 
 // redeem reads the two Properties for a request that carries the sealed
-// result the page sent as humanconfidence. The Cloud Request Engine redeems
-// it.
+// result the page sent as humanconfidence, with its page id as
+// humanconfidencepage. The Cloud Request Engine redeems it.
 func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, e.read(r, r.FormValue("humanconfidence")))
+	writeJSON(w, e.read(r, r.FormValue("humanconfidence"),
+		r.FormValue("humanconfidencepage")))
 }
 
 // read processes the visitor's request and gives what the page shows for
 // the two Properties. Only the request headers the cloud lists in its
 // Evidence keys are passed on, so headers such as Authorization stay on this
-// server. A sealed result goes in as the Evidence query.humanconfidence,
-// which is what the web integration makes of the page's humanconfidence
-// parameter.
-func (e *example) read(r *http.Request, sealed string) reading {
+// server. A sealed result goes in as the Evidence query.humanconfidence, and
+// the page id as query.humanconfidencepage, which is what the web
+// integration makes of the page's humanconfidence and humanconfidencepage
+// parameters.
+func (e *example) read(r *http.Request, sealed, pageID string) reading {
 	fd := e.pipeline.CreateFlowData()
 	filter := e.pipeline.EvidenceKeyFilter()
 	for name, values := range r.Header {
@@ -220,6 +233,7 @@ func (e *example) read(r *http.Request, sealed string) reading {
 	}
 	if sealed != "" {
 		fd.AddEvidence(requestengine.HumanConfidenceEvidence, sealed)
+		fd.AddEvidence(requestengine.PageEvidence, pageID)
 	}
 	// A failed request to the cloud is an error here. The two Properties
 	// are read all the same, as the Pipeline gives them where it can.

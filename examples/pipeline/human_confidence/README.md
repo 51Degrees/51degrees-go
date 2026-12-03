@@ -16,25 +16,29 @@ Pipeline gives where one has no value.
 1. **Passive.** The server processes the visitor's request headers (only
    those the cloud lists in its `evidencekeys`) and IP address through its
    Pipeline, and reads the two Properties.
-2. **Active.** The page loads the 51Degrees client script. When the script
+2. **Active.** The server gives each page it serves an id and a
+   transaction, which the Cloud Request Engine issues and keeps
+   (`HumanConfidencePage`). The page loads the 51Degrees client script from
+   the page's script address, which carries the transaction. When the script
    completes, `HumanConfidenceSource` is `Active` and `HumanConfidence`
    holds a sealed result. The browser can't read it or change it.
 3. **Read with the sealed result.** The page sends the sealed result back to
-   the server as `humanconfidence`, which the server adds as the Evidence
-   `query.humanconfidence`, and the server reads the two Properties again.
-   The Cloud Request Engine redeems the sealed result in the request it
-   already makes, with the account's License Key, so the server never
-   redeems anything itself. `HumanConfidenceSource` is `Active`, and
-   `HumanConfidence` is the redeemed Value. A sealed result redeems once,
-   within ten seconds. Where it can't be redeemed, for any reason,
-   `HumanConfidence` is `Medium`. The page then offers to send the same
-   sealed result again, which gives `Medium`, because it has been redeemed.
+   the server as `humanconfidence`, with its page id as
+   `humanconfidencepage`, which the server adds as the Evidence
+   `query.humanconfidence` and `query.humanconfidencepage`, and the server
+   reads the two Properties again. The Cloud Request Engine redeems the
+   sealed result in the request it already makes, with the account's
+   License Key and the transaction it kept for the page, so the server never
+   redeems anything itself. `HumanConfidenceSource` is the source the cloud
+   gives, `Active` here, and `HumanConfidence` is the redeemed Value. A
+   sealed result redeems once, within ten seconds. Where it can't be
+   redeemed, for any reason, `HumanConfidence` is `Medium` and
+   `HumanConfidenceSource` has no value, with a message that says why. The
+   page then offers to send the same sealed result again, which gives
+   `Medium`, because the page's transaction has been used.
 
-The Cloud Request Engine binds a page's sealed result to a transaction it
-keeps for the page, when the page's requests go through the Pipeline with a
-session id. This page loads the cloud's script itself, so its sealed result
-is made with no transaction, and the Cloud Request Engine redeems it with
-none.
+The transaction is kept in the server process that served the page, so the
+request with the sealed result has to reach that process.
 
 The client script reports complete only after the browser tests have run
 and one more request has answered, so the second row fills a few seconds
@@ -116,11 +120,12 @@ browser that has run the tests, so these tests don't check it.
 1. The first row shows `Passive` and a level.
 2. After a few seconds, the second row shows `Active` and a sealed result.
 3. The third row shows `Active` and the redeemed Value.
-4. **Send the same sealed result again** shows `Active, Medium`.
+4. **Send the same sealed result again** shows that no transaction is kept
+   for the page, and `Medium`.
 
 Results vary by browser and device. A sealed result sent more than ten
-seconds after the tests gives `Medium`. Without a License Key, the third row
-shows `Medium`.
+seconds after the tests gives `Medium`, and says it expired. Without a
+License Key, the third row shows `Medium`, and says so.
 
 If the second row stays `Passive`, the browser tests didn't run. The cloud
 you're using may not have the tests yet, or the Resource Key may not

@@ -33,14 +33,14 @@
 // there, so redeeming makes no request of its own and uses no other
 // endpoint. A consumer never redeems a sealed result itself.
 //
-// The engine has the Cloud Request Engine issue a transaction for each page,
-// keyed by the page's session id from the Sequence Element, and send it on the
-// page's requests, so the cloud service binds the sealed result to it. The
-// sealed result is redeemed with the same transaction, once. A request with
-// no session id, or from a page whose transaction was used or has expired,
-// gives Medium.
+// A sealed result redeems only with the transaction the Cloud Request
+// Engine issued for its page. The server gets a page's id and script
+// address from CloudRequestEngine.HumanConfidencePage, the page loads the
+// client script from that address, and sends the id back beside its sealed
+// result as humanconfidencepage. A sealed result with no transaction kept
+// for its page gives Medium, and no HumanConfidenceSource.
 //
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md
 package humanconfidence
 
 import (
@@ -63,16 +63,19 @@ const (
 	HumanConfidenceSource = "HumanConfidenceSource"
 )
 
-// Active is the HumanConfidenceSource of every request that carries a sealed
-// result, redeemed or not, because the cloud service seals only an Active
-// Value.
-const Active = "Active"
+// The values HumanConfidenceSource can have: Passive where HumanConfidence
+// was worked out from the request alone, and Active where the browser tests
+// ran too.
+const (
+	Passive = "Passive"
+	Active  = "Active"
+)
 
 // NotRedeemed is the HumanConfidence of a request whose sealed result was not
 // redeemed. Human Confidence can't be worked out from a sealed result that
 // didn't redeem, so it is never High or Low.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
-const NotRedeemed = "Medium"
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+const NotRedeemed = requestengine.NotRedeemed
 
 // Engine is the Human Confidence Engine. Add it after the Cloud Request
 // Engine, and after any Derived Property Element, whose Element Data it
@@ -84,7 +87,8 @@ type Engine struct {
 // New creates the engine. A nil logger leaves the default.
 func New(logger *slog.Logger) *Engine {
 	e := &Engine{BaseElement: core.NewBaseElement(derivedproperty.DataKey,
-		core.NewWhitelistFilter(requestengine.HumanConfidenceEvidence), logger)}
+		core.NewWhitelistFilter(requestengine.HumanConfidenceEvidence,
+			requestengine.PageEvidence), logger)}
 	text := reflect.TypeOf(engines.AspectPropertyValue[string]{})
 	e.SetProperties([]core.PropertyMetadata{
 		{Name: HumanConfidence, Element: e, Type: text, Available: true,
@@ -102,17 +106,13 @@ func Factory(_ map[string]any, logger *slog.Logger) (core.FlowElement, error) {
 }
 
 // OnPipelineAdded refuses a Pipeline whose Cloud Request Engine runs after
-// this engine, because the engine reads that engine's answer. Otherwise it
-// has the Cloud Request Engine keep a transaction for each page, which a
-// sealed result needs to be redeemed. A Pipeline with no Cloud Request Engine
-// is allowed, and gives Medium for every sealed result.
+// this engine, because the engine reads that engine's answer. A Pipeline
+// with no Cloud Request Engine is allowed, and gives Medium for every sealed
+// result.
 func (e *Engine) OnPipelineAdded(p core.Pipeline) error {
 	if requestEngineAfter(p.FlowElements(), e) {
 		return core.NewConfigurationError("the Human Confidence Engine needs "+
 			"the Cloud Request Engine added to the Pipeline before it", nil)
-	}
-	if cre, ok := p.GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine); ok {
-		cre.KeepHumanConfidenceTransactions()
 	}
 	return e.BaseElement.OnPipelineAdded(p)
 }
@@ -156,23 +156,25 @@ func holds(el core.FlowElement, e *Engine) bool {
 }
 
 // Process gives the two Properties. On a request that carries a sealed
-// result it gives HumanConfidenceSource Active and HumanConfidence the
-// redeemed Value, or Medium where the result was not redeemed, in place of
-// any value another element gave. On any other request it gives each of the
-// two that the answer's derived member holds, with the reason where it is
-// null, unless a Derived Property Element has given it already. Where the
-// answer leaves one out, or the request failed, it gives no value with the
-// reason Missing Properties gives. It returns no error of its own where a
-// sealed result was not redeemed, so a read of either Property never fails
-// for that reason. A failed request is still recorded once as the Cloud
-// Request Engine's error.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#when-humanconfidence-arrives-sealed
-// and https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#what-a-consumer-reads
+// result it gives what requestengine.SealedHumanConfidence gives: the
+// redeemed Value and its source, or Medium and no source with the reason,
+// in place of any value another element gave. On any other request it gives
+// each of the two that the answer's derived member holds, with the reason
+// where it is null, unless a Derived Property Element has given it already.
+// A HumanConfidence other than High, Medium or Low, such as Unknown or a
+// sealed result, counts as left out. Where the answer leaves one out, or the
+// request failed, it gives no value with the reason Missing Properties
+// gives. It returns no error of its own where a sealed result was not
+// redeemed, so a read of either Property never fails for that reason. A
+// failed request is still recorded once as the Cloud Request Engine's
+// error.
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#when-humanconfidence-arrives-sealed
+// and https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#what-a-consumer-reads
 func (e *Engine) Process(fd core.FlowData) error {
-	if requestengine.CarriesSealedResult(fd) {
+	if value, source, sealed := requestengine.SealedHumanConfidence(fd); sealed {
 		return set(fd, map[string]engines.AspectPropertyValue[string]{
-			HumanConfidence:       engines.NewAspectPropertyValue(redeemed(fd)),
-			HumanConfidenceSource: engines.NewAspectPropertyValue(Active),
+			HumanConfidence:       engines.NewAspectPropertyValue(value),
+			HumanConfidenceSource: source,
 		}, true)
 	}
 	data, err := fd.Get(requestengine.DataKey)
@@ -224,38 +226,6 @@ func set(fd core.FlowData, values map[string]engines.AspectPropertyValue[string]
 	return nil
 }
 
-// redeemed gives the Value the answer redeemed the sealed result to, or
-// Medium where there is no such Value: with no Cloud Request Engine or no
-// License Key, with no transaction kept for the page, with no answer, as in a
-// recovery period or after a failed request, or with an answer whose derived
-// member gives anything other than High, Medium or Low.
-func redeemed(fd core.FlowData) string {
-	cre, ok := fd.Pipeline().GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine)
-	if !ok || !cre.HasLicenseKey() {
-		return NotRedeemed
-	}
-	data, err := fd.Get(requestengine.DataKey)
-	if err != nil {
-		return NotRedeemed
-	}
-	if crd, ok := data.(*requestengine.CloudRequestData); !ok || !crd.RedeemsHumanConfidence() {
-		return NotRedeemed
-	}
-	derived, ok := answerDerived(fd)
-	if !ok {
-		return NotRedeemed
-	}
-	var value string
-	if json.Unmarshal(derived["humanconfidence"], &value) != nil {
-		return NotRedeemed
-	}
-	switch value {
-	case "High", "Medium", "Low":
-		return value
-	}
-	return NotRedeemed
-}
-
 // answerDerived gives the derived member of the Cloud Request Engine's answer
 // for fd, with its keys in lower case, or false where there is no answer or
 // no such member. It waits for the request.
@@ -289,6 +259,9 @@ func propertyValue(derived map[string]json.RawMessage, name string) (engines.Asp
 	}
 	var value string
 	if string(raw) != "null" && json.Unmarshal(raw, &value) == nil {
+		if name == "humanconfidence" && !requestengine.IsHumanConfidenceValue(value) {
+			return engines.AspectPropertyValue[string]{}, false
+		}
 		return engines.NewAspectPropertyValue(value), true
 	}
 	reason := "This property has no value in the cloud response."

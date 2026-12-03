@@ -82,9 +82,10 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
 <script>
 (function () {
   "use strict";
-  var RESOURCE = "__RESOURCE__";
-  // The cloud API base ending in /api/v4/, as the server read it.
-  var API = "__API__";
+  // The client script's address, which carries this page's transaction,
+  // and the page's id, both from the server.
+  var SCRIPT = "__SCRIPT__";
+  var PAGE = "__PAGE__";
 
   var PASS = "c-eg-status c-eg-status--pass";
   var FAIL = "c-eg-status c-eg-status--fail";
@@ -123,12 +124,14 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
     .then(function (reading) { showReading("passive", reading); })
     .catch(function (error) { show("passive-level", String(error), FAIL); });
 
-  // Step 3. The page sends the sealed result back as humanconfidence, and
-  // the server reads the two Properties for that request. Its Cloud Request
-  // Engine redeems the sealed result with the License Key.
+  // Step 3. The page sends the sealed result back as humanconfidence, with
+  // its page id as humanconfidencepage, and the server reads the two
+  // Properties for that request. Its Cloud Request Engine redeems the sealed
+  // result with the License Key and the transaction it kept for the page.
   function redeem(value) {
     var body = new URLSearchParams();
     body.set("humanconfidence", value);
+    body.set("humanconfidencepage", PAGE);
     return fetch("redeem", { method: "POST", body: body })
       .then(function (r) { return r.json(); });
   }
@@ -137,7 +140,7 @@ body { font-family: sans-serif; margin: 2rem; color: #222; }
   // and calls back through its complete function with the final result.
   var script = document.createElement("script");
   script.async = true;
-  script.src = API + RESOURCE + ".js";
+  script.src = SCRIPT;
   script.onerror = function () {
     show("active-source", "the 51Degrees script didn't load", FAIL);
   };

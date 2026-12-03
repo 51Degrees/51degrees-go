@@ -45,11 +45,13 @@ const (
 
 // fakeCloud stands in for the cloud. It answers the calls the Cloud Request
 // Engine makes and keeps what it was sent. Its JSON call answers a sealed
-// result as the cloud does: 200 for every status, with HumanConfidenceSource
-// Active, and HumanConfidence the sealed Value on success and Medium on any
-// other status. A sealed result named sealed-<Value> redeems once and is
-// replayed after that. sealed-expired and sealed-unconfirmed give those
-// statuses, and anything else is unreadable.
+// result as the cloud does: 200 for every status. On success it gives the
+// sealed Value and HumanConfidenceSource Active. On any other status it
+// gives Medium, and HumanConfidenceSource null with the reason for the
+// status. A sealed result named sealed-<Value> redeems once, and only with
+// the License Key and a transaction, and is replayed after that.
+// sealed-expired and sealed-unconfirmed give those statuses, and anything
+// else is unreadable.
 type fakeCloud struct {
 	server      *httptest.Server
 	properties  []string
@@ -119,8 +121,16 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 			io.WriteString(w, cloud.passiveBody)
 			return
 		}
-		io.WriteString(w, `{"derived":{"humanconfidencesource":"Active",`+
-			`"humanconfidence":"`+cloud.redeem(sealed, r.PostForm.Get("license"))+`"}}`)
+		value, outcome := cloud.redeem(sealed, r.PostForm.Get("license"),
+			r.PostForm.Get("transaction"))
+		if outcome == "success" {
+			io.WriteString(w, `{"derived":{"humanconfidencesource":"Active",`+
+				`"humanconfidence":"`+value+`"}}`)
+			return
+		}
+		io.WriteString(w, `{"derived":{"humanconfidence":"Medium",`+
+			`"humanconfidencesource":null,"humanconfidencesourcenullreason":"`+
+			statusReasons[outcome]+`"}}`)
 	})
 	mux.HandleFunc("/api/v4/hc/redeem", func(w http.ResponseWriter, r *http.Request) {
 		cloud.mu.Lock()
@@ -133,24 +143,35 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 	return cloud
 }
 
-// redeem gives the Value the cloud gives for sealed, which needs the
-// License Key.
-func (c *fakeCloud) redeem(sealed, license string) string {
+// statusReasons are the cloud's null reasons for HumanConfidenceSource for
+// each status but success.
+var statusReasons = map[string]string{
+	"expired":     "No value: the sealed result expired. Redeem it within 10 seconds of it being made.",
+	"replayed":    "No value: the sealed result was replayed. Each one redeems once, so get a new one from the page.",
+	"unreadable":  "No value: the sealed result was unreadable. Send it exactly as the page received it, with its transaction.",
+	"unconfirmed": "No value: the redemption was unconfirmed. Try again.",
+}
+
+// redeem gives the Value and status the cloud gives for sealed, which needs
+// the License Key and a transaction.
+func (c *fakeCloud) redeem(sealed, license, transaction string) (string, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	level, ok := strings.CutPrefix(sealed, "sealed-")
-	if !ok || license != testLicense {
-		return "Medium" // unreadable
+	if !ok || license != testLicense || transaction == "" {
+		return "Medium", "unreadable"
 	}
 	switch level {
 	case "High", "Medium", "Low":
 		if c.redeemed[sealed] {
-			return "Medium" // replayed
+			return "Medium", "replayed"
 		}
 		c.redeemed[sealed] = true
-		return level
+		return level, "success"
+	case "expired", "unconfirmed":
+		return "Medium", level
 	}
-	return "Medium" // expired, unconfirmed
+	return "Medium", "unreadable"
 }
 
 func (c *fakeCloud) config() config {
@@ -200,11 +221,13 @@ func TestPageHasKeysAndNoStore(t *testing.T) {
 	if response.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control is %q", response.Header.Get("Cache-Control"))
 	}
-	if !strings.Contains(body, `"`+testResource+`"`) ||
-		!strings.Contains(body, `"`+cloud.config().API+`"`) {
-		t.Error("the page lacks the Resource Key or the API base")
+	if !strings.Contains(body, `"`+cloud.config().API+testResource+`.js?transaction=`) {
+		t.Error("the page lacks the script address with its transaction")
 	}
-	if strings.Contains(body, "__RESOURCE__") || strings.Contains(body, "__API__") {
+	if pageIDIn(t, body) == "" {
+		t.Error("the page lacks its page id")
+	}
+	if strings.Contains(body, "__SCRIPT__") || strings.Contains(body, "__PAGE__") {
 		t.Error("the page still has a placeholder")
 	}
 	if strings.Contains(body, testLicense) {
@@ -299,12 +322,42 @@ func TestPassiveAsksForTheHeadersAgainAfterAFailure(t *testing.T) {
 	}
 }
 
-// redeemAnswer posts a sealed result to /redeem as the page does, and
-// decodes what comes back.
+// pageIDRE finds the page id the server put in the page.
+var pageIDRE = regexp.MustCompile(`var PAGE = "([A-Za-z0-9_-]*)";`)
+
+// pageIDIn gives the page id in a page's body.
+func pageIDIn(t *testing.T, body string) string {
+	t.Helper()
+	m := pageIDRE.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("the page holds no page id")
+	}
+	return m[1]
+}
+
+// openPage loads the page, as the browser does, and gives its page id.
+func openPage(t *testing.T, example *httptest.Server) string {
+	t.Helper()
+	response, err := http.Get(example.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pageIDIn(t, readBody(t, response))
+}
+
+// redeemAnswer opens a page, posts a sealed result with its page id to
+// /redeem as the page does, and decodes what comes back.
 func redeemAnswer(t *testing.T, example *httptest.Server, sealed string) reading {
 	t.Helper()
+	return redeemFrom(t, example, openPage(t, example), sealed)
+}
+
+// redeemFrom posts a sealed result with the page id to /redeem, and decodes
+// what comes back.
+func redeemFrom(t *testing.T, example *httptest.Server, pageID, sealed string) reading {
+	t.Helper()
 	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"humanconfidence": {sealed}})
+		url.Values{"humanconfidence": {sealed}, "humanconfidencepage": {pageID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,47 +370,56 @@ func redeemAnswer(t *testing.T, example *httptest.Server, sealed string) reading
 
 var active = cell{"Active", "pass"}
 
+// notRedeemed is what the page shows where a sealed result wasn't
+// redeemed: the reason in the source cell, and Medium.
+func notRedeemed(reason string) reading {
+	return reading{cell{reason, "none"}, cell{"Medium", "part"}}
+}
+
 // The cloud answers every status with 200 through the JSON call, and with
 // Medium for every one but success. The page is shown the two Properties.
 func TestRedeemShowsTheTwoProperties(t *testing.T) {
 	for _, test := range []struct {
 		sealed string
-		want   cell
+		want   reading
 	}{
-		{"sealed-High", cell{"High", "pass"}},
-		{"sealed-Low", cell{"Low", "fail"}},
-		{"sealed-Medium", cell{"Medium", "part"}},
-		{"sealed-expired", cell{"Medium", "part"}},
-		{"sealed-unconfirmed", cell{"Medium", "part"}},
-		{"not a sealed result", cell{"Medium", "part"}},
+		{"sealed-High", reading{active, cell{"High", "pass"}}},
+		{"sealed-Low", reading{active, cell{"Low", "fail"}}},
+		{"sealed-Medium", reading{active, cell{"Medium", "part"}}},
+		{"sealed-expired", notRedeemed(statusReasons["expired"])},
+		{"sealed-unconfirmed", notRedeemed(statusReasons["unconfirmed"])},
+		{"not a sealed result", notRedeemed(statusReasons["unreadable"])},
 	} {
 		cloud := newFakeCloud(t, "HumanConfidence")
 		example := startExample(t, cloud)
-		want := reading{active, test.want}
+		want := test.want
 		if got := redeemAnswer(t, example, test.sealed); got != want {
 			t.Errorf("%s shows %+v, want %+v", test.sealed, got, want)
 		}
 	}
 }
 
-// The second time a sealed result is sent it is replayed, so the Pipeline
-// gives Medium.
+// The page's id works once, so sending the same sealed result again from
+// the page gives Medium, and says no transaction is kept for the page.
 func TestRedeemTwiceGivesMedium(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
-	if got := redeemAnswer(t, example, "sealed-High"); got != (reading{active, cell{"High", "pass"}}) {
+	pageID := openPage(t, example)
+	if got := redeemFrom(t, example, pageID, "sealed-High"); got != (reading{active, cell{"High", "pass"}}) {
 		t.Errorf("the first time shows %+v", got)
 	}
-	if got := redeemAnswer(t, example, "sealed-High"); got != (reading{active, cell{"Medium", "part"}}) {
+	if got := redeemFrom(t, example, pageID, "sealed-High"); got != notRedeemed(msgNoTransaction) {
 		t.Errorf("the second time shows %+v", got)
 	}
 }
 
+const msgNoTransaction = "No value: no transaction is kept for this page. " +
+	"Send the sealed result once, with its page id, to the server that served the page."
+
 // The example never redeems a sealed result itself. It adds it to the Flow
 // Data as Evidence, and the Cloud Request Engine sends it in the JSON call
-// with the License Key, so nothing calls hc/redeem. The page loads the
-// cloud's script itself, so the Cloud Request Engine keeps no transaction
-// for it, and the sealed result, made with none, goes with none.
+// with the License Key and the transaction it kept for the page, so nothing
+// calls hc/redeem. The page id is never sent to the cloud.
 func TestTheCloudRequestEngineRedeems(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
@@ -372,8 +434,8 @@ func TestTheCloudRequestEngineRedeems(t *testing.T) {
 		t.Errorf("the JSON call did not carry the sealed result and the License Key, %v",
 			cloud.evidence)
 	}
-	if cloud.evidence.Has("transaction") {
-		t.Errorf("the JSON call carried transaction %q", cloud.evidence.Get("transaction"))
+	if cloud.evidence.Get("transaction") == "" || cloud.evidence.Has("humanconfidencepage") {
+		t.Errorf("the JSON call carried no transaction, or the page id, %v", cloud.evidence)
 	}
 }
 
@@ -382,18 +444,20 @@ func TestRedeemWithoutALicenseKeyGivesMedium(t *testing.T) {
 	cfg := cloud.config()
 	cfg.License = ""
 	example := startExampleWith(t, cloud, cfg)
-	if got := redeemAnswer(t, example, "sealed-High"); got != (reading{active, cell{"Medium", "part"}}) {
+	if got := redeemAnswer(t, example, "sealed-High"); got != notRedeemed("No value: the Cloud "+
+		"Request Engine has no License Key. Give it a License Key valid for Human Confidence.") {
 		t.Errorf("redeeming with no License Key shows %+v", got)
 	}
 }
 
-// A JSON call that fails still gives Medium and Active, as the Human
+// A JSON call that fails still gives Medium, and the reason, as the Human
 // Confidence Engine does for any sealed result that wasn't redeemed.
 func TestRedeemWhenTheCloudFailsGivesMedium(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	cloud.jsonStatus, cloud.jsonBody = http.StatusInternalServerError, `{"error":"broken"}`
 	example := startExample(t, cloud)
-	if got := redeemAnswer(t, example, "sealed-High"); got != (reading{active, cell{"Medium", "part"}}) {
+	if got := redeemAnswer(t, example, "sealed-High"); got != notRedeemed("No value: the request "+
+		"to the remote server failed or timed out. Check the connection to the remote server and try again.") {
 		t.Errorf("a failed call shows %+v", got)
 	}
 }

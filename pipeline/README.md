@@ -155,12 +155,14 @@ browser can't read or change it. The page sends it back to your server as the
 `query.humanconfidence`. Add the Human Confidence Engine
 (`cloud/humanconfidence`) after the Cloud Request Engine, and after any
 Derived Property Element. On a request that carries a sealed result, the
-Cloud Request Engine sends it in its one request, and the engine gives
-HumanConfidenceSource `Active` and HumanConfidence the redeemed Value. Your
-code only reads the two Properties and never redeems anything itself. A
-sealed result redeems once, within 10 seconds, and needs the License Key of
-the same account set on the Cloud Request Engine. Where it isn't redeemed,
-for any reason, HumanConfidence is `Medium`.
+Cloud Request Engine sends it in its one request, and the Human Confidence
+Engine gives HumanConfidence the redeemed Value and HumanConfidenceSource
+the source the cloud service gives. Your code only reads the two Properties
+and never redeems anything itself. A sealed result redeems once, within 10
+seconds, and needs the License Key of the same account set on the Cloud
+Request Engine. Where it isn't redeemed, for any reason, HumanConfidence is
+`Medium` and HumanConfidenceSource has no value, with a message that says
+why.
 
 A page whose request names HumanConfidence also gets the browser tests, so the
 client script's complete handlers run later than they otherwise would, by the
@@ -177,24 +179,26 @@ browser tests to run. Otherwise HumanConfidenceSource stays `Passive`.
 | `worker-src` | `blob:` |
 
 Each sealed result is bound to the page that asked for it by a transaction.
-The Cloud Request Engine issues one for each page, keeps it on your server,
-and sends it on every request the page makes, so the cloud service binds the
-page's sealed result to it. It sends it once more to redeem that sealed
-result, and then forgets it. A page is known by its session id, which the
-Sequence Element gives it (`web.AssemblePipeline` adds that element) and the
-client script sends with every request. A transaction is kept for 30 minutes,
-and your code never sees it. Where no transaction is kept for a request, as
-for a page that loads the cloud service's script itself, the sealed result
-is sent with none, and the cloud service redeems one made with none.
+When your server serves a page, it asks the Cloud Request Engine for a
+`HumanConfidencePage`, which holds a new page id and a transaction the engine
+keeps. The page loads the client script from the page's `ScriptURL`, which
+carries the transaction, and sends the page's `ID` back beside its sealed
+result as the `humanconfidencepage` parameter, the Evidence
+`query.humanconfidencepage`. The engine redeems with the transaction it kept
+for that page, once, and then lets it go. A transaction is kept for 10
+minutes, for at most 10,000 pages, the oldest let go first, and your code
+never reads it. A sealed result with no transaction kept for its page isn't
+sent, and isn't redeemed. The transactions are kept in the process that
+served the page, so the request with the sealed result has to reach it. See
+the Human Confidence example in `examples/pipeline/human_confidence`.
 
 No error or log entry the Cloud Request Engine writes holds the License Key,
-a sealed result or a transaction, in whole or in part.
+a sealed result or a transaction, in whole or in part. The engine never
+follows a redirect.
 
 The engine follows the
-[Human Confidence](https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md)
-specification's draft, except that the draft gives `Medium` where no
-transaction is kept, and the engine sends the sealed result with none, as the
-cloud service allows. `requestengine.RedeemWithoutTransaction` decides that.
+[Human Confidence](https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md)
+specification's draft.
 
 ## Thread safety
 

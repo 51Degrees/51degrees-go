@@ -25,7 +25,7 @@ package humanconfidence_test
 // The tests the specification requires of a package that redeems a sealed
 // Human Confidence result, against a fake of the cloud service's JSON call
 // that answers as the service does.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#required-tests
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#required-tests
 
 import (
 	"bytes"
@@ -55,13 +55,39 @@ const (
 	sealedHigh = "sealed-High-AAAABBBBCCCCDDDD"
 )
 
+// The messages the specification words for each case where a sealed result
+// isn't redeemed.
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+const (
+	msgNothingRedeems         = "No value: nothing in the Pipeline redeems the sealed result. Add a Cloud Request Engine with a License Key valid for Human Confidence, as the package documentation shows."
+	msgNoLicenseKey           = "No value: the Cloud Request Engine has no License Key. Give it a License Key valid for Human Confidence."
+	msgNoTransaction          = "No value: no transaction is kept for this page. Send the sealed result once, with its page id, to the server that served the page."
+	msgNoRequest              = "No value: the Cloud Request Engine made no request, because it is in a recovery period. Try again later."
+	msgRequestFailed          = "No value: the request to the remote server failed or timed out. Check the connection to the remote server and try again."
+	msgNotCovered             = "No value: the License Key does not cover HumanConfidence. Use a License Key valid for Human Confidence."
+	msgNoHumanConfidence      = "No value: the remote server returned no HumanConfidence. Check that the cloud endpoint supports Human Confidence."
+	msgUnknownHumanConfidence = "No value: the remote server returned a HumanConfidence this package does not know. Update the package."
+	msgNoSource               = "No value: the remote server returned a HumanConfidenceSource this package does not know. Update the package."
+)
+
+// The cloud service's null reason for HumanConfidenceSource for each status
+// but success.
+var statusReasons = map[string]string{
+	"expired":     "No value: the sealed result expired. Redeem it within 10 seconds of it being made.",
+	"replayed":    "No value: the sealed result was replayed. Each one redeems once, so get a new one from the page.",
+	"unreadable":  "No value: the sealed result was unreadable. Send it exactly as the page received it, with its transaction.",
+	"unconfirmed": "No value: the redemption was unconfirmed. Try again.",
+}
+
 // fakeCloud stands in for the cloud service's JSON call. A sealed result
 // named sealed-<Value>-... redeems to that Value once, and is replayed after
 // that. sealed-expired-... and sealed-unconfirmed-... give those statuses,
-// and any other sealed result is unreadable. Every answer to a call that
-// holds a sealed result is 200, with HumanConfidence Medium on any status but
-// success and HumanConfidenceSource Active. status and body, where set,
-// replace the answer.
+// and any other sealed result is unreadable. A sealed result redeems only
+// with a transaction: the one madeWith lists for it, or any where it lists
+// none. Every answer to a call that holds a sealed result is 200. A success
+// gives the Value and HumanConfidenceSource Active. Any other status gives
+// Medium, and HumanConfidenceSource null with the reason for the status.
+// status and body, where set, replace the answer.
 type fakeCloud struct {
 	server   *httptest.Server
 	requests atomic.Int64
@@ -73,9 +99,6 @@ type fakeCloud struct {
 	mu       sync.Mutex
 	redeemed map[string]bool
 	forms    []url.Values
-	// madeWith is the transaction each sealed result was made with. A
-	// sealed result redeems only with that transaction, and one that isn't
-	// listed only with none, as the cloud service does.
 	madeWith map[string]string
 }
 
@@ -112,28 +135,39 @@ func (c *fakeCloud) json(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, c.passive)
 		return
 	}
-	io.WriteString(w, `{"derived":{"humanconfidence":"`+c.redeem(sealed, r.PostForm.Get("transaction"))+
-		`","humanconfidencesource":"Active"}}`)
+	value, status := c.redeem(sealed, r.PostForm.Get("transaction"))
+	if status == "success" {
+		io.WriteString(w, `{"derived":{"humanconfidence":"`+value+
+			`","humanconfidencesource":"Active"}}`)
+		return
+	}
+	io.WriteString(w, `{"derived":{"humanconfidence":"Medium",`+
+		`"humanconfidencesource":null,"humanconfidencesourcenullreason":"`+
+		statusReasons[status]+`"}}`)
 }
 
-// redeem gives the Value the service gives for sealed, sent with
+// redeem gives the Value and status the service gives for sealed, sent with
 // transaction.
-func (c *fakeCloud) redeem(sealed, transaction string) string {
+func (c *fakeCloud) redeem(sealed, transaction string) (string, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	parts := strings.SplitN(sealed, "-", 3)
-	if len(parts) < 3 || parts[0] != "sealed" || c.madeWith[sealed] != transaction {
-		return "Medium" // unreadable
+	made, listed := c.madeWith[sealed]
+	if len(parts) < 3 || parts[0] != "sealed" || transaction == "" ||
+		(listed && made != transaction) {
+		return "Medium", "unreadable"
 	}
 	switch parts[1] {
 	case "High", "Medium", "Low":
 		if c.redeemed[sealed] {
-			return "Medium" // replayed
+			return "Medium", "replayed"
 		}
 		c.redeemed[sealed] = true
-		return parts[1]
+		return parts[1], "success"
+	case "expired", "unconfirmed":
+		return "Medium", parts[1]
 	}
-	return "Medium" // expired, unconfirmed
+	return "Medium", "unreadable"
 }
 
 // lastForm is the form of the last call.
@@ -182,8 +216,35 @@ func build(t *testing.T, c *fakeCloud, log io.Writer, setups ...setup) (core.Pip
 	return p, engine
 }
 
-// process processes a request carrying sealed, where it is not empty.
+// newPage issues a page from the Pipeline's Cloud Request Engine, as the
+// server does when it serves the page.
+func newPage(t *testing.T, p core.Pipeline) requestengine.HumanConfidencePage {
+	t.Helper()
+	cre, ok := p.GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine)
+	if !ok {
+		t.Fatal("the Pipeline has no Cloud Request Engine")
+	}
+	page, err := cre.HumanConfidencePage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return page
+}
+
+// process processes a request carrying sealed, where it is not empty, from
+// a page just issued where the Pipeline has a Cloud Request Engine, and the
+// evidence given.
 func process(t *testing.T, p core.Pipeline, sealed string, evidence ...string) core.FlowData {
+	t.Helper()
+	if _, ok := p.GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine); ok && sealed != "" {
+		evidence = append([]string{requestengine.PageEvidence, newPage(t, p).ID()}, evidence...)
+	}
+	return processFrom(t, p, sealed, evidence...)
+}
+
+// processFrom processes a request carrying sealed, where it is not empty,
+// and the evidence given, with no page id of its own.
+func processFrom(t *testing.T, p core.Pipeline, sealed string, evidence ...string) core.FlowData {
 	t.Helper()
 	fd := p.CreateFlowData()
 	if sealed != "" {
@@ -213,14 +274,23 @@ func read(t *testing.T, fd core.FlowData, name string) engines.AspectPropertyVal
 	return value
 }
 
-// want checks both Properties, and that the engine added no error.
-func want(t *testing.T, fd core.FlowData, engine core.FlowElement, level, source string) {
+// want checks both Properties, and that the engine added no error. A source
+// of "" wants HumanConfidenceSource to have no value, with message where
+// one is given.
+func want(t *testing.T, fd core.FlowData, engine core.FlowElement, level, source string, message ...string) {
 	t.Helper()
 	if got, _ := read(t, fd, humanconfidence.HumanConfidence).Value(); got != level {
 		t.Errorf("HumanConfidence is %q, want %q", got, level)
 	}
-	if got, _ := read(t, fd, humanconfidence.HumanConfidenceSource).Value(); got != source {
-		t.Errorf("HumanConfidenceSource is %q, want %q", got, source)
+	got := read(t, fd, humanconfidence.HumanConfidenceSource)
+	text, _ := got.Value()
+	switch {
+	case source != "" && (!got.HasValue() || text != source):
+		t.Errorf("HumanConfidenceSource is %q (%q), want %q", text, got.NoValueMessage(), source)
+	case source == "" && got.HasValue():
+		t.Errorf("HumanConfidenceSource is %q, want no value", text)
+	case source == "" && len(message) > 0 && got.NoValueMessage() != message[0]:
+		t.Errorf("HumanConfidenceSource's message is %q, want %q", got.NoValueMessage(), message[0])
 	}
 	for _, fe := range fd.Errors() {
 		if fe.Element == engine {
@@ -244,47 +314,62 @@ func TestASealedResultThatRedeemsGivesItsValue(t *testing.T) {
 	}
 }
 
-// The service answers a sealed result it does not redeem with 200 and
-// Medium, for each status that is not success.
-func TestEachStatusButSuccessGivesMedium(t *testing.T) {
+// The source is the one the answer gives, Passive or Active, and never one
+// the package makes up.
+func TestTheSourceIsTheAnswers(t *testing.T) {
+	for _, source := range []string{humanconfidence.Passive, humanconfidence.Active} {
+		c := newFakeCloud(t)
+		c.body = `{"derived":{"humanconfidence":"Low","humanconfidencesource":"` + source + `"}}`
+		p, engine := build(t, c, io.Discard)
+		want(t, process(t, p, sealedHigh), engine, "Low", source)
+	}
+}
+
+// The service answers a sealed result it does not redeem with 200, Medium,
+// and HumanConfidenceSource null with its reason for the status, which the
+// package passes on unchanged.
+func TestEachStatusButSuccessGivesMediumAndTheServicesReason(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
 	process(t, p, sealedHigh)
-	for name, sealed := range map[string]string{
+	for status, sealed := range map[string]string{
 		"replayed":    sealedHigh,
 		"expired":     "sealed-expired-x",
 		"unconfirmed": "sealed-unconfirmed-x",
 		"unreadable":  "not a sealed result",
 	} {
-		t.Run(name, func(t *testing.T) {
-			want(t, process(t, p, sealed), engine, "Medium", humanconfidence.Active)
+		t.Run(status, func(t *testing.T) {
+			want(t, process(t, p, sealed), engine, "Medium", "", statusReasons[status])
 		})
 	}
 }
 
-// Each case where the sealed result is not redeemed gives Medium and Active,
-// and the read adds no error of its own.
-func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
+// Each case where the sealed result is not redeemed gives Medium and no
+// source, with the message for the case, and the read adds no error of its
+// own.
+func TestEachCaseNotRedeemedGivesMediumAndSaysWhy(t *testing.T) {
 	answers := map[string]struct {
-		status int
-		body   string
+		status  int
+		body    string
+		message string
 	}{
-		"the request failed":                 {http.StatusInternalServerError, `{"error":"broken"}`},
-		"the service said HC is not covered": {http.StatusOK, `{"errors":["HumanConfidence is not covered by the License Key"]}`},
-		"no derived member":                  {http.StatusOK, `{"device":{"ismobile":true}}`},
-		"derived holds no humanconfidence":   {http.StatusOK, `{"derived":{"humanconfidencesource":"Active"}}`},
-		"humanconfidence is null":            {http.StatusOK, `{"derived":{"humanconfidence":null}}`},
-		"humanconfidence is Unknown":         {http.StatusOK, `{"derived":{"humanconfidence":"Unknown"}}`},
-		"humanconfidence is another word":    {http.StatusOK, `{"derived":{"humanconfidence":"high"}}`},
-		"humanconfidence is not text":        {http.StatusOK, `{"derived":{"humanconfidence":3}}`},
-		"the answer is not JSON":             {http.StatusOK, `High`},
+		"the request failed":                 {http.StatusInternalServerError, `{"error":"broken"}`, msgRequestFailed},
+		"the service said HC is not covered": {http.StatusOK, `{"errors":["HumanConfidence is not covered by the License Key"]}`, msgNotCovered},
+		"no derived member":                  {http.StatusOK, `{"device":{"ismobile":true}}`, msgNoHumanConfidence},
+		"derived holds no humanconfidence":   {http.StatusOK, `{"derived":{"humanconfidencesource":"Active"}}`, msgNoHumanConfidence},
+		"humanconfidence is null":            {http.StatusOK, `{"derived":{"humanconfidence":null}}`, msgUnknownHumanConfidence},
+		"humanconfidence is Unknown":         {http.StatusOK, `{"derived":{"humanconfidence":"Unknown","humanconfidencesource":"Active"}}`, msgUnknownHumanConfidence},
+		"humanconfidence is another word":    {http.StatusOK, `{"derived":{"humanconfidence":"high","humanconfidencesource":"Active"}}`, msgUnknownHumanConfidence},
+		"humanconfidence is not text":        {http.StatusOK, `{"derived":{"humanconfidence":3}}`, msgUnknownHumanConfidence},
+		"the source is another word":         {http.StatusOK, `{"derived":{"humanconfidence":"High","humanconfidencesource":"Both"}}`, msgNoSource},
+		"the answer is not JSON":             {http.StatusOK, `High`, msgRequestFailed},
 	}
 	for name, answer := range answers {
 		t.Run(name, func(t *testing.T) {
 			c := newFakeCloud(t)
 			c.status, c.body = answer.status, answer.body
 			p, engine := build(t, c, io.Discard)
-			want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+			want(t, process(t, p, sealedHigh), engine, "Medium", "", answer.message)
 		})
 	}
 
@@ -294,14 +379,14 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 		p, engine := build(t, c, io.Discard, func(b *requestengine.Builder) {
 			b.SetHTTPClient(&http.Client{Timeout: 50 * time.Millisecond})
 		})
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		want(t, process(t, p, sealedHigh), engine, "Medium", "", msgRequestFailed)
 	})
 
 	t.Run("the service could not be reached", func(t *testing.T) {
 		c := newFakeCloud(t)
 		c.server.Close()
 		p, engine := build(t, c, io.Discard)
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		want(t, process(t, p, sealedHigh), engine, "Medium", "", msgRequestFailed)
 	})
 
 	t.Run("no request was made, in a recovery period", func(t *testing.T) {
@@ -317,7 +402,7 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 		if c.requests.Load() != before {
 			t.Fatal("a request was made in the recovery period")
 		}
-		want(t, fd, engine, "Medium", humanconfidence.Active)
+		want(t, fd, engine, "Medium", "", msgNoRequest)
 	})
 
 	t.Run("the Cloud Request Engine has no License Key", func(t *testing.T) {
@@ -325,7 +410,23 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 		p, engine := build(t, c, io.Discard, func(b *requestengine.Builder) {
 			b.SetLicenseKey("")
 		})
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		fd := process(t, p, sealedHigh)
+		want(t, fd, engine, "Medium", "", msgNoLicenseKey)
+		waitForRequest(t, fd)
+		if c.lastForm().Has("humanconfidence") {
+			t.Error("the sealed result was sent with no License Key")
+		}
+	})
+
+	t.Run("no transaction is kept for the page", func(t *testing.T) {
+		c := newFakeCloud(t)
+		p, engine := build(t, c, io.Discard)
+		fd := processFrom(t, p, sealedHigh)
+		want(t, fd, engine, "Medium", "", msgNoTransaction)
+		waitForRequest(t, fd)
+		if c.lastForm().Has("humanconfidence") || c.lastForm().Has("transaction") {
+			t.Errorf("a sealed result with no kept transaction was sent: %v", c.lastForm())
+		}
 	})
 
 	t.Run("the Pipeline has no Cloud Request Engine", func(t *testing.T) {
@@ -335,7 +436,7 @@ func TestEachCaseNotRedeemedGivesMediumAndActive(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+		want(t, process(t, p, sealedHigh), engine, "Medium", "", msgNothingRedeems)
 	})
 }
 
@@ -362,7 +463,7 @@ func TestASealedResultReplacesAValueWorkedOutElsewhere(t *testing.T) {
 	}
 	defer p.Close()
 	want(t, process(t, p, "sealed-Low-z"), engine, "Low", humanconfidence.Active)
-	want(t, process(t, p, "sealed-Low-z"), engine, "Medium", humanconfidence.Active)
+	want(t, process(t, p, "sealed-Low-z"), engine, "Medium", "", statusReasons["replayed"])
 	if got, _ := read(t, process(t, p, ""), humanconfidence.HumanConfidence).Value(); got != "High" {
 		t.Errorf("with no sealed result HumanConfidence is %q, want the value given before", got)
 	}
@@ -399,54 +500,69 @@ func TestASealedRequestIsNotCached(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
 	want(t, process(t, p, sealedHigh), engine, "High", humanconfidence.Active)
-	want(t, process(t, p, sealedHigh), engine, "Medium", humanconfidence.Active)
+	want(t, process(t, p, sealedHigh), engine, "Medium", "", statusReasons["replayed"])
 	if n := c.requests.Load(); n != 2 {
 		t.Errorf("%d requests were made, want 2", n)
 	}
 }
 
-// The package keeps no transaction yet, so the call holds none, and none
-// from the request.
-func TestTheCallHoldsNoTransactionFromTheRequest(t *testing.T) {
-	c := newFakeCloud(t)
-	p, _ := build(t, c, io.Discard)
-	process(t, p, sealedHigh, "query.transaction", "from-the-page",
-		"cookie.Challenge", "from-a-cookie")
-	for field := range c.lastForm() {
-		if lower := strings.ToLower(field); lower == "transaction" || lower == "challenge" {
-			t.Errorf("the call holds %s", field)
-		}
-	}
-}
-
-// No log entry and no error message holds the sealed result or the License
-// Key, whether the request works or fails.
-func TestNoLogOrErrorHoldsTheSealedResultOrTheLicenseKey(t *testing.T) {
-	for name, fail := range map[string]func(*fakeCloud){
-		"redeemed":    func(*fakeCloud) {},
-		"status 500":  func(c *fakeCloud) { c.status, c.body = 500, `{"error":"broken"}` },
-		"errors list": func(c *fakeCloud) { c.body = `{"errors":["refused"]}` },
-		"unreachable": func(c *fakeCloud) { c.server.Close() },
+// No log entry and no error message holds the sealed result, the
+// transaction or the License Key, whether the request works or fails.
+func TestNoLogOrErrorHoldsTheSealedResultTheTransactionOrTheLicenseKey(t *testing.T) {
+	for name, fail := range map[string]func(*fakeCloud, string){
+		"redeemed":   func(*fakeCloud, string) {},
+		"status 500": func(c *fakeCloud, echo string) { c.status, c.body = 500, `{"echo":"`+echo+`"}` },
+		"errors list": func(c *fakeCloud, echo string) {
+			c.body = `{"errors":["refused ` + echo + `"]}`
+		},
+		"unreachable": func(c *fakeCloud, _ string) { c.server.Close() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newFakeCloud(t)
 			var log bytes.Buffer
 			p, _ := build(t, c, &log)
-			fail(c)
-			fd := process(t, p, sealedHigh)
+			page := newPage(t, p)
+			transaction := transactionOf(t, page)
+			fail(c, transaction+" "+sealedHigh+" "+testLicense)
+			fd := processFrom(t, p, sealedHigh, requestengine.PageEvidence, page.ID())
 			read(t, fd, humanconfidence.HumanConfidence)
 			var text strings.Builder
 			text.Write(log.Bytes())
 			for _, fe := range fd.Errors() {
 				text.WriteString(fe.Err.Error())
 			}
-			for _, secret := range []string{sealedHigh, "AAAABBBB", testLicense, "0123456789"} {
+			for _, secret := range []string{sealedHigh, "AAAABBBB", testLicense,
+				"0123456789", transaction, transaction[len(transaction)-6:]} {
 				if strings.Contains(text.String(), secret) {
 					t.Errorf("a log entry or error holds %q:\n%s", secret, text.String())
 				}
 			}
 		})
 	}
+}
+
+// waitForRequest waits for the Cloud Request Engine's request for fd.
+func waitForRequest(t *testing.T, fd core.FlowData) {
+	t.Helper()
+	data, err := fd.Get(requestengine.DataKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.(*requestengine.CloudRequestData).JSONResponse()
+}
+
+// transactionOf gives the transaction a page's script address carries.
+func transactionOf(t *testing.T, page requestengine.HumanConfidencePage) string {
+	t.Helper()
+	u, err := url.Parse(page.ScriptURL("https://cloud.example.test/api/v4/", testResource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transaction := u.Query().Get("transaction")
+	if transaction == "" {
+		t.Fatal("the script address carries no transaction")
+	}
+	return transaction
 }
 
 // Without a sealed result the two Properties are the answer's, and a
@@ -476,10 +592,31 @@ func TestWithNoSealedResultThePropertiesAreTheAnswers(t *testing.T) {
 	}
 }
 
+// Without a sealed result, a HumanConfidence other than High, Medium or Low,
+// such as Unknown or a sealed result the cloud service seals on every call,
+// is never the Value. It reads as left out, with the reason Missing
+// Properties gives.
+func TestWithNoSealedResultOnlyHighMediumOrLowIsAValue(t *testing.T) {
+	reason := missingproperty.ForPropertyNotInResourceKey("HumanConfidence",
+		"derived", "derived", nil).Error()
+	for _, given := range []string{"Unknown", "eyJzZWFsZWQiOnRydWV9.AAAA", "high", ""} {
+		c := newFakeCloud(t)
+		c.passive = `{"derived":{"humanconfidence":"` + given +
+			`","humanconfidencesource":"Passive"}}`
+		p, _ := build(t, c, io.Discard)
+		value := read(t, process(t, p, ""), humanconfidence.HumanConfidence)
+		if value.HasValue() || value.NoValueMessage() != reason {
+			text, _ := value.Value()
+			t.Errorf("%q gives %q (%q), want no value and %q", given, text,
+				value.NoValueMessage(), reason)
+		}
+	}
+}
+
 // A Property the answer leaves out, as for a credential that does not carry
 // it, reads as no value with the reason Missing Properties gives, and so does
 // one whose request failed.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#what-a-consumer-reads
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#what-a-consumer-reads
 func TestAPropertyTheAnswerLeavesOutGivesTheMissingReason(t *testing.T) {
 	c := newFakeCloud(t)
 	c.passive = `{"derived":{"humanconfidence":"Medium"},"device":{}}`
@@ -525,36 +662,29 @@ func TestTheEngineMustFollowTheCloudRequestEngine(t *testing.T) {
 	}
 }
 
-// The engine names the Evidence it reads, so a cache key or an ETag made from
-// the Pipeline's filter changes with the sealed result.
-func TestTheEngineNamesTheSealedResultEvidence(t *testing.T) {
-	if !humanconfidence.New(nil).EvidenceKeyFilter().Include("query.humanconfidence") {
-		t.Error("the filter leaves out query.humanconfidence")
+// The engine names the Evidence it reads, the sealed result and the page
+// id, so the web integration passes them on, and a cache key or an ETag made
+// from the Pipeline's filter changes with them.
+func TestTheEngineNamesTheEvidenceItReads(t *testing.T) {
+	filter := humanconfidence.New(nil).EvidenceKeyFilter()
+	for _, key := range []string{"query.humanconfidence", "query.humanconfidencepage"} {
+		if !filter.Include(key) {
+			t.Errorf("the filter leaves out %s", key)
+		}
 	}
-}
-
-// openPage processes a request from a page with the session id session, as
-// the client script makes, and gives the transaction the call carried.
-func openPage(t *testing.T, c *fakeCloud, p core.Pipeline, session string) string {
-	t.Helper()
-	process(t, p, "", "query.session-id", session)
-	transaction := c.lastForm().Get("transaction")
-	if transaction == "" {
-		t.Fatal("the page's request carried no transaction")
-	}
-	return transaction
 }
 
 // A sealed result made with its page's transaction redeems with it, once,
 // and the call holds that transaction alone, whatever transaction or
 // challenge the request holds.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#the-transaction
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#the-transaction
 func TestASealedResultRedeemsWithItsPagesTransaction(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
-	transaction := openPage(t, c, p, "page-a")
+	page := newPage(t, p)
+	transaction := transactionOf(t, page)
 	c.madeWith["sealed-High-a"] = transaction
-	fd := process(t, p, "sealed-High-a", "query.session-id", "page-a",
+	fd := processFrom(t, p, "sealed-High-a", requestengine.PageEvidence, page.ID(),
 		"query.transaction", "from-the-page", "cookie.Challenge", "from-a-cookie")
 	want(t, fd, engine, "High", humanconfidence.Active)
 	form := c.lastForm()
@@ -562,62 +692,29 @@ func TestASealedResultRedeemsWithItsPagesTransaction(t *testing.T) {
 		t.Errorf("the call held transaction %v, want only the kept %q", got, transaction)
 	}
 	for field := range form {
-		if strings.EqualFold(field, "challenge") {
+		if strings.EqualFold(field, "challenge") || strings.EqualFold(field, "humanconfidencepage") {
 			t.Errorf("the call held %s", field)
 		}
 	}
 }
 
-// The transaction redeems once, so the page's next sealed result made with
-// it is not redeemed, and another page's transaction never redeems it.
+// Each page id works once, and another page's transaction never redeems a
+// sealed result made with this page's.
 func TestATransactionRedeemsForItsOwnPageOnce(t *testing.T) {
 	c := newFakeCloud(t)
 	p, engine := build(t, c, io.Discard)
-	transaction := openPage(t, c, p, "page-a")
-	openPage(t, c, p, "page-b")
-	c.madeWith["sealed-High-a"] = transaction
-	c.madeWith["sealed-Low-a"] = transaction
-	want(t, process(t, p, "sealed-High-a", "query.session-id", "page-b"),
-		engine, "Medium", humanconfidence.Active)
-	want(t, process(t, p, "sealed-Low-a", "query.session-id", "page-a"),
-		engine, "Low", humanconfidence.Active)
-	c.madeWith["sealed-Medium-a"] = transaction
-	want(t, process(t, p, "sealed-Medium-a", "query.session-id", "page-a"),
-		engine, "Medium", humanconfidence.Active)
-	if c.lastForm().Has("transaction") {
-		t.Error("a used transaction was sent again")
-	}
-}
-
-// A sealed result made with no transaction, as on a page that loads the
-// cloud service's script itself, redeems with none.
-func TestASealedResultMadeWithNoTransactionRedeems(t *testing.T) {
-	c := newFakeCloud(t)
-	p, engine := build(t, c, io.Discard)
-	fd := process(t, p, "sealed-Low-n")
-	want(t, fd, engine, "Low", humanconfidence.Active)
-	if c.lastForm().Has("transaction") {
-		t.Error("a request with no session id sent a transaction")
-	}
-}
-
-// No log entry and no error message holds the transaction, in whole or in
-// part, where the cloud service writes it in a failed answer.
-func TestNoLogOrErrorHoldsTheTransaction(t *testing.T) {
-	c := newFakeCloud(t)
-	var log bytes.Buffer
-	p, _ := build(t, c, &log)
-	transaction := openPage(t, c, p, "page-a")
-	c.status, c.body = http.StatusInternalServerError, `{"echo":"`+transaction+` `+sealedHigh+`"}`
-	fd := process(t, p, sealedHigh, "query.session-id", "page-a")
-	read(t, fd, humanconfidence.HumanConfidence)
-	text := log.String()
-	for _, fe := range fd.Errors() {
-		text += fe.Err.Error()
-	}
-	for _, secret := range []string{transaction, transaction[len(transaction)-6:], sealedHigh, "AAAABBBB"} {
-		if strings.Contains(text, secret) {
-			t.Errorf("a log entry or error holds %q:\n%s", secret, text)
-		}
+	pageA, pageB := newPage(t, p), newPage(t, p)
+	c.madeWith["sealed-High-a"] = transactionOf(t, pageA)
+	want(t, processFrom(t, p, "sealed-High-a", requestengine.PageEvidence, pageB.ID()),
+		engine, "Medium", "", statusReasons["unreadable"])
+	want(t, processFrom(t, p, "sealed-High-a", requestengine.PageEvidence, pageA.ID()),
+		engine, "High", humanconfidence.Active)
+	before := c.requests.Load()
+	fd := processFrom(t, p, "sealed-Low-a", requestengine.PageEvidence, pageA.ID())
+	want(t, fd, engine, "Medium", "", msgNoTransaction)
+	waitForRequest(t, fd)
+	if c.requests.Load() != before+1 || c.lastForm().Has("transaction") ||
+		c.lastForm().Has("humanconfidence") {
+		t.Errorf("a used page id redeemed again: %v", c.lastForm())
 	}
 }

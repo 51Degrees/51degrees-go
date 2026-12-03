@@ -76,9 +76,11 @@ const (
 type CloudRequestData struct {
 	*engines.BaseAspectData
 	failed bool
-	// redeems is set where the request sent a sealed Human Confidence result
-	// with the transaction kept for its page, so the answer redeems it.
-	redeems bool
+	// sealed says what became of a sealed Human Confidence result the Flow
+	// Data carries. It's empty where the request sent the sealed result, or
+	// where there was none, and otherwise the message HumanConfidenceSource
+	// gives for why it wasn't redeemed.
+	notRedeemed string
 	// task is the request, nil where the engine failed before starting one.
 	task *requestTask
 	// fd is the Flow Data the data is held in, so that the first reader to
@@ -154,14 +156,6 @@ func (d *CloudRequestData) Failed() bool {
 	_, err := d.Response()
 	return err != nil
 }
-
-// RedeemsHumanConfidence reports whether the request sent the sealed Human
-// Confidence result its Flow Data carries, with the transaction the engine
-// kept for the page, so that the answer's derived.humanconfidence is the
-// redeemed Value. It is false where no sealed result was sent, as when the
-// engine holds no transaction for the page or has no License Key.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
-func (d *CloudRequestData) RedeemsHumanConfidence() bool { return d.redeems }
 
 // JSONResponse returns the raw JSON response body, waiting for the request,
 // or an empty string where the request failed.
@@ -260,10 +254,9 @@ type CloudRequestEngine struct {
 	// asked for Properties has been compared with the request.
 	notReturnedReported atomic.Bool
 
-	// keepTransactions is set by KeepHumanConfidenceTransactions, and
-	// transactions holds the transaction kept for each page.
-	keepTransactions atomic.Bool
-	transactions     transactions
+	// transactions holds the Human Confidence transaction issued for each
+	// page.
+	transactions transactions
 
 	dataEndpoint         string
 	propertiesEndpoint   string
@@ -355,6 +348,7 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 	// signal temporary unavailability, so a struggling server is not hammered
 	// and consumer requests do not stall.
 	if until, inRecovery := e.inRecovery(); inRecovery {
+		e.storeFailed(fd, e.unansweredMessage(fd, false))
 		return &TemporarilyUnavailableError{RecoveryUntil: until}
 	}
 
@@ -362,18 +356,22 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 	// transient failure then, it is retried here, so a failure is a processing
 	// error that SuppressProcessExceptions covers.
 	if err := e.retryDiscovery(); err != nil {
-		e.storeFailed(fd)
+		e.storeFailed(fd, e.unansweredMessage(fd, true))
 		return err
 	}
 
-	form, redeems := e.buildForm(fd)
+	form, notRedeemed := e.buildForm(fd)
 	task, err := e.startRequest(form)
 	if err != nil {
+		if notRedeemed == "" && CarriesSealedResult(fd) {
+			notRedeemed = msgRequestFailed
+		}
+		e.storeFailed(fd, notRedeemed)
 		return err
 	}
 	data := newCloudRequestData()
 	data.task = task
-	data.redeems = redeems
+	data.notRedeemed = notRedeemed
 	fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data })
 	return nil
 }
@@ -442,12 +440,14 @@ func (e *CloudRequestEngine) Close() error {
 	return e.BaseAspectEngine.Close()
 }
 
-// storeFailed records that the request ran but failed, so a downstream Cloud
-// Aspect Engine can tell this apart from the request engine never running (for
-// example under suppressed exceptions, where Process's error is only logged).
-func (e *CloudRequestEngine) storeFailed(fd core.FlowData) {
+// storeFailed adds this engine's Element Data marked failed, for a Flow Data
+// the engine has no response for, so a downstream Cloud Aspect Engine can
+// tell this apart from the request engine never running. notRedeemed is why
+// a sealed Human Confidence result the Flow Data carries wasn't redeemed.
+func (e *CloudRequestEngine) storeFailed(fd core.FlowData, notRedeemed string) {
 	data := newCloudRequestData()
 	data.failed = true
+	data.notRedeemed = notRedeemed
 	fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data })
 }
 
@@ -622,138 +622,56 @@ func lowerKeys(raw []byte) (map[string]json.RawMessage, bool) {
 var engineFields = map[string]bool{
 	"resource": true, "license": true, "licence": true, "values": true}
 
-// transactionFields are left out of a request that carries a sealed Human
-// Confidence result or a kept transaction, under any prefix and in any letter
-// case, because the only transaction such a call may hold is one the engine
-// kept, never one taken from the request. challenge is the older name for
-// the same value.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
-var transactionFields = map[string]bool{"transaction": true, "challenge": true}
-
-// HumanConfidenceEvidence is the Evidence that carries a sealed Human
-// Confidence result, which the page sends to the publisher's server as the
-// parameter humanconfidence.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#when-humanconfidence-arrives-sealed
-const HumanConfidenceEvidence = "query.humanconfidence"
-
-// humanConfidenceProperty is the Property a request that carries a sealed
-// result must name, so that the answer redeems it.
-const humanConfidenceProperty = "derived.HumanConfidence"
-
-// CarriesSealedResult reports whether fd's Evidence holds a sealed Human
-// Confidence result, being HumanConfidenceEvidence with a value that is not
-// empty.
-func CarriesSealedResult(fd core.FlowData) bool {
-	value, ok := fd.Evidence().Get(HumanConfidenceEvidence)
-	return ok && valueToString(value) != ""
-}
-
-// HasLicenseKey reports whether the engine was given a License Key, which a
-// sealed Human Confidence result needs to be redeemed.
-func (e *CloudRequestEngine) HasLicenseKey() bool { return e.licenseKey != "" }
-
 // buildForm constructs the URL-encoded form, being the credentials, the
 // Requested Properties as values, comma separated, and the Evidence, as
-// resolveEvidence gives it. It reports whether the form redeems a sealed
-// Human Confidence result.
-//
-// Where the engine keeps transactions, a request from a page, being one with
-// a session id, carries the transaction kept for that page as transaction,
-// in place of any transaction or challenge in its Evidence. A request that
-// also carries a sealed result redeems it with that transaction, which is
-// then forgotten, and names derived.HumanConfidence where the configured
-// list is not empty and lacks it. The name is added to the form only, so the
-// report of Properties not returned is still made for the configured list
-// alone, and an empty list asks for every Property already. With no kept
-// transaction the sealed result is sent with none, as transactionFor says.
-// With no License Key it is not sent, because it can't be redeemed.
+// resolveEvidence gives it, with the Human Confidence fields that
+// humanConfidenceFields sets. It gives why a sealed Human Confidence result
+// the Flow Data carries isn't redeemed, or "" where it's sent or there's
+// none.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
-// and https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
-func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, bool) {
+func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, string) {
 	form := e.credentials()
-	sealed := CarriesSealedResult(fd)
-	transaction, redeems := e.transactionFor(fd, sealed)
+	evidence := e.resolveEvidence(fd)
+	transaction, notRedeemed := e.humanConfidenceFields(fd, evidence)
 	if len(e.requestedProperties) > 0 {
 		values := e.requestedProperties
-		if redeems && !slices.ContainsFunc(values, func(name string) bool {
-			return strings.EqualFold(name, humanConfidenceProperty)
-		}) {
-			values = append(slices.Clip(values), humanConfidenceProperty)
+		if transaction != "" {
+			values = withProperties(values, humanConfidenceProperties)
 		}
 		form.Set("values", strings.Join(values, ","))
 	}
-	for field, value := range e.resolveEvidence(fd, sealed || transaction != "", sealed && !redeems) {
+	for field, value := range evidence {
 		form.Set(field, value)
 	}
 	if transaction != "" {
-		form.Set("transaction", transaction)
+		form.Set(transactionField, transaction)
 	}
-	return form, redeems
+	return form, notRedeemed
 }
 
-// KeepHumanConfidenceTransactions makes the engine issue and keep a
-// transaction for each page, and send it on the page's requests. The Human
-// Confidence Engine calls it when it is added to a Pipeline after this
-// engine. Without it, nothing changes for a request that carries no sealed
-// result.
-func (e *CloudRequestEngine) KeepHumanConfidenceTransactions() {
-	e.keepTransactions.Store(true)
-}
-
-// RedeemWithoutTransaction says what a sealed result does where no
-// transaction is kept for its request, as with no session id, or once the
-// page's transaction has been used or has expired. While it is true, the
-// sealed result is still sent, with no transaction, and the answer decides
-// the Value, as the cloud service redeems a sealed result made with no
-// transaction without one. Were it false, the sealed result would not be sent
-// and HumanConfidence would be Medium, as the specification's draft lists.
-// This is the one place that decides it.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
-const RedeemWithoutTransaction = true
-
-// transactionFor gives the transaction to send for fd, if any, and whether
-// the request redeems the sealed result it carries. A request with a sealed
-// result takes its page's transaction, so it is used once, and with none kept
-// redeems as RedeemWithoutTransaction says. With no License Key nothing is
-// redeemed. Any other request from a page carries the page's transaction,
-// issued on the page's first request. The transaction comes from what the
-// engine kept for the page's session id, never from the request.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#the-transaction
-func (e *CloudRequestEngine) transactionFor(fd core.FlowData, sealed bool) (string, bool) {
-	session := ""
-	if raw, ok := fd.Evidence().Get(SessionIDEvidence); ok && raw != nil {
-		session = valueToString(raw)
-	}
-	keep := e.keepTransactions.Load() && session != ""
-	if sealed {
-		if !e.HasLicenseKey() {
-			return "", false
+// withProperties gives names with each of more that it doesn't hold, in any
+// letter case, added at the end. names is never changed.
+func withProperties(names, more []string) []string {
+	out := slices.Clip(names)
+	for _, name := range more {
+		if !slices.ContainsFunc(out, func(n string) bool {
+			return strings.EqualFold(n, name)
+		}) {
+			out = append(out, name)
 		}
-		if keep {
-			if transaction, ok := e.transactions.take(session, e.now()); ok {
-				return transaction, true
-			}
-		}
-		return "", RedeemWithoutTransaction
 	}
-	if !keep {
-		return "", false
-	}
-	transaction, _ := e.transactions.forPage(session, e.now())
-	return transaction, false
+	return out
 }
 
 // resolveEvidence returns every Evidence value with its prefix removed,
-// leaving out the web request, which is not a value to send, any that strips
-// to a field the engine writes itself, any that strips to transaction or
-// challenge where dropTransactions is true, and the sealed result where
-// dropSealed is true. The keys the cloud service
+// leaving out the web request, which is not a value to send, and any that
+// strips to a field the engine writes itself. The keys the cloud service
 // accepts do not limit it, as what the service uses changes and the other
 // Evidence helps it improve. Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
 // prefix is the whole key, giving query the precedence of query Evidence
 // and anything else the lowest precedence.
-func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, dropTransactions, dropSealed bool) map[string]string {
+func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData) map[string]string {
 	type choice struct {
 		prefix string
 		value  string
@@ -767,9 +685,7 @@ func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, dropTransactions,
 		if prefix == "" {
 			prefix = key
 		}
-		if engineFields[strings.ToLower(field)] ||
-			(dropTransactions && transactionFields[strings.ToLower(field)]) ||
-			(dropSealed && strings.EqualFold(key, HumanConfidenceEvidence)) {
+		if engineFields[strings.ToLower(field)] {
 			continue
 		}
 		val := valueToString(raw)

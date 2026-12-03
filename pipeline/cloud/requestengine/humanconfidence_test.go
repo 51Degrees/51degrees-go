@@ -22,10 +22,9 @@
 
 package requestengine
 
-// A request that carries a sealed Human Confidence result redeems it through
-// the engine's one request, which names derived.HumanConfidence and holds no
-// transaction taken from the request.
-// See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
+// How a request that carries a sealed Human Confidence result redeems it
+// through the engine's one request, and what that gives.
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
 
 import (
 	"net/http/httptest"
@@ -35,20 +34,29 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// sealedRequest builds an engine asking for requested, sends fd's Evidence
-// through it to cs, and gives the form the cloud service was sent.
-func sealedRequest(t *testing.T, cs *cloudServer, requested []string,
-	evidence map[string]string) *CloudRequestEngine {
+// redeemer is a Pipeline holding only a Cloud Request Engine, against cs.
+type redeemer struct {
+	t  *testing.T
+	cs *cloudServer
+	e  *CloudRequestEngine
+	p  core.Pipeline
+}
+
+func newRedeemer(t *testing.T, cs *cloudServer, license string, requested []string,
+	setup ...func(*Builder)) *redeemer {
 	t.Helper()
 	srv := httptest.NewServer(cs.handler())
 	t.Cleanup(srv.Close)
-	b := NewBuilder().
-		SetResourceKey("test-key").
-		SetLicenseKey("test-license").
-		SetEndpoint(srv.URL + "/").
-		SetHTTPClient(srv.Client())
+	b := NewBuilder().SetResourceKey("test-key").
+		SetEndpoint(srv.URL + "/").SetHTTPClient(srv.Client())
+	if license != "" {
+		b.SetLicenseKey(license)
+	}
 	if len(requested) > 0 {
 		b.SetRequestedProperties(requested...)
+	}
+	for _, s := range setup {
+		s(b)
 	}
 	e, err := b.Build()
 	if err != nil {
@@ -59,91 +67,156 @@ func sealedRequest(t *testing.T, cs *cloudServer, requested []string,
 		t.Fatalf("build: %v", err)
 	}
 	t.Cleanup(func() { p.Close() })
-	fd := p.CreateFlowData()
-	for key, value := range evidence {
-		fd.AddEvidence(key, value)
-	}
-	if err := processAndRead(fd); err != nil {
-		t.Fatalf("process: %v", err)
-	}
-	return e
+	return &redeemer{t, cs, e, p}
 }
 
-func TestASealedRequestNamesHumanConfidence(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-	sealedRequest(t, cs, []string{"device.IsMobile"},
-		map[string]string{HumanConfidenceEvidence: "sealed"})
-	if got := cs.lastForm.Get("values"); got != "device.IsMobile,derived.HumanConfidence" {
+// page issues a page, failing the test where it can't.
+func (r *redeemer) page() HumanConfidencePage {
+	r.t.Helper()
+	page, err := r.e.HumanConfidencePage()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return page
+}
+
+// send processes a request with evidence, in pairs of key and value, and
+// gives the Flow Data, once the request has finished. The form sent is
+// cs.lastForm.
+func (r *redeemer) send(evidence ...string) core.FlowData {
+	r.t.Helper()
+	fd := r.p.CreateFlowData()
+	for i := 0; i+1 < len(evidence); i += 2 {
+		fd.AddEvidence(evidence[i], evidence[i+1])
+	}
+	_ = processAndRead(fd)
+	return fd
+}
+
+// sealed sends a sealed result with a page id that has a transaction kept,
+// and any more evidence, and gives the page.
+func (r *redeemer) sealed(result string, evidence ...string) (HumanConfidencePage, core.FlowData) {
+	r.t.Helper()
+	page := r.page()
+	fd := r.send(append([]string{HumanConfidenceEvidence, result,
+		PageEvidence, page.ID()}, evidence...)...)
+	return page, fd
+}
+
+func TestASealedRequestNamesBothProperties(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license",
+		[]string{"device.IsMobile"})
+	page, _ := r.sealed("sealed")
+	if got := r.cs.lastForm.Get("values"); got !=
+		"device.IsMobile,derived.HumanConfidence,derived.HumanConfidenceSource" {
 		t.Errorf("values is %q", got)
 	}
-	if got := cs.lastForm.Get("humanconfidence"); got != "sealed" {
+	if got := r.cs.lastForm.Get("humanconfidence"); got != "sealed" {
 		t.Errorf("humanconfidence is %q, want the sealed result as it arrived", got)
+	}
+	if got := r.cs.lastForm["transaction"]; len(got) != 1 || got[0] != page.transaction {
+		t.Errorf("transaction is %v, want only the page's", got)
+	}
+	if r.cs.lastForm.Has("humanconfidencepage") {
+		t.Error("the page id was sent")
 	}
 }
 
-// A list that already names it, in any letter case, is sent as configured.
-func TestASealedRequestDoesNotNameHumanConfidenceTwice(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-	sealedRequest(t, cs, []string{"device.IsMobile", "DERIVED.humanconfidence"},
-		map[string]string{HumanConfidenceEvidence: "sealed"})
-	if got := cs.lastForm.Get("values"); got != "device.IsMobile,DERIVED.humanconfidence" {
+// A list that already names them, in any letter case, is sent as configured.
+func TestASealedRequestDoesNotNameThePropertiesTwice(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license",
+		[]string{"DERIVED.humanconfidence", "derived.HumanConfidenceSource"})
+	r.sealed("sealed")
+	if got := r.cs.lastForm.Get("values"); got !=
+		"DERIVED.humanconfidence,derived.HumanConfidenceSource" {
 		t.Errorf("values is %q", got)
 	}
 }
 
 // With no list, the request asks for every Property, so nothing is added
-// that would narrow it to one.
+// that would narrow it.
 func TestASealedRequestWithNoListAsksForEverything(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-	sealedRequest(t, cs, nil, map[string]string{HumanConfidenceEvidence: "sealed"})
-	if cs.lastForm.Has("values") {
-		t.Errorf("values is %q, want none", cs.lastForm.Get("values"))
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	r.sealed("sealed")
+	if r.cs.lastForm.Has("values") {
+		t.Errorf("values is %q, want none", r.cs.lastForm.Get("values"))
 	}
 }
 
+// The added names are left out of the report of Properties not returned,
+// so the report is made for the configured list alone.
+func TestTheAddedNamesAreNotReported(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license",
+		[]string{"device.IsMobile"})
+	r.sealed("sealed")
+	if len(r.e.requestedProperties) != 1 || r.e.requestedProperties[0] != "device.IsMobile" {
+		t.Errorf("the configured list became %v", r.e.requestedProperties)
+	}
+}
+
+// A request with no sealed result is sent as before, its own transaction
+// included, and the page id is never sent.
 func TestARequestWithNoSealedResultIsUnchanged(t *testing.T) {
-	for _, sealed := range []string{"", "absent"} {
-		cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-		evidence := map[string]string{"query.transaction": "t1"}
-		if sealed == "" {
-			evidence[HumanConfidenceEvidence] = ""
-		}
-		sealedRequest(t, cs, []string{"device.IsMobile"}, evidence)
-		if got := cs.lastForm.Get("values"); got != "device.IsMobile" {
-			t.Errorf("values is %q", got)
-		}
-		if got := cs.lastForm.Get("transaction"); got != "t1" {
-			t.Errorf("transaction is %q, want it sent as before", got)
-		}
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license",
+		[]string{"device.IsMobile"})
+	r.send("query.transaction", "t1", PageEvidence, r.page().ID())
+	if got := r.cs.lastForm.Get("values"); got != "device.IsMobile" {
+		t.Errorf("values is %q", got)
+	}
+	if got := r.cs.lastForm.Get("transaction"); got != "t1" {
+		t.Errorf("transaction is %q, want it sent as before", got)
+	}
+	if r.cs.lastForm.Has("humanconfidencepage") {
+		t.Error("the page id was sent")
 	}
 }
 
-// The added name is left out of the report of Properties not returned, so
-// the report is made for the configured list alone.
-func TestTheAddedNameIsNotReported(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-	e := sealedRequest(t, cs, []string{"device.IsMobile"},
-		map[string]string{HumanConfidenceEvidence: "sealed"})
-	if len(e.requestedProperties) != 1 || e.requestedProperties[0] != "device.IsMobile" {
-		t.Errorf("the configured list became %v", e.requestedProperties)
+// Only a query.humanconfidence that isn't blank is a sealed result. A
+// humanconfidence from any other Evidence is left out, and so are the
+// request's own transaction and challenge, so the cloud service is never
+// asked to redeem with a transaction the request chose. A blank one is left
+// out and changes nothing else.
+func TestAStraySealedResultIsLeftOut(t *testing.T) {
+	for _, key := range []string{"cookie.humanconfidence",
+		"header.HumanConfidence", "server.humanconfidence", "humanconfidence"} {
+		r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+		r.send(key, "sealed-High-y", "query.transaction", "chosen",
+			"cookie.challenge", "chosen-too")
+		for field := range r.cs.lastForm {
+			switch strings.ToLower(field) {
+			case "humanconfidence", "transaction", "challenge":
+				t.Errorf("%s: the call holds %s = %q", key, field,
+					r.cs.lastForm.Get(field))
+			}
+		}
+	}
+	for _, blank := range []string{"", " ", "\t\r\n", "\u00a0", "\u3000"} {
+		r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+		r.send(HumanConfidenceEvidence, blank, "query.transaction", "t1")
+		if r.cs.lastForm.Has("humanconfidence") {
+			t.Errorf("%q: a blank sealed result was sent", blank)
+		}
+		if r.cs.lastForm.Get("transaction") != "t1" {
+			t.Errorf("%q: the request's transaction was left out", blank)
+		}
 	}
 }
 
 // A transaction or challenge in the request, under any prefix and in any
-// letter case, is left out of a call that redeems, because only a
-// transaction the package kept may go in it.
+// letter case, is left out of a call that redeems, because only the
+// transaction the engine kept may go in it.
 func TestASealedRequestCarriesNoTransactionFromTheRequest(t *testing.T) {
-	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
-	sealedRequest(t, cs, nil, map[string]string{
-		HumanConfidenceEvidence: "sealed",
-		"query.transaction":     "from-the-page",
-		"header.Transaction":    "from-a-header",
-		"cookie.CHALLENGE":      "from-a-cookie",
-		"challenge":             "with-no-prefix",
-	})
-	for field := range cs.lastForm {
-		if lower := strings.ToLower(field); lower == "transaction" || lower == "challenge" {
-			t.Errorf("the call holds %s = %q", field, cs.lastForm.Get(field))
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	page, _ := r.sealed("sealed",
+		"query.transaction", "from-the-page",
+		"header.Transaction", "from-a-header",
+		"cookie.CHALLENGE", "from-a-cookie",
+		"challenge", "with-no-prefix")
+	for field, values := range r.cs.lastForm {
+		lower := strings.ToLower(field)
+		if lower == "challenge" || lower == "transaction" &&
+			(len(values) != 1 || values[0] != page.transaction) {
+			t.Errorf("the call holds %s = %v", field, values)
 		}
 	}
 }
@@ -169,9 +242,126 @@ func TestCarriesSealedResult(t *testing.T) {
 			t.Errorf("%q gives %v, want %v", evidence, got, want)
 		}
 	}
+	for _, blank := range []string{"", " ", "\t", "\u0085", "\u2028", "\u3000"} {
+		fd := p.CreateFlowData()
+		fd.AddEvidence(HumanConfidenceEvidence, blank)
+		if CarriesSealedResult(fd) {
+			t.Errorf("%q counts as a sealed result", blank)
+		}
+	}
+	for _, value := range []string{"x", "\u200b", "\ufeff", " x "} {
+		fd := p.CreateFlowData()
+		fd.AddEvidence(HumanConfidenceEvidence, value)
+		if !CarriesSealedResult(fd) {
+			t.Errorf("%q doesn't count as a sealed result", value)
+		}
+	}
+}
+
+// wantSealed fails t unless fd's sealed result gives value and source, or
+// Medium and no source with message where source is "".
+func wantSealed(t *testing.T, fd core.FlowData, value, source, message string) {
+	t.Helper()
+	gotValue, gotSource, ok := SealedHumanConfidence(fd)
+	if !ok {
+		t.Fatal("no sealed result was found")
+	}
+	if gotValue != value {
+		t.Errorf("HumanConfidence is %q, want %q", gotValue, value)
+	}
+	text, err := gotSource.Value()
+	switch {
+	case source != "" && (err != nil || text != source):
+		t.Errorf("HumanConfidenceSource is %q, %v, want %q", text, err, source)
+	case source == "" && gotSource.HasValue():
+		t.Errorf("HumanConfidenceSource is %q, want no value", text)
+	case source == "" && gotSource.NoValueMessage() != message:
+		t.Errorf("HumanConfidenceSource's message is %q, want %q",
+			gotSource.NoValueMessage(), message)
+	}
+}
+
+// A redeemed sealed result gives the answer's Value and source.
+func TestARedeemedSealedResultGivesTheValueAndSource(t *testing.T) {
+	for _, source := range []string{"Passive", "Active"} {
+		for _, value := range []string{"High", "Medium", "Low"} {
+			r := newRedeemer(t, &cloudServer{jsonBody: `{"derived":{` +
+				`"humanconfidence":"` + value + `",` +
+				`"humanconfidencesource":"` + source + `"}}`}, "test-license", nil)
+			_, fd := r.sealed("sealed")
+			wantSealed(t, fd, value, source, "")
+		}
+	}
+}
+
+// Each case where the sealed result isn't redeemed gives Medium and no
+// source, with the message for the case.
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+func TestEachCaseNotRedeemedSaysWhy(t *testing.T) {
+	answer := func(derived string) *cloudServer {
+		return &cloudServer{jsonBody: `{"derived":{` + derived + `}}`}
+	}
+	const redeemed = `"humanconfidence":"High","humanconfidencesource":"Active"`
+	for _, tc := range []struct {
+		name    string
+		cs      *cloudServer
+		license string
+		page    bool
+		message string
+	}{
+		{"no License Key", answer(redeemed), "", true, msgNoLicenseKey},
+		{"no transaction kept", answer(redeemed), "test-license", false, msgNoTransaction},
+		{"the request failed", &cloudServer{jsonStatus: 500, jsonBody: `boom`},
+			"test-license", true, msgRequestFailed},
+		{"HumanConfidence not covered", &cloudServer{jsonBody: `{"errors":` +
+			`["The License Key does not cover HumanConfidence."]}`},
+			"test-license", true, msgNotCovered},
+		{"another error", &cloudServer{jsonBody: `{"errors":["Broken."]}`},
+			"test-license", true, msgRequestFailed},
+		{"no derived", &cloudServer{jsonBody: `{"device":{}}`}, "test-license",
+			true, msgNoHumanConfidence},
+		{"no humanconfidence", answer(`"humanconfidencesource":"Active"`),
+			"test-license", true, msgNoHumanConfidence},
+		{"Unknown", answer(`"humanconfidence":"Unknown","humanconfidencesource":"Active"`),
+			"test-license", true, msgUnknownHumanConfidence},
+		{"null humanconfidence", answer(`"humanconfidence":null`),
+			"test-license", true, msgUnknownHumanConfidence},
+		{"high in lower case", answer(`"humanconfidence":"high","humanconfidencesource":"Active"`),
+			"test-license", true, msgUnknownHumanConfidence},
+		{"an unknown source", answer(`"humanconfidence":"High","humanconfidencesource":"Both"`),
+			"test-license", true, msgNoSource},
+		{"no source", answer(`"humanconfidence":"High"`), "test-license", true, msgNoSource},
+		{"the cloud's null reason", answer(`"humanconfidence":"Medium",` +
+			`"humanconfidencesource":null,"humanconfidencesourcenullreason":` +
+			`"No value: the sealed result was replayed. Each one redeems once, ` +
+			`so get a new one from the page."`), "test-license", true,
+			"No value: the sealed result was replayed. Each one redeems once, " +
+				"so get a new one from the page."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRedeemer(t, tc.cs, tc.license, nil)
+			evidence := []string{HumanConfidenceEvidence, "sealed"}
+			if tc.page {
+				evidence = append(evidence, PageEvidence, r.page().ID())
+			}
+			wantSealed(t, r.send(evidence...), "Medium", "", tc.message)
+		})
+	}
+}
+
+// With no Cloud Request Engine data, nothing redeems.
+func TestNothingRedeemsWithNoCloudRequestEngine(t *testing.T) {
+	p, err := core.NewPipelineBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
 	fd := p.CreateFlowData()
-	fd.AddEvidence(HumanConfidenceEvidence, "")
-	if CarriesSealedResult(fd) {
-		t.Error("an empty value counts as a sealed result")
+	fd.AddEvidence(HumanConfidenceEvidence, "sealed")
+	_ = fd.Process()
+	wantSealed(t, fd, "Medium", "", msgNothingRedeems)
+	fd = p.CreateFlowData()
+	if _, _, ok := SealedHumanConfidence(fd); ok {
+		t.Error("a request with no sealed result gave the sealed Properties")
 	}
 }
