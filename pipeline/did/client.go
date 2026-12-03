@@ -62,6 +62,10 @@ const maximumEncodedLength = 4096
 // maximumErrorBody is the most of a body an error holds.
 const maximumErrorBody = 1000
 
+// licenseKeyHeader is the header VerifyDetailed sends the License Key in,
+// as the Rust and Python clients do.
+const licenseKeyHeader = "X-51D-License-Key"
+
 // hiddenText is what a value the client never shows reads as in an error.
 const hiddenText = "(hidden)"
 
@@ -84,8 +88,8 @@ var (
 )
 
 // ClientError is the error a Client returns for an answer it could not
-// use. No License Key, sealed result or transaction the call sent appears
-// in its message or its body.
+// use. No Resource Key, License Key, sealed result or transaction the call
+// sent appears in its message or its body.
 type ClientError struct {
 	kind error
 
@@ -280,10 +284,9 @@ func (c *Client) Verify(ctx context.Context, id *FodID) (bool, error) {
 }
 
 // VerifyDetailed checks the identifier's signature through the remote
-// server, and returns the Human Confidence Value it carries. Where the
-// Client holds a License Key, the request is a POST with the Resource Key,
-// the identifier and the License Key in its body, so the License Key never
-// reaches a URL.
+// server, and returns the Human Confidence Value it carries. The request is
+// the GET that Verify makes. Where the Client holds a License Key, it goes in
+// the X-51D-License-Key header, so it never reaches a URL.
 func (c *Client) VerifyDetailed(ctx context.Context, id *FodID) (*Verification, error) {
 	return c.verify(ctx, id, true)
 }
@@ -296,33 +299,25 @@ func (c *Client) verify(ctx context.Context, id *FodID, withLicense bool) (*Veri
 		}
 	}
 	text := id.AsBase64URL()
-	var req *http.Request
-	var err error
-	if withLicense && c.licenseKey != "" {
-		form := url.Values{}
-		form.Set("resource", c.resourceKey)
-		form.Set("51did", text)
-		form.Set("owid", text)
-		form.Set("license", c.licenseKey)
-		req, err = c.newFormRequest(ctx, "id/verify", form)
-	} else {
-		// The identifier goes under both names, so the request works with a
-		// remote server that reads either.
-		req, err = http.NewRequestWithContext(
-			ctx,
-			http.MethodGet,
-			c.endpoint+"id/verify/"+url.PathEscape(c.resourceKey)+
-				"?51did="+url.QueryEscape(text)+"&owid="+url.QueryEscape(text),
-			nil)
-	}
+	// The identifier goes under both names, so the request works with a
+	// remote server that reads either.
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		c.endpoint+"id/verify/"+url.PathEscape(c.resourceKey)+
+			"?51did="+url.QueryEscape(text)+"&owid="+url.QueryEscape(text),
+		nil)
 	if err != nil {
 		return nil, err
+	}
+	if withLicense && c.licenseKey != "" {
+		req.Header.Set(licenseKeyHeader, c.licenseKey)
 	}
 	status, body, err := c.send(req)
 	if err != nil {
 		return nil, err
 	}
-	hidden := []string{c.licenseKey}
+	var hidden []string
 	var parsed map[string]interface{}
 	_ = json.Unmarshal([]byte(body), &parsed)
 	valid, hasValid := parsed["valid"].(bool)
@@ -383,16 +378,15 @@ func (c *Client) Redeem(
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := c.send(req)
+	status, body, err := c.send(req, sealedResult, transaction)
 	if err != nil {
-		return nil, c.hideError(err, []string{
-			c.licenseKey, sealedResult, transaction})
+		return nil, err
 	}
 	switch status {
 	case http.StatusOK, http.StatusServiceUnavailable:
 		return redeemResultFrom(status, body), nil
 	}
-	hidden := []string{c.licenseKey, sealedResult, transaction}
+	hidden := []string{sealedResult, transaction}
 	switch status {
 	case http.StatusBadRequest:
 		var parsed map[string]interface{}
@@ -430,20 +424,22 @@ func (c *Client) newFormRequest(
 // send makes the request and returns the status code and the body,
 // whatever the status. A redirect is returned as an ErrRedirect failure
 // that names the endpoint and the status code and shows no credential. A
-// request that did not complete returns the transport's error.
-func (c *Client) send(req *http.Request) (int, string, error) {
+// request that did not complete returns the transport's error, with the
+// Resource Key, the License Key and each of hidden left out.
+func (c *Client) send(req *http.Request, hidden ...string) (int, string, error) {
+	hidden = append([]string{c.resourceKey, c.licenseKey}, hidden...)
 	req.Header.Set("User-Agent", UserAgent)
 	if c.origin != "" {
 		req.Header.Set("Origin", c.origin)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", c.hideError(err, hidden)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, "", err
+		return 0, "", c.hideError(err, hidden)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		// The address is named without its query, and the redirect's
@@ -456,7 +452,7 @@ func (c *Client) send(req *http.Request) (int, string, error) {
 			Message: fmt.Sprintf(
 				"Cloud service at '%s' returned status code '%d', a "+
 					"redirect, which is not followed",
-				hide(address.String(), []string{c.resourceKey, c.licenseKey}),
+				hide(address.String(), hidden),
 				resp.StatusCode),
 			StatusCode: resp.StatusCode,
 		}
@@ -464,14 +460,17 @@ func (c *Client) send(req *http.Request) (int, string, error) {
 	return resp.StatusCode, string(b), nil
 }
 
-// failure builds the error for an answer, with the values given hidden in
-// its message and body.
+// failure builds the error for an answer, with the Resource Key, the
+// License Key and the values given hidden in its message and body. The
+// remote server can repeat a key it was sent, for example in a message that
+// says it could not read it.
 func (c *Client) failure(
 	kind error,
 	status int,
 	body string,
 	message string,
 	hidden []string) error {
+	hidden = append([]string{c.resourceKey, c.licenseKey}, hidden...)
 	body = hide(body, hidden)
 	if len(body) > maximumErrorBody {
 		body = body[:maximumErrorBody] + "..."

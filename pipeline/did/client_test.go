@@ -367,8 +367,8 @@ func TestVerify_ATransportFailureIsAnError(t *testing.T) {
 	}
 }
 
-// Python test_verify_detailed_sends_the_licence_key_in_a_header; Go sends it in a POST body, as the spec asks.
-func TestVerifyDetailed_SendsTheLicenseKeyInTheBodyOnly(t *testing.T) {
+// Python test_verify_detailed_sends_the_licence_key_in_a_header.
+func TestVerifyDetailed_SendsTheLicenseKeyInAHeaderOnly(t *testing.T) {
 	cloud := newClientCloud(t)
 	cloud.reply("id/verify", http.StatusOK, `{"valid":true,"humanConfidence":"Medium"}`)
 	c := clientBuild(t, cloud, clientLicense, nil)
@@ -381,19 +381,32 @@ func TestVerifyDetailed_SendsTheLicenseKeyInTheBodyOnly(t *testing.T) {
 		t.Errorf("got valid %v, value %v %v", v.Valid(), value, ok)
 	}
 	r := cloud.last()
-	if r.Method != http.MethodPost || r.Path != "/api/v4/id/verify" || r.RawQuery != "" {
+	if r.Method != http.MethodGet || r.Path != "/api/v4/id/verify/"+clientResource {
 		t.Errorf("request = %s %s", r.Method, r.RequestURI)
 	}
-	if strings.Contains(r.RequestURI, clientLicense) {
-		t.Error("the License Key is in the URL")
+	q, _ := url.ParseQuery(r.RawQuery)
+	if q.Get("51did") != id.AsBase64URL() || q.Get("owid") != id.AsBase64URL() {
+		t.Errorf("query = %v", q)
 	}
-	f := r.form()
-	if f.Get("license") != clientLicense || f.Get("resource") != clientResource ||
-		f.Get("51did") != id.AsBase64URL() || f.Get("owid") != id.AsBase64URL() {
-		t.Errorf("form = %v", f)
+	if r.Header.Get("X-51D-License-Key") != clientLicense {
+		t.Errorf("X-51D-License-Key = %q", r.Header.Get("X-51D-License-Key"))
 	}
-	if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
-		t.Errorf("Content-Type = %q", r.Header.Get("Content-Type"))
+	if strings.Contains(r.RequestURI, clientLicense) || strings.Contains(r.Body, clientLicense) {
+		t.Error("the License Key is in the URL or the body")
+	}
+}
+
+// Verify sends no License Key, even where the Client holds one.
+func TestVerify_SendsNoLicenseKeyHeader(t *testing.T) {
+	cloud := newClientCloud(t)
+	cloud.reply("id/verify", http.StatusOK, `{"valid":true}`)
+	c := clientBuild(t, cloud, clientLicense, nil)
+	if _, err := c.Verify(context.Background(),
+		didTestID(t, didTestNewSigner(t), didTestFirstStart)); err != nil {
+		t.Fatal(err)
+	}
+	if h := cloud.last().Header.Get("X-51D-License-Key"); h != "" {
+		t.Errorf("X-51D-License-Key = %q", h)
 	}
 }
 
@@ -720,6 +733,9 @@ func clientEcho(status int, shape string) clientAnswer {
 				values = append(values, v)
 			}
 		}
+		if v := rec.Header.Get("X-51D-License-Key"); v != "" {
+			values = append(values, v)
+		}
 		switch shape {
 		case "errors":
 			var entries []string
@@ -819,7 +835,7 @@ func TestVerifyDetailed_ErrorsHoldNoLicenseKey(t *testing.T) {
 			if ce.StatusCode != status {
 				t.Errorf("%d %s: StatusCode = %d", status, shape, ce.StatusCode)
 			}
-			if cloud.last().form().Get("license") != license {
+			if cloud.last().Header.Get("X-51D-License-Key") != license {
 				t.Fatal("the request did not carry the License Key")
 			}
 			clientAssertNoPart(t, clientErrorTexts(err), license)
@@ -875,4 +891,61 @@ func mustJSON(v interface{}) string {
 		panic(err)
 	}
 	return string(b)
+}
+
+// The remote server can repeat the Resource Key it was sent, as in
+// "'<key>' could not be read as a valid resource key.", and a transport
+// error can quote the address it failed on, which holds the Resource Key.
+// Neither shows in an error, as in the Rust and Python clients.
+func TestClient_ErrorsHoldNoResourceKey(t *testing.T) {
+	ctx := context.Background()
+	echo := clientReplyFunc(func(*clientRequest) (int, string) {
+		return http.StatusBadRequest, mustJSON(map[string]interface{}{
+			"errors": []string{"'" + clientResource +
+				"' could not be read as a valid resource key."}})
+	})
+	for _, call := range []struct {
+		name  string
+		route string
+		run   func(c *Client, id *FodID) error
+	}{
+		{"Verify", "id/verify", func(c *Client, id *FodID) error {
+			_, err := c.Verify(ctx, id)
+			return err
+		}},
+		{"VerifyDetailed", "id/verify", func(c *Client, id *FodID) error {
+			_, err := c.VerifyDetailed(ctx, id)
+			return err
+		}},
+		{"Redeem", "id/redeem", func(c *Client, id *FodID) error {
+			_, err := c.Redeem(ctx, id, clientSealed, clientTransaction)
+			return err
+		}},
+		{"PublicKeys", "id/key", func(c *Client, _ *FodID) error {
+			_, err := c.PublicKeys(ctx)
+			return err
+		}},
+	} {
+		for _, answer := range []struct {
+			name string
+			a    clientAnswer
+		}{{"an answer that repeats it", echo}, {"a transport failure", clientHangUp()}} {
+			cloud := newClientCloud(t)
+			cloud.noKeepAlives()
+			cloud.answer(call.route, answer.a)
+			c := clientBuild(t, cloud, clientLicense, nil)
+			err := call.run(c, didTestID(t, didTestNewSigner(t), didTestFirstStart))
+			if err == nil {
+				t.Errorf("%s, %s: no error", call.name, answer.name)
+				continue
+			}
+			for _, text := range clientErrorTexts(err) {
+				if strings.Contains(text, clientResource) ||
+					strings.Contains(text, url.PathEscape(clientResource)) {
+					t.Errorf("%s, %s: the Resource Key is in %q",
+						call.name, answer.name, text)
+				}
+			}
+		}
+	}
 }
