@@ -4,10 +4,11 @@ name: Cloud 51Did Tests
 # against the cloud, with the Resource Key that carries the FODid product and
 # the License Key of the same account, which redeem needs.
 #
-# _51DEGREES_CLOUD_ENDPOINT, the cloud's API base, and
-# _51DEGREES_RESOURCE_KEY_51DID are organization variables, and
-# _51DEGREES_LICENSE_KEY_51DID is an organization secret, as for the other
-# languages' 51Did packages.
+# _51DEGREES_RESOURCE_KEY_51DID and _51DEGREES_LICENSE_KEY_51DID come from
+# the organization secrets of the same names, and _51DEGREES_CLOUD_ENDPOINT
+# from the organization variable CLOUD_STAGING_ENDPOINT, as for the other
+# languages' 51Did packages. The tests ask the staging cloud, because they
+# check what it does.
 #
 # The job fails when a name is empty or when a test was skipped or did not
 # run. A cloud test that passes without calling the cloud has proved
@@ -57,8 +58,8 @@ jobs:
         working-directory: pipeline
         shell: bash
         env:
-          _51DEGREES_CLOUD_ENDPOINT: ${{ vars._51DEGREES_CLOUD_ENDPOINT }}
-          _51DEGREES_RESOURCE_KEY_51DID: ${{ vars._51DEGREES_RESOURCE_KEY_51DID }}
+          _51DEGREES_CLOUD_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+          _51DEGREES_RESOURCE_KEY_51DID: ${{ secrets._51DEGREES_RESOURCE_KEY_51DID }}
           _51DEGREES_LICENSE_KEY_51DID: ${{ secrets._51DEGREES_LICENSE_KEY_51DID }}
         run: |
           missing=0
