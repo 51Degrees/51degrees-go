@@ -25,11 +25,12 @@
 //
 // The server listens on port 5151 and responds to every request with a JSON
 // document containing:
-//   - clientIp           — the detected client IP address
-//   - deviceDetection    — device properties detected from the request headers
-//   - ipIntelligence     — IP intelligence properties for the client IP
-//   - enterpriseDataFile — where to ask for a copy of the Enterprise data
-//     files, given when a property needs them
+//   - clientIp holds the detected client IP address
+//   - deviceDetection holds device properties detected from the request
+//     headers
+//   - ipIntelligence holds IP intelligence properties for the client IP
+//   - enterpriseDataFile says where to ask for a copy of the Enterprise
+//     data files, given when a property needs them
 //
 // Both engines are queried concurrently for each request.
 //
@@ -40,8 +41,8 @@
 //	_51DEGREES_IPI_PATH    Path to an IP Intelligence .ipi data file
 //	_51DEGREES_DD_PATH Path to a Device Detection .hash data file
 //
-// Run (from the examples/mixed directory — the mixed examples are a separate
-// Go module, so they cannot be run from the repository root):
+// Run it from the examples/mixed directory, because the mixed examples are a
+// separate Go module and cannot be run from the repository root.
 //
 //	go run ./getting_started_web
 //
@@ -316,6 +317,6 @@ func main() {
 	http.Handle("/", newMixedHandler(ddEngine, ipiEngine))
 
 	const addr = ":5151"
-	log.Printf("Mixed Getting Started Web Example — listening on %s", addr)
+	log.Printf("Mixed Getting Started Web Example is listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, nil))
 }
