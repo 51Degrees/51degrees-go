@@ -124,7 +124,8 @@ func (e *BaseCloudAspectEngine) PropertyListRequestFailed() bool {
 }
 
 // CloudRequestFailed reports whether the Cloud Request Engine has no
-// response for fd because its request to the cloud service failed.
+// response for fd, because its request to the cloud service failed or
+// wasn't sent.
 func (e *BaseCloudAspectEngine) CloudRequestFailed(fd core.FlowData) bool {
 	data, err := fd.Get(requestengine.DataKey)
 	if err != nil {
@@ -241,10 +242,10 @@ func ResponseJSON(fd core.FlowData) (string, error) {
 	if err != nil {
 		return "", core.NewDataError("cloud response not found; a CloudRequestEngine must run before a CloudAspectEngine")
 	}
-	// Distinguish a request that ran but failed (data present, marked failed)
-	// from one that never ran (no data), so downstream diagnostics are accurate.
+	// Tell a Cloud Request Engine with no response (data present, marked
+	// failed) from one that never ran (no data), so the message is accurate.
 	if crd, ok := data.(*requestengine.CloudRequestData); ok && crd.Failed() {
-		return "", core.NewDataError("cloud response not available; the cloud request failed")
+		return "", core.NewDataError("cloud response not available; the cloud request failed or was not sent")
 	}
 	v, err := data.Get(requestengine.JSONResponseProperty)
 	if err != nil {
