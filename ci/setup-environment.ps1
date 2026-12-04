@@ -12,7 +12,10 @@ if ($LASTEXITCODE -ne 0) { throw "go-junit-report not available" }
 . $PSScriptRoot/packages.ps1
 
 # Moves each requirement of an example on a published module of this
-# repository that names an earlier release than that module's latest.
+# repository that names an earlier release than that module's latest, then
+# tidies the example. The tidy runs even with nothing to move, because an
+# example's go.sum is written in the workspace and so has no entries for the
+# published modules it names.
 function Move-ExampleToRelease([string]$Folder, [hashtable]$Releases) {
     $mod = go mod edit -json (Join-Path $Folder go.mod) | ConvertFrom-Json
     $moves = @(foreach ($require in $mod.Require) {
@@ -25,12 +28,13 @@ function Move-ExampleToRelease([string]$Folder, [hashtable]$Releases) {
             "$($require.Path)@v$($Releases[$library])"
         }
     })
-    if (!$moves) { return }
-    Write-Host "Moving $Folder to $($moves -join ' ')"
     Push-Location $Folder
     try {
-        go get @moves
-        if ($LASTEXITCODE -ne 0) { throw "go get failed in $Folder" }
+        if ($moves) {
+            Write-Host "Moving $Folder to $($moves -join ' ')"
+            go get @moves
+            if ($LASTEXITCODE -ne 0) { throw "go get failed in $Folder" }
+        }
         go mod tidy
         if ($LASTEXITCODE -ne 0) { throw "go mod tidy failed in $Folder" }
     } finally {
@@ -73,6 +77,23 @@ if ($plan.Count -gt 0) {
     try {
         foreach ($example in 'device-detection', 'ip-intelligence', 'mixed', 'pipeline') {
             Move-ExampleToRelease (Join-Path $repo examples $example) $releases
+        }
+        # A module that requires another of this repository's modules builds
+        # against the published one too, and its go.sum, written in the
+        # workspace, has no entries for it either.
+        foreach ($library in $LibraryPaths) {
+            $folder = Join-Path $repo $library
+            $mod = go mod edit -json (Join-Path $folder go.mod) | ConvertFrom-Json
+            $needs = @($mod.Require | Where-Object {
+                $_.Path -like 'github.com/51Degrees/51degrees-go/*' })
+            if (!$needs) { continue }
+            Push-Location $folder
+            try {
+                go mod tidy
+                if ($LASTEXITCODE -ne 0) { throw "go mod tidy failed in $folder" }
+            } finally {
+                Pop-Location
+            }
         }
     } finally {
         Remove-Item Env:GOWORK
