@@ -25,6 +25,7 @@ package requestengine
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,10 @@ import (
 // can inspect or log it, and, for a response-level failure, the HTTP status
 // code and response headers so a caller can inspect them (for example a 429
 // Retry-After).
+//
+// When the errors array of a cloud answer holds more than one entry, Message
+// joins them with "; ", and Unwrap gives a *CloudRequestErrors holding one
+// CloudRequestError for each entry, which errors.As reaches.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/features/exception-handling.md#cloud-request-exception
 type CloudRequestError struct {
 	// Message describes the failure.
@@ -44,6 +49,12 @@ type CloudRequestError struct {
 	StatusCode int
 	// Headers are the response headers, or nil when not applicable.
 	Headers http.Header
+	// entries holds one error for each entry of the answer's errors array,
+	// or is nil when the array held one entry or none.
+	entries *CloudRequestErrors
+	// listed is set where the error is the answer's errors array, so its
+	// message is the remote server's own words.
+	listed bool
 }
 
 // Error returns the human-readable error message, including the cause if present.
@@ -54,8 +65,18 @@ func (e *CloudRequestError) Error() string {
 	return "cloud request error: " + e.Message
 }
 
-// Unwrap returns the underlying cause, enabling errors.Is/As traversal.
-func (e *CloudRequestError) Unwrap() error { return e.Cause }
+// Unwrap returns the underlying cause, enabling errors.Is/As traversal, or
+// the *CloudRequestErrors holding each entry of the answer's errors array
+// when it held more than one.
+func (e *CloudRequestError) Unwrap() error {
+	if e.Cause != nil {
+		return e.Cause
+	}
+	if e.entries != nil {
+		return e.entries
+	}
+	return nil
+}
 
 // NewCloudRequestError creates a CloudRequestError.
 func NewCloudRequestError(message string, cause error) *CloudRequestError {
@@ -82,4 +103,66 @@ type TemporarilyUnavailableError struct {
 func (e *TemporarilyUnavailableError) Error() string {
 	return fmt.Sprintf("cloud request engine is temporarily unavailable (recovering until %s)",
 		e.RecoveryUntil.Format(time.RFC3339))
+}
+
+// cloudErrorSeparator joins the messages of a cloud answer's errors array in
+// one message.
+const cloudErrorSeparator = "; "
+
+// CloudRequestErrors carries one CloudRequestError for each entry of the
+// errors array in a cloud answer, so a caller can read each entry on its own
+// as well as read them together. Unwrap gives the list, which is Go's
+// structure for several errors at once, so errors.Is and errors.As find any
+// of them. The engine returns it wrapped in a *CloudRequestError whose
+// Message joins the entries, so code that reads a *CloudRequestError gets
+// every entry's message, and errors.As reaches the CloudRequestErrors.
+// See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
+type CloudRequestErrors struct {
+	// Errors holds one error for each entry, in the order the answer gave
+	// them, each carrying the response status code and headers.
+	Errors []*CloudRequestError
+}
+
+// Error joins the message of every entry, in the order the answer gave them.
+func (e *CloudRequestErrors) Error() string {
+	msgs := make([]string, len(e.Errors))
+	for i, entry := range e.Errors {
+		msgs[i] = entry.Message
+	}
+	return "cloud request error: " + strings.Join(msgs, cloudErrorSeparator)
+}
+
+// Unwrap gives each entry as its own error, so errors.Is and errors.As reach
+// every one of them.
+func (e *CloudRequestErrors) Unwrap() []error {
+	out := make([]error, len(e.Errors))
+	for i, entry := range e.Errors {
+		out[i] = entry
+	}
+	return out
+}
+
+// NewCloudResponseErrors builds the error for a cloud answer whose errors
+// array holds the given messages, each with the response status code and
+// headers. One message gives a CloudRequestError on its own, and none gives
+// no error. Several give a CloudRequestError whose Message joins them with
+// "; ", and which wraps a CloudRequestErrors holding one for each.
+func NewCloudResponseErrors(messages []string, status int, headers http.Header) error {
+	switch len(messages) {
+	case 0:
+		return nil
+	case 1:
+		e := NewCloudResponseError(messages[0], status, headers)
+		e.listed = true
+		return e
+	}
+	entries := make([]*CloudRequestError, len(messages))
+	for i, message := range messages {
+		entries[i] = NewCloudResponseError(message, status, headers)
+	}
+	all := NewCloudResponseError(
+		strings.Join(messages, cloudErrorSeparator), status, headers)
+	all.entries = &CloudRequestErrors{Errors: entries}
+	all.listed = true
+	return all
 }

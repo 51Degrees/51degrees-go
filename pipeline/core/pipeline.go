@@ -46,8 +46,8 @@ type Pipeline interface {
 	// EvidenceKeyFilter returns a filter that includes the Evidence keys of every
 	// element in the Pipeline.
 	EvidenceKeyFilter() EvidenceKeyFilter
-	// IsConcurrent reports whether Flow Data created by this Pipeline uses
-	// thread-safe storage (required for parallel processing).
+	// IsConcurrent reports whether Flow Data created by this Pipeline adds
+	// Element Data with a compare and swap, as parallel processing needs.
 	IsConcurrent() bool
 	// IsSuppressProcessExceptions reports whether processing errors are logged
 	// rather than returned. Exposed so wrappers such as the web integration can
@@ -61,12 +61,17 @@ type Pipeline interface {
 }
 
 type pipeline struct {
-	elements                  []FlowElement
+	elements []FlowElement
+	// writes gives, for each element, the keys in lower case of the Element
+	// Data it writes, being its own and those of a group's members.
+	writes                    [][]string
 	logger                    *slog.Logger
 	concurrent                bool
 	suppressProcessExceptions bool
 	closeElements             bool
 	filter                    EvidenceKeyFilter
+	// lateWrites records the late writes logged for this Pipeline.
+	lateWrites lateWarnings
 
 	// properties is the elements' Property metadata, gathered on first use
 	// and again until every element has loaded its Properties, after which
@@ -195,8 +200,13 @@ func (p *pipeline) process(fd *flowData) error {
 	p.mu.Unlock()
 	defer p.inFlight.Done()
 
-	for _, e := range p.elements {
+	// Each element's Element Data is open for writing while it processes,
+	// and a write once it has finished is a late write.
+	for i, e := range p.elements {
+		since := fd.head.Load()
+		fd.openForWriting(p.writes[i])
 		p.processElement(e, fd)
+		fd.finishWriting(since, p.writes[i])
 	}
 
 	if !fd.HasErrors() {

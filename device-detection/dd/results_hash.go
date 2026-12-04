@@ -28,6 +28,7 @@ package dd
 // #include "device-detection-cxx.h"
 import "C"
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -54,7 +55,13 @@ var cMethodMap = map[C.HashMatchMethod]MatchMethod{
 	C.FIFTYONE_DEGREES_HASH_MATCH_METHOD_PREDICTIVE:  Predictive,
 }
 
-// ResultsHash wraps around a pointer to a value of C ResultsHash structure
+// ResultsHash wraps around a pointer to a value of C ResultsHash structure.
+//
+// A ResultsHash is not safe to use from several goroutines at once, because
+// reading a value writes into the native results, and ResultsHash takes no
+// lock. The caller is responsible for thread-safe access, so a caller that
+// shares one between goroutines coordinates that itself, for example with a
+// sync.Mutex of its own.
 type ResultsHash struct {
 	CPtr     *C.ResultsHash
 	CResults *interface{} // Pointer to a slice holding C results
@@ -80,6 +87,10 @@ func resultsFinalizer(res *ResultsHash) {
 // turned the synonym into a two-argument function-like macro, which cgo cannot
 // expand. Passing 0 mirrors what that macro injects; uaCapacity is ignored but
 // kept to keep the public signature stable for callers.
+//
+// A ResultsHash is not safe to use from several goroutines at once, so one
+// belongs to one goroutine at a time. The caller is responsible for
+// thread-safe access to one it shares.
 func NewResultsHash(
 	manager *ResourceManager,
 	uaCapacity uint32,
@@ -120,11 +131,10 @@ func (results *ResultsHash) Count() int {
 /* Metric Getters */
 
 // evaluateAll walks the graph of each component the results have not yet
-// walked. The walk of a component's graph sets the match metrics and the
-// matched User-Agent of its result, and unless the data set was created with
-// its properties named, a component's graph is walked only when one of its
-// properties is first read. So the getters below that read the results call
-// this first. It walks nothing when no graph is left to walk.
+// walked. Unless the data set was created with its properties named, a
+// component's graph is walked only when one of its properties is first read,
+// so DeviceIdByIndex, which reads the result items, calls this first. It
+// walks nothing when no graph is left to walk.
 func (results *ResultsHash) evaluateAll() error {
 	exp := NewException()
 	C.ResultsEvaluateAll(&results.CPtr.b.b, exp.CPtr)
@@ -179,147 +189,158 @@ func (results *ResultsHash) DeviceIdByIndex(
 	return C.GoString(&idCStr[0]), nil
 }
 
-// Iterations returns the number of iterations carried out in order to find
-// a match. A graph that cannot be read counts as one that matched nothing.
-func (results *ResultsHash) Iterations() int32 {
-	_ = results.evaluateAll()
-	iterations := int32(0)
-	cResults := (*results.CResults).([]C.ResultHash)
-	for i := 0; i < int(results.CPtr.count); i++ {
-		iterations += int32(cResults[i].iterations)
-	}
-	return iterations
+// resultMetrics are match metrics as the C library gives them, for one result
+// or added up over every result.
+type resultMetrics struct {
+	method       C.HashMatchMethod
+	difference   C.int32_t
+	drift        C.int32_t
+	iterations   C.int32_t
+	matchedNodes C.int32_t
 }
 
-// Iterations returns the number of iterations carried out in order to find
-// a match of a result pointed by an index.
-func (results *ResultsHash) IterationsByIndex(index uint32) (int32, error) {
+// metricsOfResult gives the match metrics of the result at index, from the C
+// library, which walks every graph not yet walked first. A walk that fails
+// gives an error, as does an index that is not that of a result. A graph
+// whose walk failed is not walked again, so its result then reads as one
+// that matched nothing.
+func (results *ResultsHash) metricsOfResult(index uint32) (resultMetrics, error) {
+	var m resultMetrics
 	if index >= uint32(results.Count()) {
-		return 0, fmt.Errorf(
+		return m, fmt.Errorf(
 			"index %d is out of range. Only %d results available",
 			index, results.Count())
 	}
-	if err := results.evaluateAll(); err != nil {
-		return 0, err
+	exp := NewException()
+	C.ResultsHashGetMatchMetricsForResult(results.CPtr, C.uint32_t(index),
+		&m.method, &m.difference, &m.drift, &m.iterations, &m.matchedNodes,
+		exp.CPtr)
+	if !exp.IsOkay() {
+		return resultMetrics{}, messageError(C.ExceptionGetMessage(exp.CPtr))
 	}
+	return m, nil
+}
+
+// totalMetrics gives the match metrics added up over every result, from the
+// C library, which walks every graph not yet walked first. The C library
+// gives zeros when a walk fails. The totals have no error to return, so on
+// that read the metrics the results hold are added up here instead, being
+// those of the graphs walked before the one that failed.
+func (results *ResultsHash) totalMetrics() resultMetrics {
+	var m resultMetrics
+	exp := NewException()
+	C.ResultsHashGetMatchMetrics(results.CPtr, &m.method, &m.difference,
+		&m.drift, &m.iterations, &m.matchedNodes, exp.CPtr)
+	if exp.IsOkay() {
+		return m
+	}
+	m = resultMetrics{method: C.FIFTYONE_DEGREES_HASH_MATCH_METHOD_NONE}
 	cResults := (*results.CResults).([]C.ResultHash)
-	return int32(cResults[index].iterations), nil
+	for i := 0; i < int(results.CPtr.count); i++ {
+		r := &cResults[i]
+		if r.method > m.method {
+			m.method = r.method
+		}
+		m.difference += r.difference
+		m.drift += r.drift
+		m.iterations += r.iterations
+		m.matchedNodes += r.matchedNodes
+	}
+	return m
+}
+
+// Iterations returns the number of iterations carried out in order to find
+// a match, added up over every result. A graph that cannot be read counts as
+// one that matched nothing, and the read whose walk fails counts only the
+// graphs walked before it.
+func (results *ResultsHash) Iterations() int32 {
+	return int32(results.totalMetrics().iterations)
+}
+
+// IterationsByIndex returns the number of iterations carried out in order
+// to find a match of a result pointed by an index.
+func (results *ResultsHash) IterationsByIndex(index uint32) (int32, error) {
+	m, err := results.metricsOfResult(index)
+	return int32(m.iterations), err
 }
 
 // Drift returns the drift of every result added together, each result's drift
 // being how far, in character positions, the substring's hashes were found
 // from where they were expected. A graph that cannot be read counts as one
-// that matched nothing.
+// that matched nothing, and the read whose walk fails counts only the graphs
+// walked before it.
 func (results *ResultsHash) Drift() int32 {
-	_ = results.evaluateAll()
-	drift := int32(0)
-	cResults := (*results.CResults).([]C.ResultHash)
-	for i := 0; i < int(results.CPtr.count); i++ {
-		drift += int32(cResults[i].drift)
-	}
-	return drift
+	return int32(results.totalMetrics().drift)
 }
 
 // DriftByIndex returns the drift for a matched substring of a result pointed
 // by an index.
 func (results *ResultsHash) DriftByIndex(index uint32) (int32, error) {
-	if index >= uint32(results.Count()) {
-		return 0, fmt.Errorf(
-			"index %d is out of range. Only %d results available",
-			index, results.Count())
-	}
-	if err := results.evaluateAll(); err != nil {
-		return 0, err
-	}
-	cResults := (*results.CResults).([]C.ResultHash)
-	return int32(cResults[index].drift), nil
+	m, err := results.metricsOfResult(index)
+	return int32(m.drift), err
 }
 
 // Difference returns the total difference between the results returned and
 // the target User-Agent. A graph that cannot be read counts as one that
-// matched nothing.
+// matched nothing, and the read whose walk fails counts only the graphs
+// walked before it.
 func (results *ResultsHash) Difference() int32 {
-	_ = results.evaluateAll()
-	difference := int32(0)
-	cResults := (*results.CResults).([]C.ResultHash)
-	for i := 0; i < int(results.CPtr.count); i++ {
-		difference += int32(cResults[i].difference)
-	}
-	return difference
+	return int32(results.totalMetrics().difference)
 }
 
 // DifferenceByIndex returns the difference between the result pointed by a
 // index and the target User-Agent.
 func (results *ResultsHash) DifferenceByIndex(index uint32) (int32, error) {
-	if index >= uint32(results.Count()) {
-		return 0, fmt.Errorf(
-			"index %d is out of range. Only %d results available",
-			index, results.Count())
-	}
-	if err := results.evaluateAll(); err != nil {
-		return 0, err
-	}
-	cResults := (*results.CResults).([]C.ResultHash)
-	return int32(cResults[index].difference), nil
+	m, err := results.metricsOfResult(index)
+	return int32(m.difference), err
 }
 
 // MatchedNodes returns the number of hash nodes matched within the evidence.
-// A graph that cannot be read counts as one that matched nothing.
+// A graph that cannot be read counts as one that matched nothing, and the
+// read whose walk fails counts only the graphs walked before it.
 func (results *ResultsHash) MatchedNodes() int32 {
-	_ = results.evaluateAll()
-	matchedNodes := int32(0)
-	cResults := (*results.CResults).([]C.ResultHash)
-	for i := 0; i < int(results.CPtr.count); i++ {
-		matchedNodes += int32(cResults[i].matchedNodes)
-	}
-	return matchedNodes
+	return int32(results.totalMetrics().matchedNodes)
 }
 
-// Method returns the method used to determine the match result. A graph that
-// cannot be read counts as one that matched nothing.
+// Method returns the method used to determine the match result, being the
+// highest any result used. A graph that cannot be read counts as one that
+// matched nothing, and the read whose walk fails counts only the graphs
+// walked before it.
 func (results *ResultsHash) Method() MatchMethod {
-	_ = results.evaluateAll()
-	method := None
-	cResults := (*results.CResults).([]C.ResultHash)
-	for i := 0; i < int(results.CPtr.count); i++ {
-		nextMethod := cMethodMap[cResults[i].method]
-		if nextMethod > method {
-			method = nextMethod
-		}
-	}
-	return method
+	return cMethodMap[results.totalMetrics().method]
 }
 
 // MethodByIndex returns the method use to determine a match result pointed
 // by a index.
 func (results *ResultsHash) MethodByIndex(index uint32) (MatchMethod, error) {
-	if index >= uint32(results.Count()) {
-		return None, fmt.Errorf(
-			"index %d is out of range. Only %d results available",
-			index, results.Count())
-	}
-	if err := results.evaluateAll(); err != nil {
+	m, err := results.metricsOfResult(index)
+	if err != nil {
 		return None, err
 	}
-	cResults := (*results.CResults).([]C.ResultHash)
-	return cMethodMap[cResults[index].method], nil
+	return cMethodMap[m.method], nil
 }
 
-// Trace returns the trace route in a readable format.
+// errTraceNotBuilt is the error TraceByIndex returns. The C library records
+// the route through a graph only in a debug build, which this package does
+// not compile.
+var errTraceNotBuilt = errors.New("the route through the graph is not " +
+	"recorded, as the C library records it only in a debug build, which " +
+	"this package does not compile")
+
+// Trace returns an empty string, as the route through the graph is not
+// recorded. TraceByIndex says why with an error.
 //
-// TODO: To be implemeted
+// Deprecated: The C library records the route only in a debug build, which
+// this package does not compile.
 func (results *ResultsHash) Trace() string {
-	// TODO: To be implemented
 	return ""
 }
 
-// TraceByIndex returns the trace reoute in a readable format of a result
-// pointed by a given index.
-//
-// TODO: To be implemeted
+// TraceByIndex returns an error saying the route through the graph is not
+// recorded, as the C library records it only in a debug build, which this
+// package does not compile.
 func (results *ResultsHash) TraceByIndex(index uint32) (string, error) {
-	// TODO: To be implemented
-	return "", nil
+	return "", errTraceNotBuilt
 }
 
 // UserAgents returns number of User-Agents that were used in the results.
@@ -327,18 +348,22 @@ func (results *ResultsHash) UserAgents() uint32 {
 	return uint32(results.CPtr.count)
 }
 
-// UserAgent return the user agent of a result pointed by a given index.
+// UserAgent return the user agent of a result pointed by a given index. The
+// C library gives it, walking every graph not yet walked first, and a walk
+// that fails gives an error. A graph whose walk failed is not walked again.
 func (results *ResultsHash) UserAgent(index int) (string, error) {
-	if index >= results.Count() {
+	if index < 0 || index >= results.Count() {
 		return "", fmt.Errorf(
 			"index %d is out of range. Only %d results available",
 			index, results.Count())
 	}
-	if err := results.evaluateAll(); err != nil {
-		return "", err
+	exp := NewException()
+	agent := C.ResultsHashGetMatchedUserAgent(results.CPtr, C.uint32_t(index),
+		exp.CPtr)
+	if !exp.IsOkay() {
+		return "", messageError(C.ExceptionGetMessage(exp.CPtr))
 	}
-	cResults := (*results.CResults).([]C.ResultHash)
-	return C.GoString(cResults[index].b.matchedUserAgent), nil
+	return C.GoString(agent), nil
 }
 
 // HasValuesByIndex returns whether the last detection returns any matched value
@@ -402,14 +427,42 @@ func (results *ResultsHash) NoValueReasonMessage(
 	return reason, nil
 }
 
-// Values returns a list of values resulted from a detection for a given
-// property index.
-//
-// TODO: To be implemeted
+// Values returns each value the detection gives for the property at the
+// required property index, being its place among the names the manager was
+// created with, in the order ValuesStringByIndex joins them. An index
+// outside those names, or one the data set has no property for, gives no
+// values. This matches the C API fiftyoneDegreesResultsHashGetValues.
 func (results *ResultsHash) Values(
 	requiredPropertyIndex int) (values []string, err error) {
-	// TODO: To be implemented
-	return nil, nil
+	dataSet := (*C.DataSetHash)(results.CPtr.b.b.dataSet)
+	available := dataSet.b.b.available
+	if requiredPropertyIndex < 0 || requiredPropertyIndex >=
+		int(C.PropertiesGetRequiredPropertyCount(available)) ||
+		C.PropertiesGetAvailableIndex(
+			available, C.int(requiredPropertyIndex)) < 0 {
+		return nil, nil
+	}
+	exp := NewException()
+	C.fiftyoneDegreesResultsHashGetValues(
+		results.CPtr, C.int(requiredPropertyIndex), exp.CPtr)
+	if !exp.IsOkay() {
+		return nil, messageError(C.ExceptionGetMessage(exp.CPtr))
+	}
+	// The C library holds each value as a string in the results' list of
+	// value items, which stays until the results are next used.
+	count := int(results.CPtr.values.count)
+	if count == 0 {
+		return nil, nil
+	}
+	items := unsafe.Slice(results.CPtr.values.items, count)
+	values = make([]string, 0, count)
+	for _, item := range items {
+		value := (*C.fiftyoneDegreesString)(unsafe.Pointer(item.data.ptr))
+		if value != nil {
+			values = append(values, C.GoString(&value.value))
+		}
+	}
+	return values, nil
 }
 
 // valuesStringWithSize returns a string of all values resulted from a detection.

@@ -20,9 +20,11 @@ Go 1.22 or later is required.
 
 The implementation favors the standard library: `log/slog` for logging,
 `encoding/json` for configuration, and `net/http` for HTTP and the web
-integration. The only third-party dependency is
+integration. The one third-party dependency is
 [`fsnotify`](https://github.com/fsnotify/fsnotify), used to watch data files for
-changes.
+changes. The *did* package reads the envelope of a 51Did with the OWID parser
+from [`owid-go`](https://github.com/SWAN-community/owid-go), held in
+`did/internal/owid` under its Apache 2.0 license, so it needs no other module.
 
 The [tested versions](https://51degrees.com/documentation/_product_summaries__tested_versions.html?utm_source=github&utm_medium=readme&utm_campaign=51degrees-go&utm_content=readme.md&utm_term=tested-versions)
 page shows the versions that are currently tested against. The software may run
@@ -43,6 +45,9 @@ fine against other versions, but additional caution should be applied.
     51Degrees cloud service.
   - *cloud/aspectengine* - The base for Cloud Aspect Engines, which deserialize
     the cloud response into typed data.
+  - *cloud/humanconfidence* - The Human Confidence Engine, which gives
+    HumanConfidence and HumanConfidenceSource and redeems a sealed Human
+    Confidence result. See [Human Confidence](#human-confidence).
 - **elements** - Common Flow Elements used by multiple other packages.
   - *elements/sequence* - Tracks the session id and callback sequence.
   - *elements/jsonbuilder* - Serializes Flow Data into JSON.
@@ -50,6 +55,10 @@ fine against other versions, but additional caution should be applied.
   - *elements/setheaders* - Gathers HTTP response headers to request more Evidence.
   - *elements/usagesharing* - Shares anonymized usage data with 51Degrees.
   - *elements/translation* - Translates values using YAML translation sources.
+  - *elements/derivedproperty* - Derives new properties from other elements' properties, following the rules in YAML or JSON scripts, such as HumanConfidence and IsGdpr.
+- **did** - Reads a 51Did, the 51Degrees identifier, and exposes each of its
+  fields by name. Its client verifies a 51Did with the remote server and
+  redeems a sealed creator context result.
 - **web** - The `net/http` web integration (middleware and intercepted endpoints).
 
 ## Installation
@@ -85,6 +94,7 @@ device detection, then these are available in this repository's
 | [4. Cloud Engine](../examples/pipeline/4_cloud_engine)                | Shows how to modify the simple element to perform the star sign lookup via a cloud service rather than locally. |
 | [5. Usage Sharing](../examples/pipeline/5_usage_sharing)              | Shows how to share usage with 51Degrees, configured from an options file. This helps us to keep our products up to date and accurate. |
 | [6. Result Caching](../examples/pipeline/6_caching)                   | Shows how the result caching feature works. |
+| [7. Derived Property](../examples/pipeline/7_derived_property)        | Shows how the Derived Property Element computes a property from properties other elements have produced, with a script held in code, a script file beside the example and the same Pipeline built from a configuration file, and what a script gives when a source property is missing. |
 
 Each example is a runnable program in [examples/pipeline](../examples/pipeline), a module of its own that uses
 the published Pipeline module. For example, from that folder:
@@ -122,14 +132,158 @@ if err != nil {
 defer pipeline.Close()
 
 mw := web.NewMiddleware(pipeline)
-http.ListenAndServe(":8080", mw.Handler(myAppHandler))
+http.ListenAndServe(":5151", mw.Handler(myAppHandler))
 
 // Inside myAppHandler:
 //   flowData, _ := web.FromContext(r.Context())
+//   A Flow Data cannot be used by two goroutines at once, so copy the
+//   values that work on another goroutine needs, and pass those:
+//   device, _ := flowData.Get("device")
+//   isMobile, _ := device.Get("ismobile")
+//   go record(isMobile)
 ```
 
 The example at [examples/pipeline/3_clientside_evidence](../examples/pipeline/3_clientside_evidence)
 stands up the middleware and exercises the full client-side round-trip.
+
+## Human Confidence
+
+HumanConfidence says how confident the cloud service is that a person is
+using the browser, as `High`, `Medium` or `Low`. HumanConfidenceSource says
+how it was worked out: `Passive` from the request alone, or `Active` where the
+browser also ran the 51Degrees browser tests. Both are in the `derived`
+Element Data.
+
+After the browser tests run, the page gets HumanConfidence sealed, so the
+browser can't read or change it. The page sends it back to your server as the
+`humanconfidence` parameter, which the web integration adds as the Evidence
+`query.humanconfidence`. Add the Human Confidence Engine
+(`cloud/humanconfidence`) after the Cloud Request Engine, and after any
+Derived Property Element. On a request that carries a sealed result, the
+Cloud Request Engine sends it in its one request, and the Human Confidence
+Engine gives HumanConfidence the redeemed Value and HumanConfidenceSource
+the source the cloud service gives. Your code only reads the two Properties
+and never redeems anything itself. A sealed result redeems once, within 10
+seconds, and needs the License Key of the same account set on the Cloud
+Request Engine. Where it isn't redeemed, for any reason, HumanConfidence is
+`Medium` and HumanConfidenceSource has no value, with a message that says
+why.
+
+A page whose request names HumanConfidence also gets the browser tests, so the
+client script's complete handlers run later than they otherwise would, by the
+time the tests take and one more request. A page can read the first
+response's Properties sooner through its change handlers.
+
+Where a page sets a Content Security Policy, it must allow these for the
+browser tests to run. Otherwise HumanConfidenceSource stays `Passive`.
+
+| Directive | Must allow |
+|-----------|------------|
+| `script-src` | The cloud service's host, and `'unsafe-eval'` |
+| `connect-src` | The cloud service's host |
+| `worker-src` | `blob:` |
+
+Each sealed result is bound to the page that asked for it by a transaction.
+When your server serves a page, it asks the Cloud Request Engine for a
+`HumanConfidencePage`, which holds a new page id and a transaction the engine
+keeps. The page loads the client script from the page's `ScriptURL`, which
+carries the transaction, and sends the page's `ID` back beside its sealed
+result as the `humanconfidencepage` parameter, the Evidence
+`query.humanconfidencepage`. The engine redeems with the transaction it kept
+for that page, once, and then lets it go. A transaction is kept for 10
+minutes, for at most 10,000 pages, the oldest let go first, and your code
+never reads it. A sealed result with no transaction kept for its page isn't
+sent, and isn't redeemed. The transactions are kept in the process that
+served the page, so the request with the sealed result has to reach it. See
+the Human Confidence example in `examples/pipeline/human_confidence`.
+
+No error or log entry the Cloud Request Engine writes holds the License Key,
+a sealed result or a transaction, in whole or in part. The engine never
+follows a redirect.
+
+The engine follows the
+[Human Confidence](https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md)
+specification's draft.
+
+## Thread safety
+
+A Flow Data is used by one goroutine at a time, and is not safe to use from
+several at once, apart from the members of a parallel group, which the
+Pipeline runs itself. Once `Process` has returned, a Flow Data may pass to
+another goroutine, which then uses it alone.
+
+Using a Flow Data from another goroutine while `Process` runs is a data race.
+It can end the whole program with a fatal error, such as
+`fatal error: concurrent map read and map write`, which `recover` does not
+catch, rather than return an error.
+
+The Pipeline adds no lock for this, to keep processing fast for the usual case
+of one goroutine per request. A caller that shares a Flow Data across
+goroutines is responsible for any locking.
+
+Element Data is written only by the Flow Element that provides it, or the Flow
+Elements that share it, and only while they process. A late write, being a
+write to the Flow Data once processing has finished, or to Element Data once
+the Flow Elements that write it have finished, logs a warning to the
+Pipeline's logger, once for each place in the code that makes it. Evidence
+added late is ignored. Element Data, errors and values added late are kept,
+apart from a value written to Element Data that a cache shares with other
+requests, which is ignored. Element Data that embeds `core.WriteGuard` and
+calls `CheckWrite`, such as the Derived Property Element's, refuses a late
+write with a panic that wraps `core.ErrElementDataFinished`, because it holds
+its values in a map with no lock that other goroutines may be reading. A
+late write to the Translation Engine's Element Data, whose map takes a lock,
+is kept with a warning. Adding Evidence, Element Data or an error to a Flow
+Data once it is closed panics with `core.ErrFlowDataFinished`. Two Flow
+Elements that write one Element Data instance must not be members of the
+same parallel group, so two Derived Property Elements MUST NOT be members of
+the same parallel group, nor two Translation Engines.
+
+Once its Flow Element has finished, Element Data may be read from several
+goroutines at once, except Element Data that reads its values from native
+results, such as the Device Detection `DeviceData` and the IP Intelligence
+`Data`. That Element Data takes no lock and is not safe to use from several
+goroutines at once. Members of a parallel group after the Device Detection
+or IP Intelligence on-premise Engine that read its Element Data are
+responsible for thread-safe access to it. A `sync.Mutex` the readers share
+protects it only when every reader takes it, and the Flow Elements in this
+repository, such as the JSON Builder, the JavaScript Builder, the Set
+Headers Element, the Derived Property Element, the Translation Engine and
+the IP Intelligence Countries Translation Engine, take no lock when they
+read other Element Data. So a member that reads that
+Engine's Element Data must not share a parallel group with any of these
+Flow Elements that also reads it, and the other members of the group that
+read it must all take the same lock.
+
+`FlowData.Close` returns the values of its Element Data to a pool, to be used
+again by a later Flow Data. Call it once the Flow Data and its values are no
+longer needed. After that, a read of the Element Data, or of the Flow Data,
+returns an error that wraps `core.ErrElementDataClosed`, and `AsMap` panics
+with one. The on-premise Device Detection and IP Intelligence data return
+their own `ErrDataFreed`. A reference kept after Close never reads another
+request's values, even while another goroutine closes the Flow Data.
+
+The web middleware does not close the Flow Data it makes, for a page or for
+the JavaScript and JSON endpoints. When each request ends, it calls
+`core.CloseResources`, which closes each Element Data that is an `io.Closer`
+and that no cache shares, such as the on-premise Device Detection and IP
+Intelligence data, so their native results are released at once. The Flow
+Data and its other Element Data are left to the garbage collector and never
+go back to a pool, so a value read from them after the request is the value
+the request gave, whether a handler or a Flow Element kept them. After the
+request, a value already read from native results is still given, and one
+not read before can fail, so read the values that work outliving the request
+needs while the request runs. Put
+a time limit such as `http.TimeoutHandler` around the middleware, not inside
+it, because the handler that a time limit gives up on keeps running after
+the time limit has returned.
+
+A custom Flow Element that gives the same Element Data to more than one Flow
+Data, or keeps it across requests, marks it with `core.MarkShared`, so it never
+goes back to a pool.
+
+This follows the Pipeline specification's
+[thread-safety page](https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md).
 
 ## Design notes
 
@@ -143,11 +297,23 @@ while the internals are idiomatic Go. In particular:
   non-generic interface, rather than generic methods.
 - **Composition over inheritance.** The deep `FlowElement` → `AspectEngine` →
   `CloudAspectEngine` hierarchy of the reference implementations is flattened
-  into small interfaces plus embeddable `Base*` structs. Caching and lazy
-  loading are applied by an engine-supplied compute function passed to
-  `BaseAspectEngine.Execute`, following the strategy pattern recommended in the
-  specification's
+  into small interfaces plus embeddable `Base*` structs. Caching is applied
+  around an engine-supplied compute function passed to
+  `BaseAspectEngine.Execute`, which runs it on the calling goroutine, following
+  the strategy pattern recommended in the specification's
   [reference-implementation notes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/reference-implementation-notes.md).
+  `SetLazyLoading` is deprecated and has no effect, as the specification's
+  [lazy loading](https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/advanced-features/lazy-loading.md)
+  page says. Long-running work belongs in a
+  [lazy property](https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md#lazy-properties)
+  of a Flow Element's own Element Data. The Cloud Request Engine works this
+  way. It starts its HTTP request while it processes and returns without
+  waiting, and every read of its `json-response` waits for that request.
+  A request that fails is recorded as the Cloud Request Engine's error by the
+  first Flow Element that reads `json-response` while the Flow Data is
+  processed. Once processing has finished, the failure reaches only the
+  reader, as the error of the read. Closing the engine, or the Pipeline that
+  holds it, waits for every request the engine has started.
 
 ## Project documentation
 

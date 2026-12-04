@@ -24,7 +24,7 @@
 // the raw JSON produced by the Cloud Request Engine and deserialize the portion
 // relevant to their Aspect into typed Element Data.
 //
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-aspect-engine.md
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md
 package aspectengine
 
 import (
@@ -36,21 +36,22 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
 )
 
 // configuratorURL is where a Resource Key with the products needed is made.
-const configuratorURL = "https://configure.51degrees.com/?utm_source=code&utm_medium=package&utm_campaign=51degrees-go&utm_content=pipeline-cloud-aspectengine-aspectengine.go&utm_term=missing-product"
+const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=package&utm_campaign=51degrees-go&utm_content=pipeline-cloud-aspectengine-aspectengine.go&utm_term=missing-product"
 
 // BaseCloudAspectEngine supplies the shared behavior for Cloud Aspect Engines.
 // Concrete engines embed it, set their data key and properties, and implement
 // Process using the parsing helpers provided here.
 //
-// Cloud Aspect Engines consume no Evidence directly and MUST NOT have a cache
-// added (there is no Evidence key to cache on); apply caching to the Cloud
-// Request Engine instead.
+// Cloud Aspect Engines consume no Evidence, so there is no key to cache on,
+// and a cache given to one is ignored with a warning (see SetCache).
 type BaseCloudAspectEngine struct {
 	*engines.BaseAspectEngine
 	missingProductLogged sync.Once
+	cacheIgnoredLogged   sync.Once
 
 	// requestEngine is the Cloud Request Engine of the first Pipeline the
 	// engine was added to, which its Properties come from.
@@ -83,6 +84,9 @@ func (e *BaseCloudAspectEngine) OnPipelineAdded(p core.Pipeline) error {
 		return nil
 	}
 	e.requestEngine.CompareAndSwap(nil, cre)
+	// The Cloud Request Engine normally knows the products by now, so a
+	// missing product is logged as the Pipeline is built.
+	e.loadCloudProperties()
 	return nil
 }
 
@@ -91,7 +95,7 @@ func (e *BaseCloudAspectEngine) OnPipelineAdded(p core.Pipeline) error {
 // Properties are absent until the Cloud Request Engine knows them, which is
 // when it was built or, after a transient failure then, once a request has
 // fetched them.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
 func (e *BaseCloudAspectEngine) Properties() []core.PropertyMetadata {
 	own := e.BaseAspectEngine.Properties()
 	cloud := e.loadCloudProperties()
@@ -120,7 +124,8 @@ func (e *BaseCloudAspectEngine) PropertyListRequestFailed() bool {
 }
 
 // CloudRequestFailed reports whether the Cloud Request Engine has no
-// response for fd because its request to the cloud service failed.
+// response for fd, because its request to the cloud service failed or
+// wasn't sent.
 func (e *BaseCloudAspectEngine) CloudRequestFailed(fd core.FlowData) bool {
 	data, err := fd.Get(requestengine.DataKey)
 	if err != nil {
@@ -131,7 +136,8 @@ func (e *BaseCloudAspectEngine) CloudRequestFailed(fd core.FlowData) bool {
 }
 
 // loadCloudProperties returns the product's Property metadata, building it
-// once the Cloud Request Engine knows the Properties.
+// once the Cloud Request Engine knows the Properties, and logs the missing
+// product when the Resource Key includes none for this engine.
 func (e *BaseCloudAspectEngine) loadCloudProperties() []core.PropertyMetadata {
 	if props := e.cloudProperties.Load(); props != nil {
 		return *props
@@ -145,6 +151,9 @@ func (e *BaseCloudAspectEngine) loadCloudProperties() []core.PropertyMetadata {
 		return nil
 	}
 	props := productMetadata(products, *el, e.DataKey())
+	if len(props) == 0 {
+		e.logMissingProduct()
+	}
 	e.cloudProperties.CompareAndSwap(nil, &props)
 	return *e.cloudProperties.Load()
 }
@@ -188,13 +197,31 @@ type productLogger interface {
 	logMissingProduct()
 }
 
-// logMissingProduct logs, once for this engine, that the Resource Key
-// includes no product for it.
+// logMissingProduct logs, once for this engine and at warning level, that
+// the Resource Key includes no product for it.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
 func (e *BaseCloudAspectEngine) logMissingProduct() {
 	e.missingProductLogged.Do(func() {
-		e.Logger().Error("the Resource Key includes no product for this "+
+		e.Logger().Warn("the Resource Key includes no product for this "+
 			"Cloud Aspect Engine, so it gives no Properties",
 			"product", e.DataKey(), "configurator", configuratorURL)
+	})
+}
+
+// SetCache keeps no cache and logs one warning, however often it is called.
+// The engine reads the Cloud Request Engine's answer for each request and
+// uses no Evidence, so a cache would have no key and would give every request
+// the first request's values. Code that sets a cache still builds and runs.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#configuration-options
+func (e *BaseCloudAspectEngine) SetCache(c cache.Cache) {
+	if c == nil {
+		return
+	}
+	e.cacheIgnoredLogged.Do(func() {
+		e.Logger().Warn("the cache given to this Cloud Aspect Engine is "+
+			"ignored, because the engine uses no Evidence and each request "+
+			"gets the values the cloud service returned for it",
+			"engine", e.DataKey())
 	})
 }
 
@@ -215,10 +242,10 @@ func ResponseJSON(fd core.FlowData) (string, error) {
 	if err != nil {
 		return "", core.NewDataError("cloud response not found; a CloudRequestEngine must run before a CloudAspectEngine")
 	}
-	// Distinguish a request that ran but failed (data present, marked failed)
-	// from one that never ran (no data), so downstream diagnostics are accurate.
+	// Tell a Cloud Request Engine with no response (data present, marked
+	// failed) from one that never ran (no data), so the message is accurate.
 	if crd, ok := data.(*requestengine.CloudRequestData); ok && crd.Failed() {
-		return "", core.NewDataError("cloud response not available; the cloud request failed")
+		return "", core.NewDataError("cloud response not available; the cloud request failed or was not sent")
 	}
 	v, err := data.Get(requestengine.JSONResponseProperty)
 	if err != nil {
@@ -240,7 +267,7 @@ func ResponseJSON(fd core.FlowData) (string, error) {
 // not an error, so ParseAspect returns an empty map, and the engine built on
 // BaseCloudAspectEngine whose data key is aspectKey logs the missing product
 // once.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
 func ParseAspect(fd core.FlowData, aspectKey string) (map[string]json.RawMessage, error) {
 	raw, err := ResponseJSON(fd)
 	if err != nil {
@@ -287,7 +314,7 @@ func productMissing(fd core.FlowData, aspectKey string) bool {
 // AspectPropertyValue. If the JSON value is absent or null, the helper looks for
 // a sibling Property suffixed with "nullreason" and uses it as the no-value
 // message, implementing the Null Values feature.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#processing
 func PropertyValue[T any](aspect map[string]json.RawMessage, name string) engines.AspectPropertyValue[T] {
 	raw, ok := aspect[name]
 	if ok && !isJSONNull(raw) {
@@ -316,7 +343,7 @@ func isJSONNull(raw json.RawMessage) bool {
 // normally fetched the Properties when it was built, but after a transient
 // failure then it fetches them on first use, so the result is not cached and
 // is derived again on each call.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
 func AspectProperties(fd core.FlowData, element core.FlowElement, aspectKey string) ([]core.PropertyMetadata, error) {
 	re := fd.Pipeline().GetElement(requestengine.DataKey)
 	cre, ok := re.(*requestengine.CloudRequestEngine)

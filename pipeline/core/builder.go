@@ -22,7 +22,10 @@
 
 package core
 
-import "log/slog"
+import (
+	"fmt"
+	"log/slog"
+)
 
 // PipelineBuilder constructs immutable Pipeline instances. Flow Elements are
 // added in flow order. This is the Go analogue of the fluent Pipeline builder
@@ -52,8 +55,9 @@ func (b *PipelineBuilder) SetLogger(l *slog.Logger) *PipelineBuilder {
 	return b
 }
 
-// SetConcurrent configures whether Flow Data created by the Pipeline uses
-// thread-safe storage. This must be enabled when using parallel processing.
+// SetConcurrent configures whether Flow Data created by the Pipeline adds
+// Element Data with a compare and swap, so that several goroutines can add at
+// once. A Pipeline with a parallel group is concurrent whatever this says.
 func (b *PipelineBuilder) SetConcurrent(v bool) *PipelineBuilder {
 	b.concurrent = v
 	return b
@@ -77,6 +81,106 @@ func (b *PipelineBuilder) SetAutoCloseElements(v bool) *PipelineBuilder {
 	return b
 }
 
+// RunsLast is implemented by a Flow Element that must be the last Flow
+// Element of a Pipeline and outside any parallel group, as the usage sharing
+// element must. RunsLast names the element for the warning Build logs when
+// it is anywhere else. Build moves it to the end of the Pipeline, out of any
+// ParallelElements group, where the specification has a builder refuse the
+// Pipeline, so that code that adds it elsewhere keeps working.
+// See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L112
+type RunsLast interface {
+	RunsLast() string
+}
+
+// warnMisplaced logs that an element that must run last is in a group
+// Build cannot move it out of.
+func warnMisplaced(logger *slog.Logger, r RunsLast, e FlowElement) {
+	logger.Warn(fmt.Sprintf("%s '%s' must be the last Flow Element and "+
+		"outside any parallel group, so that it reads the Evidence every "+
+		"other Flow Element adds. The Pipeline is built with it where it "+
+		"was added.", r.RunsLast(), e.DataKey()))
+}
+
+// warnMoved logs that an element that must run last was added before
+// another element, and has been moved to the end of the Pipeline.
+func warnMoved(logger *slog.Logger, r RunsLast, e FlowElement) {
+	logger.Warn(fmt.Sprintf("%s '%s' must be the last Flow Element and "+
+		"outside any parallel group, so that it reads the Evidence every "+
+		"other Flow Element adds. It is moved to the end of the Pipeline.",
+		r.RunsLast(), e.DataKey()))
+}
+
+// warnMovedOutOfGroup logs that an element that must run last was in a
+// parallel group, and has been moved to the end of the Pipeline.
+func warnMovedOutOfGroup(logger *slog.Logger, r RunsLast, e FlowElement) {
+	logger.Warn(fmt.Sprintf("%s '%s' must be the last Flow Element and "+
+		"outside any parallel group, so that it reads the Evidence every "+
+		"other Flow Element adds, and no other member of a group writes "+
+		"what it reads while it reads it. It is moved out of its parallel "+
+		"group to the end of the Pipeline.", r.RunsLast(), e.DataKey()))
+}
+
+// moveToEnd gives elements with each element that must run last, whether
+// added before another element or to a ParallelElements group at any depth,
+// moved to the end in the order it was added, and logs one warning for each
+// one moved. A group left with no members is left out.
+func moveToEnd(logger *slog.Logger, elements []FlowElement) []FlowElement {
+	var kept, moved []FlowElement
+	for i, e := range elements {
+		if r, ok := e.(RunsLast); ok {
+			if i != len(elements)-1 {
+				warnMoved(logger, r, e)
+			}
+			moved = append(moved, e)
+			continue
+		}
+		group, ok := e.(*ParallelElements)
+		if !ok {
+			kept = append(kept, e)
+			continue
+		}
+		rest, out := withoutRunsLast(group)
+		for _, m := range out {
+			warnMovedOutOfGroup(logger, m.(RunsLast), m)
+		}
+		if rest != nil {
+			kept = append(kept, rest)
+		}
+		moved = append(moved, out...)
+	}
+	return append(kept, moved...)
+}
+
+// withoutRunsLast gives group without its members, at any depth, that must
+// run last, and those members. It gives group itself when it has none, and
+// no group when it has no other members.
+func withoutRunsLast(group *ParallelElements) (*ParallelElements,
+	[]FlowElement) {
+	var kept, moved []FlowElement
+	for _, c := range group.children {
+		if _, ok := c.(RunsLast); ok {
+			moved = append(moved, c)
+			continue
+		}
+		if inner, ok := c.(*ParallelElements); ok {
+			rest, out := withoutRunsLast(inner)
+			moved = append(moved, out...)
+			if rest != nil {
+				kept = append(kept, rest)
+			}
+			continue
+		}
+		kept = append(kept, c)
+	}
+	switch {
+	case len(moved) == 0:
+		return group, nil
+	case len(kept) == 0:
+		return nil, moved
+	}
+	return NewParallelElements(group.Logger(), kept...), moved
+}
+
 // Build creates the immutable Pipeline. It aggregates the Evidence key filter
 // across all elements, then notifies each element that it has been added to
 // the Pipeline. The Pipeline gathers the elements' Property metadata when it
@@ -87,14 +191,13 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		logger = slog.Default()
 	}
 
-	elements := make([]FlowElement, len(b.elements))
-	copy(elements, b.elements)
+	elements := moveToEnd(logger, b.elements)
 
 	filters := make([]EvidenceKeyFilter, 0, len(elements))
-	// Flow Data must use thread-safe storage if it was explicitly requested or if
-	// any element processes concurrently (e.g. ParallelElements). Deriving this
-	// from the elements removes the foot-gun of adding parallel work without
-	// remembering to enable concurrency.
+	// Flow Data adds Element Data with a compare and swap if that was asked
+	// for or if any element processes concurrently (e.g. ParallelElements).
+	// Deriving this from the elements means adding parallel work needs no
+	// other setting.
 	concurrent := b.concurrent
 	for _, e := range elements {
 		filters = append(filters, e.EvidenceKeyFilter())
@@ -105,6 +208,9 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		// Data, so duplicate keys within a group would race a non-synchronized
 		// map. Reject that at build time rather than crash at run time.
 		if group, ok := e.(childLister); ok {
+			if r, c := runsLastWithin(group); r != nil {
+				warnMisplaced(logger, r, c)
+			}
 			seen := make(map[string]struct{})
 			for _, c := range group.Children() {
 				if _, dup := seen[c.DataKey()]; dup {
@@ -117,14 +223,21 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		}
 	}
 
+	writes := make([][]string, len(elements))
+	for i, e := range elements {
+		writes[i] = writtenKeys(e)
+	}
+
 	p := &pipeline{
 		elements:                  elements,
+		writes:                    writes,
 		logger:                    logger,
 		concurrent:                concurrent,
 		suppressProcessExceptions: b.suppressProcessExceptions,
 		closeElements:             !b.keepElementsOpen,
 		filter:                    NewAggregateFilter(filters...),
 	}
+	p.lateWrites.logger = logger
 
 	for i, e := range elements {
 		if err := e.OnPipelineAdded(p); err != nil {
@@ -142,4 +255,32 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		}
 	}
 	return p, nil
+}
+
+// runsLastWithin gives the first member of group, at any depth, that must run
+// last, so that a group inside a group cannot hold one.
+func runsLastWithin(group childLister) (RunsLast, FlowElement) {
+	for _, c := range group.Children() {
+		if r, ok := c.(RunsLast); ok {
+			return r, c
+		}
+		if inner, ok := c.(childLister); ok {
+			if r, e := runsLastWithin(inner); r != nil {
+				return r, e
+			}
+		}
+	}
+	return nil, nil
+}
+
+// writtenKeys gives the keys, in lower case, of the Element Data e writes,
+// being its own and those of the members of a group.
+func writtenKeys(e FlowElement) []string {
+	keys := []string{lower(e.DataKey())}
+	if group, ok := e.(childLister); ok {
+		for _, c := range group.Children() {
+			keys = append(keys, writtenKeys(c)...)
+		}
+	}
+	return keys
 }
