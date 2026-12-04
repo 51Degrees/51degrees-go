@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx d25b009e3c66a27e079b128f0e56c28cdeeecf3d by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 4918ab925ec88046c85d396664c56e416b67c2c7 by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -181,6 +181,7 @@
 #define fiftyoneDegreesFreeAligned ipi_fiftyoneDegreesFreeAligned
 #define fiftyoneDegreesGetCollectionKeyTypeForStoredValueType ipi_fiftyoneDegreesGetCollectionKeyTypeForStoredValueType
 #define fiftyoneDegreesHeaderGetIndex ipi_fiftyoneDegreesHeaderGetIndex
+#define fiftyoneDegreesHeaderHasUniqueId ipi_fiftyoneDegreesHeaderHasUniqueId
 #define fiftyoneDegreesHeadersCreate ipi_fiftyoneDegreesHeadersCreate
 #define fiftyoneDegreesHeadersFree ipi_fiftyoneDegreesHeadersFree
 #define fiftyoneDegreesHeadersGetHeaderFromUniqueId ipi_fiftyoneDegreesHeadersGetHeaderFromUniqueId
@@ -5478,6 +5479,11 @@ struct fiftyone_degrees_header_t {
 	fiftyoneDegreesHeaderPtrs* segmentHeaders; /**< Array of pointers to raw
 												  headers that form this pseudo
 												  header */
+	fiftyoneDegreesHeaderID* otherHeaderIds; /**< Unique ids of the other
+											 strings in the data set that hold
+											 this name ignoring case, or NULL
+											 if there are none */
+	uint32_t otherHeaderIdsCount; /**< Number of ids in otherHeaderIds */
 };
 
 #define FIFTYONE_DEGREES_HEADERS_MEMBERS \
@@ -5547,10 +5553,11 @@ EXTERNAL int fiftyoneDegreesHeaderGetIndex(
 
 /**
  * Gets a pointer to the header in the headers structure with a unique id
- * matching the one provided. If the headers structure does not contain a
- * header with the unique id, NULL will be returned.
- * This method assumes that the headers in the structure are unique, if they
- * are not, then the first matching header will be returned.
+ * matching the one provided. Header names are case-insensitive, so a data set
+ * that holds the same name more than once, for example `X-Device-User-Agent`
+ * and `x-Device-User-Agent`, has one header with a unique id for each, and
+ * every one of those ids returns that header. If the headers structure does
+ * not contain a header with the unique id, NULL will be returned.
  * @param headers pointer to the headers structure to search
  * @param uniqueId id to search for
  * @return pointer to the matching header, or NULL
@@ -5558,6 +5565,17 @@ EXTERNAL int fiftyoneDegreesHeaderGetIndex(
 EXTERNAL fiftyoneDegreesHeader* fiftyoneDegreesHeadersGetHeaderFromUniqueId(
 	fiftyoneDegreesHeaders *headers,
     fiftyoneDegreesHeaderID uniqueId);
+
+/**
+ * Determines if the unique id is one of the header's, either its headerId or
+ * one of its otherHeaderIds. Only a header from the data set has unique ids.
+ * @param header to check
+ * @param uniqueId id of a string in the data set
+ * @return true if the string holds the name of the header, otherwise false
+ */
+EXTERNAL bool fiftyoneDegreesHeaderHasUniqueId(
+	fiftyoneDegreesHeader *header,
+	fiftyoneDegreesHeaderID uniqueId);
 
 /**
  * Frees the memory allocated by the #fiftyoneDegreesHeadersCreate method.
@@ -5708,10 +5726,17 @@ EXTERNAL uint32_t fiftyoneDegreesComponentGetDefaultProfileId(
 /**
  * Where the component's key value pairs relate to headers creates an array of
  * pointers to the relevant headers in the same order as the key value pairs.
+ * Keys whose names differ only in case point to the same header, as
+ * #fiftyoneDegreesHeadersGetHeaderFromUniqueId finds it from either key. A
+ * key that is not the unique id of any header means the data cannot be used,
+ * so the exception is set to #FIFTYONE_DEGREES_STATUS_CORRUPT_DATA and NULL
+ * is returned, so that no entry in the array is ever NULL.
  * @param component to get the headers for
  * @param headers array to find the corresponding header in
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h
+ * @return the array of headers, or NULL if a key names no header or the
+ * memory could not be allocated
  */
 EXTERNAL fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	fiftyoneDegreesComponent* component,
@@ -6151,7 +6176,9 @@ typedef struct fiftyone_degrees_resource_manager_t {
  * to manage access to.
  * The resourceHandle parameter must point to the handle within the resource
  * under management so that the handle can be assigned to the resource before
- * the resource is placed under management.
+ * the resource is placed under management. If there is not enough memory for
+ * the handle, the handle is set to NULL, the manager has no active handle,
+ * and the resource stays with the caller.
  *
  * @param manager the resource manager to initialise with the resource
  * @param resource pointer to the resource which the manager should manage
@@ -6168,7 +6195,8 @@ EXTERNAL void fiftyoneDegreesResourceManagerInit(
 /**
  * Frees any data associated with the manager and releases the manager. The
  * resource, and the memory of a handle still in use, are freed when the last
- * use is released. It must not run at the same time as
+ * use is released. It allocates no memory, and leaves the manager with no
+ * active handle. It must not run at the same time as
  * #fiftyoneDegreesResourceHandleIncUse or #fiftyoneDegreesResourceReplace
  * for the same manager, and neither may be called after it.
  *
@@ -6213,7 +6241,8 @@ EXTERNAL int32_t fiftyoneDegreesResourceHandleGetUse(
  * not being used it will be freed. Otherwise it is left to the decrement 
  * function to free the resource when the usage count is zero. The memory of
  * the replaced handle itself, a few tens of bytes, is kept until the manager
- * is freed, because a thread can still be reading it.
+ * is freed, because a thread can still be reading it. If there is not enough
+ * memory for the new handle, it is set to NULL and the manager is unchanged.
  * @param manager the resource manager to initialise with the resource
  * @param newResource pointer to the resource which the manager should manage
  * access to
@@ -7128,7 +7157,8 @@ EXTERNAL uint32_t fiftyoneDegreesEvidenceIterate(
  * single header does not use the buffer but has the same limit, so one that
  * could not fit with a null terminator is ignored in the same way. When the
  * buffer is null nothing is assembled and no limit applies, which suits a
- * caller only checking which headers are present.
+ * caller only checking which headers are present. A null entry in the headers
+ * is skipped.
  *
  * @param evidence key value pairs including prefixes
  * @param prefixes one or more prefix flags to return values for
@@ -8120,9 +8150,10 @@ void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet);
  * @param initDataSet init method used to initialise the new data set from the
  * memory pointer provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -8153,9 +8184,10 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
  * @param initDataSet init method used to initialise the new data set from the
  * file provided
  * @param freeDataSet the engine's free method, called on the replacement
- * data set if initialisation fails so a failed reload does not leak. Must
- * be safe on a partially initialised data set, which every engine's free
- * method is because its init method resets the pointers first
+ * data set if initialisation fails, or if there is not enough memory to make
+ * it the active data set, so a failed reload does not leak. Must be safe on a
+ * partially initialised data set, which every engine's free method is
+ * because its init method resets the pointers first
  * @param exception pointer to an exception data structure to be used if an
  * exception occurs. See exceptions.h.
  * @return the status associated with the data set reload. Any value other than
@@ -10778,6 +10810,7 @@ MAP_TYPE(WeightedItemList)
 #define PropertiesRequiredNamesFewerThan fiftyoneDegreesPropertiesRequiredNamesFewerThan /**< Synonym for #fiftyoneDegreesPropertiesRequiredNamesFewerThan function. */
 #define CollectionGetIsMemoryOnly fiftyoneDegreesCollectionGetIsMemoryOnly /**< Synonym for #fiftyoneDegreesCollectionGetIsMemoryOnly function. */
 #define HeaderGetIndex fiftyoneDegreesHeaderGetIndex /**< Synonym for #fiftyoneDegreesHeaderGetIndex function. */
+#define HeaderHasUniqueId fiftyoneDegreesHeaderHasUniqueId /**< Synonym for #fiftyoneDegreesHeaderHasUniqueId function. */
 #define FileWrite fiftyoneDegreesFileWrite /**< Synonym for #fiftyoneDegreesFileWrite function. */
 #define FilePoolInit fiftyoneDegreesFilePoolInit /**< Synonym for #fiftyoneDegreesFilePoolInit function. */
 #define FileCreateDirectory fiftyoneDegreesFileCreateDirectory /**< Synonym for #fiftyoneDegreesFileCreateDirectory function. */
@@ -13564,7 +13597,8 @@ fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	fiftyoneDegreesException* exception) {
 	const ComponentKeyValuePair* keyValue;
 	HeaderPtrs* componentHeaders;
-	
+	Header* header;
+
 	// Create an array of header pointers.
 	FIFTYONE_DEGREES_ARRAY_CREATE(
 		fiftyoneDegreesHeaderPtr,
@@ -13576,15 +13610,22 @@ fiftyoneDegreesHeaderPtrs* fiftyoneDegreesComponentGetHeaders(
 	}
 
 	// Add the header from the headers array that relate to each header if the
-	// component considers.
+	// component considers. A lookup reads every header in the array, so a key
+	// that names no header means the data cannot be used.
 	for (uint32_t i = 0; i < component->keyValuesCount; i++) {
 		keyValue = ComponentGetKeyValuePair(
-			component, 
-			(uint16_t)i, 
+			component,
+			(uint16_t)i,
 			exception);
-		componentHeaders->items[i] = 
+		header = keyValue == NULL ?
+			NULL :
 			HeadersGetHeaderFromUniqueId(headers, keyValue->key);
-		componentHeaders->count++;
+		if (header == NULL) {
+			EXCEPTION_SET(CORRUPT_DATA);
+			Free(componentHeaders);
+			return NULL;
+		}
+		componentHeaders->items[componentHeaders->count++] = header;
 	}
 	assert(componentHeaders->count == componentHeaders->capacity);
 
@@ -13671,13 +13712,15 @@ static StatusCode allocate(
 
 static StatusCode replace(
 	ResourceManager *manager,
-	DataSetBase *replacement) {
+	DataSetBase *replacement,
+	void(*freeDataSet)(void*)) {
 
-	// Switch the active data set for the new one.
+	// Switch the active data set for the new one. If there is not enough
+	// memory to do so, the data set in use stays, and the replacement is
+	// freed with the engine's free method, which frees all it holds.
 	ResourceReplace(manager, replacement, &replacement->handle);
 	if (replacement->handle == NULL) {
-		DataSetFree(replacement);
-		Free(replacement);
+		freeDataSet(replacement);
 		return INSUFFICIENT_MEMORY;
 	}
 
@@ -13985,7 +14028,7 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
 		existing->masterFileName,
 		sizeof(replacement->masterFileName));
 
-	status = replace(manager, replacement);
+	status = replace(manager, replacement, freeDataSet);
 	DataSetRelease(existing);
 	return status;
 }
@@ -14036,7 +14079,7 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromFile(
 		return status;
 	}
 
-	status = replace(manager, replacement);
+	status = replace(manager, replacement, freeDataSet);
 	DataSetRelease(existing);
 	return status;
 }
@@ -14496,6 +14539,11 @@ bool fiftyoneDegreesEvidenceIterateForHeaders(
 	// header.
 	for (uint32_t i = 0; i < headers->count; i++) {
 		header = headers->items[i];
+
+		// A missing header has no name to find evidence by.
+		if (header == NULL) {
+			continue;
+		}
 
 		// Try and process the header as a standard header.
 		if (processHeader(
@@ -15960,23 +16008,15 @@ static bool isHeaderValid(const char* value) {
 }
 
 /**
- * True if the value does not exist in the headers collection already, 
- * otherwise false.
- */
-static bool isUnique(Headers* headers, const char* value) {
-	for (uint32_t i = 0; i < headers->count; i++) {
-		if (StringCompare(headers->items[i].name, value) == 0) {
-			return false;
-		}
-	}
-	return true;
-}
-
-/**
  * Free the members of the header, leaving them null. A header that fails part
  * way through is freed here and then again with the array that holds it.
  */
 static void freeHeader(Header* header) {
+	if (header->otherHeaderIds != NULL) {
+		Free((void*)header->otherHeaderIds);
+		header->otherHeaderIds = NULL;
+		header->otherHeaderIdsCount = 0;
+	}
 	if (header->name != NULL) {
 		Free((void*)header->name);
 		header->name = NULL;
@@ -16004,6 +16044,8 @@ static void initHeaders(Headers* headers) {
 		h->name = NULL;
 		h->pseudoHeaders = NULL;
 		h->segmentHeaders = NULL;
+		h->otherHeaderIds = NULL;
+		h->otherHeaderIdsCount = 0;
 	}
 }
 
@@ -16056,9 +16098,11 @@ static int countAllSegments(void* state, HeadersGetMethod get) {
 			segments = countHeaderSegments(STRING(item.data.ptr)); // header is string
 			count += segments;
 
-			// If there are more than one segment then this is a pseudo header 
-			// and the count should also include the full header.
-			if (segments > 1) {
+			// A name holding a separator is a pseudo header, whatever number
+			// of segments it has. addHeadersFromDataSet adds a header for the
+			// full name and addHeadersFromHeader one for each segment, so the
+			// full name is counted as well as the segments.
+			if (strchr(name, PSEUDO_HEADER_SEP) != NULL) {
 				count++;
 			}
 		}
@@ -16184,8 +16228,41 @@ static Header* getHeader(Headers* headers, const char* name, size_t length) {
 }
 
 /**
+ * Adds the unique id to the data set header that already holds the same name,
+ * so that the id finds the header. Header names are case-insensitive (RFC 9110
+ * section 5.1), so a data set holding the name in two cases has one header.
+ */
+static bool addHeaderId(
+	Header* header,
+	HeaderID headerId,
+	Exception* exception) {
+	HeaderID* ids;
+	(void)exception; // Not used when exceptions are disabled.
+	if (HeaderHasUniqueId(header, headerId)) {
+		return true;
+	}
+	ids = (HeaderID*)Malloc(
+		sizeof(HeaderID) * (header->otherHeaderIdsCount + 1));
+	if (ids == NULL) {
+		EXCEPTION_SET(INSUFFICIENT_MEMORY);
+		return false;
+	}
+	if (header->otherHeaderIds != NULL) {
+		memcpy(
+			ids,
+			header->otherHeaderIds,
+			sizeof(HeaderID) * header->otherHeaderIdsCount);
+		Free((void*)header->otherHeaderIds);
+	}
+	ids[header->otherHeaderIdsCount++] = headerId;
+	header->otherHeaderIds = ids;
+	return true;
+}
+
+/**
  * Adds headers returned from the state and get method. The capacity of the
  * headers must be sufficient for the data set headers that will be returned.
+ * A name already added under another unique id adds that id to the header.
  */
 static bool addHeadersFromDataSet(
 	void* state,
@@ -16195,6 +16272,8 @@ static bool addHeadersFromDataSet(
 	Item item;
     long headerId;
 	const char* name;
+	size_t length;
+	Header* existing;
 	uint32_t index = 0;
 	DataReset(&item.data);
 
@@ -16210,23 +16289,39 @@ static bool addHeadersFromDataSet(
 			}
 			return false;
 		}
-		if (isHeaderValid(name) && isUnique(headers, name)) {
+		if (isHeaderValid(name)) {
+			length = strlen(name);
+			existing = getHeader(headers, name, length);
+			if (existing != NULL) {
 
-			// Set the next header from the data set name item aborting if 
-			// there was a problem.
-			if (setHeaderFromDataSet(
-				&headers->items[headers->count],
-				name,
-				strlen(name),
-				(HeaderID)headerId,
-				headers->capacity,
-				exception) == false) {
-				COLLECTION_RELEASE(item.collection, &item);
-				return false;
+				// The name is already a header, perhaps in another case, so
+				// the unique id also finds that header.
+				if (addHeaderId(
+					existing,
+					(HeaderID)headerId,
+					exception) == false) {
+					COLLECTION_RELEASE(item.collection, &item);
+					return false;
+				}
 			}
+			else {
 
-			// Move to the next available header to be populated.
-			headers->count++;
+				// Set the next header from the data set name item aborting if
+				// there was a problem.
+				if (setHeaderFromDataSet(
+					&headers->items[headers->count],
+					name,
+					length,
+					(HeaderID)headerId,
+					headers->capacity,
+					exception) == false) {
+					COLLECTION_RELEASE(item.collection, &item);
+					return false;
+				}
+
+				// Move to the next available header to be populated.
+				headers->count++;
+			}
 		}
 
 		// Release the header name item before moving to the next one.
@@ -16297,6 +16392,13 @@ static Header* copyHeader(
 		freeHeader(copied);
 		return NULL;
 	}
+
+	// Move the other unique ids rather than copy them, as the source is freed
+	// once every header is copied.
+	copied->otherHeaderIds = source->otherHeaderIds;
+	copied->otherHeaderIdsCount = source->otherHeaderIdsCount;
+	source->otherHeaderIds = NULL;
+	source->otherHeaderIdsCount = 0;
 	return copied;
 }
 
@@ -16554,11 +16656,28 @@ fiftyoneDegreesHeader* fiftyoneDegreesHeadersGetHeaderFromUniqueId(
 	HeaderID uniqueId) {
 	uint32_t i;
 	for (i = 0; i < headers->count; i++) {
-		if (headers->items[i].headerId == uniqueId) {
+		if (HeaderHasUniqueId(&headers->items[i], uniqueId)) {
 			return &headers->items[i];
 		}
 	}
 	return (Header*)NULL;
+}
+
+bool fiftyoneDegreesHeaderHasUniqueId(
+	fiftyoneDegreesHeader *header,
+	fiftyoneDegreesHeaderID uniqueId) {
+	if (header->isDataSet == false) {
+		return false;
+	}
+	if (header->headerId == uniqueId) {
+		return true;
+	}
+	for (uint32_t i = 0; i < header->otherHeaderIdsCount; i++) {
+		if (header->otherHeaderIds[i] == uniqueId) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void fiftyoneDegreesHeadersFree(fiftyoneDegreesHeaders *headers) {
@@ -17654,6 +17773,16 @@ static int getShardFromPointer(void *pointer) {
 }
 
 /**
+ * Returns the key the tracker records an allocation under, the address with
+ * every bit inverted. The record then holds nothing that points to the
+ * memory, so the address sanitizer's leak checker still reports memory the
+ * tracker records but nothing else points to.
+ */
+static int64_t getKeyFromPointer(void *pointer) {
+	return (int64_t)~(uint64_t)(uintptr_t)pointer;
+}
+
+/**
  * Creates the tracker's locks and trees the first time any thread needs
  * them. A thread that finds another setting up waits for it, which takes
  * only as long as creating the locks.
@@ -17724,7 +17853,7 @@ static void trackAllocation(void* pointer, size_t size) {
 	assert(record != NULL);
 	assert(shard < FIFTYONE_DEGREES_MEMORY_TRACKER_SHARDS);
 	fiftyoneDegreesTreeNodeInit(&record->tree, &state.roots[shard]);
-	record->tree.key = (int64_t)(intptr_t)pointer;
+	record->tree.key = getKeyFromPointer(pointer);
 	record->size = size;
 
 	// A record for the same address is left from memory the standard free
@@ -17760,7 +17889,7 @@ static void untrackAllocation(void *pointer) {
 	SHARD_LOCK(shard);
 	record = (allocation*)fiftyoneDegreesTreeFind(
 		&state.roots[shard],
-		(int64_t)(intptr_t)pointer);
+		getKeyFromPointer(pointer));
 	// Memory the tracker did not allocate has no record, as when another
 	// thread frees memory it allocated before the size functions pointed the
 	// allocation functions here. It is freed without being counted.
@@ -20846,15 +20975,16 @@ static void releaseHandleMemory(ResourceHandle *handle) {
 }
 
 /**
- * Returns the handle to the resource that is ready to be set for the manager,
- * or NULL if the handle was not successfully created.
+ * Sets the handle to the resource that is ready to be set for the manager,
+ * or to NULL if there was not enough memory to create it.
  * @param manager of the resource
  * @param resource to be assigned to the manager
- * @parma resourceHandle reference to the handle within the resource
+ * @param resourceHandle reference to the handle within the resource
+ * @param freeResource method that frees the resource
  */
 static void setupResource(
-	ResourceManager *manager, 
-	void *resource, 
+	ResourceManager *manager,
+	void *resource,
 	ResourceHandle **resourceHandle,
 	void(*freeResource)(void*)) {
 
@@ -20863,6 +20993,10 @@ static void setupResource(
 		MallocAligned(
 			sizeof(void*),
 			sizeof(RetainedHandle));
+	if (retained == NULL) {
+		*resourceHandle = NULL;
+		return;
+	}
 	ResourceHandle *handle = &retained->handle;
 	retained->replaced = NULL;
 	retained->owners = HANDLE_MEMORY_OWNERS;
@@ -20909,25 +21043,39 @@ void fiftyoneDegreesResourceManagerFree(
 	assert(manager->active == NULL ||
 		(COUNTER_READ(manager->active->counter) & ACTIVE) != 0);
 	if (manager->active != NULL) {
-
-		ResourceHandle* newHandlePointer;
-		ResourceHandle* handle;
+		ResourceHandle* handle = (ResourceHandle*)manager->active;
 		ResourceHandle* replaced;
-		fiftyoneDegreesResourceReplace(
-			manager,
-			NULL,
-			&newHandlePointer);
+		long counter;
+
+		// Nothing allocates here, so a manager is freed when no memory is
+		// left. The active handle loses its active bit as a replaced one
+		// does, and its resource is freed now if it has no users. Otherwise
+		// its last release frees it.
+		manager->active = NULL;
+#ifndef FIFTYONE_DEGREES_NO_THREADING
+		do {
+			counter = COUNTER_READ(handle->counter);
+		} while (FIFTYONE_DEGREES_INTERLOCK_EXCHANGE(
+			handle->counter,
+			counter - ACTIVE,
+			counter) != counter);
+#else
+		counter = handle->counter;
+		handle->counter -= ACTIVE;
+#endif
+		assert((counter & ACTIVE) != 0);
+		if (counter == ACTIVE) {
+			freeHandle(handle);
+		}
 
 		// Nothing may take a handle from a manager being freed, so it can let
-		// go of every handle it has replaced. The memory of a handle still in
-		// use is freed when its last reference goes.
-		for (handle = ((RetainedHandle*)newHandlePointer)->replaced;
-			handle != NULL;
-			handle = replaced) {
+		// go of the active handle and every handle it has replaced. The
+		// memory of a handle still in use is freed when its last reference
+		// goes.
+		for (; handle != NULL; handle = replaced) {
 			replaced = ((RetainedHandle*)handle)->replaced;
 			releaseHandleMemory(handle);
 		}
-		FreeAligned(newHandlePointer);
 	}
 }
 
@@ -21002,12 +21150,17 @@ void fiftyoneDegreesResourceReplace(
 	ResourceHandle* oldHandle;
 	long counter;
 
-	// Add the new resource to the manager replacing the existing one.
+	// Add the new resource to the manager replacing the existing one. If
+	// there is not enough memory for its handle, the handle is NULL and the
+	// manager is unchanged.
 	setupResource(
 		manager,
 		newResource,
 		newResourceHandle,
 		ACTIVE_READ(manager)->freeResource);
+	if (*newResourceHandle == NULL) {
+		return;
+	}
 #ifndef FIFTYONE_DEGREES_NO_THREADING
 	// Switch the active handle for the manager to the newly created one. If
 	// another thread switched it first, the swap fails, so try again with the

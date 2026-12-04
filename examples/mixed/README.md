@@ -4,7 +4,7 @@ The examples in this directory **intentionally combine two 51Degrees
 products**: [Device Detection](../../device-detection)
 and [IP Intelligence](../../ip-intelligence).
 References to "Device Detection", "User-Agent" and `.hash` data files here are
-deliberate — they belong to the device-detection half of each example.
+deliberate, because they belong to the device-detection half of each example.
 
 ## A separate Go module
 

@@ -224,9 +224,10 @@ func (b *Builder) queueSize() int {
 }
 
 // Build creates the Usage Sharing Element. A back-off option outside its
-// range, a negative queue size, and an add timeout of zero or less are each
-// refused with a *core.ConfigurationError when the element is added to a
-// Pipeline or processes.
+// range and a negative queue size are each refused with a
+// *core.ConfigurationError when the element is added to a Pipeline or
+// processes. An add timeout of zero or less builds, with one warning, and
+// an entry is then discarded whenever the queue has no room for it.
 func (b *Builder) Build() *Element {
 	recovery := defaultRecovery()
 	if b.recovery != nil {
@@ -256,12 +257,6 @@ func (b *Builder) Build() *Element {
 		cfg.err = core.NewConfigurationError(fmt.Sprintf("usage sharing: the "+
 			"maximum queue size %d is negative. Set it to zero or more",
 			cfg.maxQueueSize), nil)
-	}
-	if cfg.err == nil && cfg.addTimeout <= 0 {
-		cfg.err = core.NewConfigurationError(fmt.Sprintf("usage sharing: the "+
-			"add timeout %s is not above zero, so an entry is discarded "+
-			"whenever the queue has no room for it at that moment. Set "+
-			"the add timeout above zero", cfg.addTimeout), nil)
 	}
 
 	client := b.httpClient
@@ -298,6 +293,14 @@ func (b *Builder) Build() *Element {
 		cancelSends: cancelSends,
 		packages:    packages(),
 		processID:   newProcessID(),
+	}
+	// An add timeout of zero or less means no wait for room in the queue,
+	// so an entry is discarded whenever the queue is full.
+	if cfg.addTimeout <= 0 {
+		e.Logger().Warn(fmt.Sprintf("usage sharing: the add timeout %s is "+
+			"not above zero, so an entry is discarded whenever the queue "+
+			"has no room for it at that moment. Set the add timeout above "+
+			"zero to wait for room", cfg.addTimeout))
 	}
 	return e
 }

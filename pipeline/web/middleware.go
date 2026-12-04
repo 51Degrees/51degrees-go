@@ -122,13 +122,19 @@ func FromContext(ctx context.Context) (core.FlowData, bool) {
 
 // Handler wraps next so that every request is processed by the Pipeline and the
 // resulting Flow Data is attached to the request context. The intercepted
-// endpoints are served directly and do not call next. The Flow Data is closed
-// when the request ends, which cleans up the Element Data that needs it, such
-// as Element Data holding native results, and gives the values of its Element
-// Data back to the pools. A read of either after next returns gives an error
-// that wraps core.ErrElementDataClosed, so copy what is needed before then. A time limit such as
-// http.TimeoutHandler goes around the handler Handler returns, not inside it,
-// because the handler inside a time limit keeps running after it has given up.
+// endpoints are served directly and do not call next. When any request ends,
+// including one to the intercepted endpoints, core.CloseResources closes each
+// Element Data that is an io.Closer and that no cache shares, such as the
+// on-premise Device Detection and IP Intelligence data, so their native
+// results are released at once. The Flow Data and its other Element Data are
+// left to the garbage collector rather than closed, so a value read from them
+// after the request is still the value the request gave, whether a handler
+// or a Flow Element kept them. After the request, a value already read from
+// native results is still given, and one not read before can fail, so read
+// the values needed while the request runs. A time limit such as
+// http.TimeoutHandler goes around the handler Handler returns, not inside
+// it, because the handler inside a time limit keeps running after it has
+// given up.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/web-integration.md?plain=1#L27-L28
 func (m *Middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +148,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		fd, _ := m.process(r)
-		defer fd.Close()
+		defer core.CloseResources(fd)
 		m.applyResponseHeaders(w, fd)
 		ctx := context.WithValue(r.Context(), flowDataKey, fd)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -338,7 +344,7 @@ const failedCacheControl = "private, no-cache"
 func (m *Middleware) serveCacheable(w http.ResponseWriter, r *http.Request,
 	contentType string, content func(core.FlowData) []byte) {
 	fd := m.newFlowData(r)
-	defer fd.Close()
+	defer core.CloseResources(fd)
 	etag := m.etag(fd)
 	matched := ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
 	// Reflect the request Origin so a cross-origin client-side callback to these

@@ -46,11 +46,12 @@ func (e *recordingEngine) Process(fd core.FlowData) error {
 	return nil
 }
 
-// The middleware closes the Flow Data of each request when the request ends,
-// so its Element Data goes back to the pools. The page's handler reads it
-// while the request runs.
+// The middleware leaves the Flow Data of each request, and its Element Data,
+// readable after the request ends, so a handler or a Flow Element that keeps
+// them reads the values the request gave. That holds for a page and for the
+// JavaScript and JSON endpoints.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/web-integration.md?plain=1#L27-L28
-func TestTheMiddlewareClosesTheFlowDataWhenTheRequestEnds(t *testing.T) {
+func TestEveryRequestsFlowDataIsReadableAfterTheRequestEnds(t *testing.T) {
 	engine := &recordingEngine{
 		BaseElement: core.NewBaseElement("device",
 			core.NewWhitelistFilter("header.user-agent"), nil),
@@ -84,9 +85,14 @@ func TestTheMiddlewareClosesTheFlowDataWhenTheRequestEnds(t *testing.T) {
 				t.Errorf("the page could not read the Element Data: %v", err)
 			}
 		}
-		if _, err := fd.Get("device"); err == nil {
-			t.Errorf("after %s %s the Flow Data still holds its Element "+
-				"Data, so it was not closed", r.method, r.path)
+		d, err := fd.Get("device")
+		if err != nil {
+			t.Errorf("after %s %s the Flow Data gave %v", r.method, r.path, err)
+			continue
+		}
+		if v, err := d.Get("ismobile"); err != nil || v != "false" {
+			t.Errorf("after %s %s ismobile is %v with error %v, want false",
+				r.method, r.path, v, err)
 		}
 	}
 }

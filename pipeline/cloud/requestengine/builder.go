@@ -66,6 +66,13 @@ type Builder struct {
 // cloud base endpoint when SetEndpoint is not used.
 const EnvCloudEndpoint = "_51DEGREES_CLOUD_ENDPOINT"
 
+// EnvCloudAPIURL names the same environment variable as EnvCloudEndpoint, so
+// code that reads or sets the endpoint variable through it sets the one the
+// builder reads.
+//
+// Deprecated: Use EnvCloudEndpoint.
+const EnvCloudAPIURL = EnvCloudEndpoint
+
 // NewBuilder creates a CloudRequestEngine builder with default endpoints and
 // recovery settings. The base endpoint is the _51DEGREES_CLOUD_ENDPOINT
 // environment variable when set, otherwise DefaultEndpoint, and SetEndpoint
@@ -95,7 +102,8 @@ func endpointFromEnvironment() string {
 // SetLogger sets the engine's logger.
 func (b *Builder) SetLogger(l *slog.Logger) *Builder { b.logger = l; return b }
 
-// SetHTTPClient overrides the HTTP client (mainly for testing).
+// SetHTTPClient overrides the HTTP client (mainly for testing). The engine
+// uses a copy that never follows a redirect.
 func (b *Builder) SetHTTPClient(c *http.Client) *Builder { b.httpClient = c; return b }
 
 // SetResourceKey sets the Resource Key used to authenticate requests and select
@@ -194,10 +202,11 @@ func (b *Builder) DiscoveryState() *DiscoveryState { return b.discovered }
 // request. A key or name that is empty or only whitespace counts as absent.
 // A 4xx answer to either request, such as for an invalid Resource Key, fails
 // the build with a *core.ConfigurationError wrapping the *CloudRequestError,
-// or the *CloudRequestErrors when the answer's errors array holds more than
-// one entry.
-// Any other failure is logged as a warning and the build completes, and the
-// engine fetches what is missing on first use.
+// which wraps a *CloudRequestErrors when the answer's errors array holds more
+// than one entry. A 429 is the exception, as it means the service is limiting
+// the rate of requests for now (RFC 6585 section 4).
+// Any other failure, a 429 included, is logged as a warning and the build
+// completes, and the engine fetches what is missing on first use.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#revised-design-eager-discovery-at-build-time-transient-failure-fallback
 func (b *Builder) Build() (*CloudRequestEngine, error) {
 	b.discovered = nil
@@ -217,10 +226,18 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 	propertiesEndpoint := orDefault(b.propertiesEndpoint, base+"accessibleproperties")
 	evidenceKeysEndpoint := orDefault(b.evidenceKeysEndpoint, base+"evidencekeys")
 
-	client := b.httpClient
-	if client == nil {
+	// The engine never follows a redirect, whatever client it is given, as
+	// following one would send the License Key, and any sealed result or
+	// transaction, to another address. A given client is copied, so the
+	// caller's own client is left as it is.
+	var client *http.Client
+	if b.httpClient == nil {
 		client = &http.Client{Timeout: b.timeout}
+	} else {
+		copied := *b.httpClient
+		client = &copied
 	}
+	client.CheckRedirect = refuseRedirect
 	now := b.now
 	if now == nil {
 		now = time.Now
@@ -362,4 +379,11 @@ func Factory(params map[string]any, logger *slog.Logger) (core.FlowElement, erro
 		return nil, err
 	}
 	return e, nil
+}
+
+// refuseRedirect stops the client at a redirect, which the engine then reads
+// as an answer with a status other than 200, and so as a failure.
+// See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/pipeline-elements/cloud-request-engine.md?plain=1#L495-L501
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
