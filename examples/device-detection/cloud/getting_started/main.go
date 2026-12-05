@@ -46,6 +46,10 @@ as the example's first argument. Run with no Resource Key, the example says
 where to create one and which variable to put it in, and ends without an
 error.
 
+HardwareVendor, HardwareName and DeviceType need a paid Resource Key. When the
+Resource Key does not include one of them, the example says so and gives the
+link to contact us about a paid Resource Key.
+
 ## Running the example
 
 ```
@@ -84,6 +88,10 @@ const resourceKeyVariable = "_51DEGREES_RESOURCE_KEY"
 // configuratorURL is where a Resource Key can be created for free.
 const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-cloud-getting_started-main.go&utm_term=resource-key-required"
 
+// contactUs is where to ask about a paid Resource Key, which includes the
+// paidProperties.
+const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-cloud-getting_started-main.go&utm_term=paid-resource-key"
+
 // findOutMore is printed when the example finishes.
 const findOutMore = `
 Find out more
@@ -110,6 +118,13 @@ var properties = []string{
 	"HardwareVendor",
 	"HardwareName",
 	"DeviceType",
+}
+
+// paidProperties are the properties that only a paid Resource Key includes.
+var paidProperties = map[string]bool{
+	"HardwareVendor": true,
+	"HardwareName":   true,
+	"DeviceType":     true,
 }
 
 func main() {
@@ -162,6 +177,9 @@ func run(path, resourceKey string, out io.Writer) error {
 	}
 	defer pipeline.Close()
 
+	// needsPaid is set when the Resource Key does not include one of the
+	// paidProperties, so the example says where to ask about a paid one.
+	needsPaid := false
 	for _, userAgent := range userAgents {
 		// A Flow Data holds the evidence for one detection and its results.
 		fd := pipeline.CreateFlowData()
@@ -175,34 +193,42 @@ func run(path, resourceKey string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "User-Agent: %s\n", userAgent)
 		for _, name := range properties {
-			fmt.Fprintf(out, "\t%s: %s\n", name, valueText(data, strings.ToLower(name)))
+			text, included := valueText(data, strings.ToLower(name))
+			if !included && paidProperties[name] {
+				needsPaid = true
+			}
+			fmt.Fprintf(out, "\t%s: %s\n", name, text)
 		}
 		fmt.Fprintln(out)
+	}
+	if needsPaid {
+		fmt.Fprintf(out, "Some of these properties need a paid Resource Key. "+
+			"Contact us about one at %s\n", contactUs)
 	}
 	fmt.Fprint(out, findOutMore)
 	return nil
 }
 
-// valueText gives a Property's value as text, or the reason it has none. A
-// list gives each of its values.
-func valueText(data *dd_cloud.Data, name string) string {
+// valueText gives a Property's value as text, or the reason it has none, and
+// whether the Property is in the results. A list gives each of its values.
+func valueText(data *dd_cloud.Data, name string) (string, bool) {
 	value, err := data.Get(name)
 	if err != nil {
-		return "This property is not in the results, so the Resource Key may not include it."
+		return "This property is not in the results, so the Resource Key may not include it.", false
 	}
 	switch v := value.(type) {
 	case engines.AspectPropertyValue[[]string]:
 		values, err := v.Value()
 		if err != nil {
-			return v.NoValueMessage()
+			return v.NoValueMessage(), true
 		}
-		return strings.Join(values, ", ")
+		return strings.Join(values, ", "), true
 	case engines.AspectPropertyValue[string]:
 		text, err := v.Value()
 		if err != nil {
-			return v.NoValueMessage()
+			return v.NoValueMessage(), true
 		}
-		return text
+		return text, true
 	}
-	return fmt.Sprint(value)
+	return fmt.Sprint(value), true
 }

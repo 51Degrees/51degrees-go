@@ -44,6 +44,10 @@ as the example's first argument. Run with no Resource Key, the example says
 where to create one and which variable to put it in, and ends without an
 error.
 
+Every property but RegisteredName, RegisteredOwner and RegisteredCountry needs
+a paid Resource Key. When the Resource Key does not include one of them, the
+example says so and gives the link to contact us about a paid Resource Key.
+
 ## Running the example
 
 ```
@@ -56,6 +60,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -72,6 +77,10 @@ const resourceKeyVariable = "_51DEGREES_RESOURCE_KEY"
 
 // configuratorURL is where a Resource Key can be created for free.
 const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-ip-intelligence-getting_started_cloud-main.go&utm_term=resource-key-required"
+
+// contactUs is where to ask about a paid Resource Key, which includes the
+// properties that are not freeProperties.
+const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-ip-intelligence-getting_started_cloud-main.go&utm_term=paid-resource-key"
 
 // findOutMore is printed when the example finishes.
 const findOutMore = `
@@ -112,22 +121,38 @@ var properties = []string{
 	"TimeZoneOffset",
 }
 
+// freeProperties are the properties a free Resource Key includes. Each of
+// the other properties needs a paid one.
+var freeProperties = map[string]bool{
+	"RegisteredName":    true,
+	"RegisteredOwner":   true,
+	"RegisteredCountry": true,
+}
+
 func main() {
 	resourceKey := os.Getenv(resourceKeyVariable)
 	if len(os.Args) > 1 {
 		resourceKey = os.Args[1]
 	}
+	if err := run(resourceKey, os.Stdout); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run looks up each address with resourceKey and writes its Properties to
+// out.
+func run(resourceKey string, out io.Writer) error {
 	if resourceKey == "" {
 		// With no Resource Key there is nothing to look up, so the example
 		// says how to get one and ends cleanly, which lets it run with no
 		// settings.
-		fmt.Printf("No Resource Key was given, so the example does not use "+
+		fmt.Fprintf(out, "No Resource Key was given, so the example does not use "+
 			"the cloud service. Create one that includes IP Intelligence "+
 			"properties for free at %s, then put it in the %s environment "+
 			"variable or give it as the first argument.\n",
 			configuratorURL, resourceKeyVariable)
-		fmt.Print(findOutMore)
-		return
+		fmt.Fprint(out, findOutMore)
+		return nil
 	}
 
 	// The Cloud Request Engine sends the evidence to the cloud service, and
@@ -136,61 +161,74 @@ func main() {
 		SetResourceKey(resourceKey).
 		Build()
 	if err != nil {
-		log.Fatalf("Failed to create the cloud request engine: %v", err)
+		return fmt.Errorf("failed to create the cloud request engine: %w", err)
 	}
 	pipeline, err := core.NewPipelineBuilder().
 		AddFlowElement(requestEngine).
 		AddFlowElement(ipi_cloud.New(nil)).
 		Build()
 	if err != nil {
-		log.Fatalf("Failed to create the pipeline: %v", err)
+		return fmt.Errorf("failed to create the pipeline: %w", err)
 	}
 	defer pipeline.Close()
 
+	// needsPaid is set when the Resource Key does not include a property
+	// that needs a paid one, so the example says where to ask about one.
+	needsPaid := false
 	for _, ip := range ipAddresses {
 		// The cloud service looks up the address in the query.client-ip
 		// evidence.
 		fd := pipeline.CreateFlowData()
 		fd.AddEvidence("query.client-ip", ip)
 		if err := fd.Process(); err != nil {
-			log.Fatalf("Failed to process %s: %v", ip, err)
+			return fmt.Errorf("failed to process %s: %w", ip, err)
 		}
 		data, err := core.Get[*ipi_cloud.Data](fd)
 		if err != nil {
-			log.Fatalf("No IP Intelligence results for %s: %v", ip, err)
+			return fmt.Errorf("no IP Intelligence results for %s: %w", ip, err)
 		}
-		fmt.Printf("Results for %s:\n", ip)
+		fmt.Fprintf(out, "Results for %s:\n", ip)
 		for _, name := range properties {
-			fmt.Printf("\t%s: %s\n", name, valueText(data, strings.ToLower(name)))
+			text, included := valueText(data, strings.ToLower(name))
+			if !included && !freeProperties[name] {
+				needsPaid = true
+			}
+			fmt.Fprintf(out, "\t%s: %s\n", name, text)
 		}
 	}
-	fmt.Print(findOutMore)
+	if needsPaid {
+		fmt.Fprintf(out, "\nSome of these properties need a paid Resource Key. "+
+			"Contact us about one at %s\n", contactUs)
+	}
+	fmt.Fprint(out, findOutMore)
+	return nil
 }
 
-// valueText gives a Property's value as text, or the reason it has none. A
-// weighted Property gives each value with its weighting.
-func valueText(data *ipi_cloud.Data, name string) string {
+// valueText gives a Property's value as text, or the reason it has none, and
+// whether the Property is in the results. A weighted Property gives each
+// value with its weighting.
+func valueText(data *ipi_cloud.Data, name string) (string, bool) {
 	value, err := data.Get(name)
 	if err != nil {
-		return "This property is not in the results, so the Resource Key may not include it."
+		return "This property is not in the results, so the Resource Key may not include it.", false
 	}
 	switch v := value.(type) {
 	case engines.AspectPropertyValue[[]core.WeightedValue[string]]:
 		values, err := v.Value()
 		if err != nil {
-			return v.NoValueMessage()
+			return v.NoValueMessage(), true
 		}
 		parts := make([]string, 0, len(values))
 		for _, w := range values {
 			parts = append(parts, fmt.Sprintf("%s (%.2f)", w.Value(), w.Weighting()))
 		}
-		return strings.Join(parts, ", ")
+		return strings.Join(parts, ", "), true
 	case engines.AspectPropertyValue[string]:
 		text, err := v.Value()
 		if err != nil {
-			return v.NoValueMessage()
+			return v.NoValueMessage(), true
 		}
-		return text
+		return text, true
 	}
-	return fmt.Sprint(value)
+	return fmt.Sprint(value), true
 }
