@@ -47,8 +47,9 @@ where to create one and which variable to put it in, and ends without an
 error.
 
 HardwareVendor, HardwareName and DeviceType need a paid Resource Key. When the
-Resource Key does not include one of them, the example says so and gives the
-link to contact us about a paid Resource Key.
+Resource Key does not include one of them, the example says so, gives the link
+to contact us about a paid Resource Key, and says that a paid Resource Key
+needs them added on the configuration page.
 
 ## Running the example
 
@@ -203,7 +204,9 @@ func run(path, resourceKey string, out io.Writer) error {
 	}
 	if needsPaid {
 		fmt.Fprintf(out, "Some of these properties need a paid Resource Key. "+
-			"Contact us about one at %s\n", contactUs)
+			"If yours is free, contact us about a paid one at %s\n"+
+			"If it is paid, add them to it on the configuration page at %s\n",
+			contactUs, configuratorURL)
 	}
 	fmt.Fprint(out, findOutMore)
 	return nil

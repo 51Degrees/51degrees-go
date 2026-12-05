@@ -106,7 +106,11 @@ func TestCloudExampleIsBuiltFromAnOptionsFile(t *testing.T) {
 
 // paidNote is the start of the line the example prints when the Resource Key
 // does not include a property that needs a paid one.
-const paidNote = "Some of these properties need a paid Resource Key. Contact us about one at "
+const paidNote = "Some of these properties need a paid Resource Key. If yours is free, contact us about a paid one at "
+
+// paidKeyNote is how the note goes on for a paid Resource Key that leaves the
+// properties out.
+const paidKeyNote = "If it is paid, add them to it on the configuration page at "
 
 // contactUsLink is the form of the link to contact us: the five parameters in
 // order, with the repository as the campaign and a term of at most 60
@@ -132,6 +136,9 @@ func TestCloudExampleLinksToContactUsForPaidProperties(t *testing.T) {
 	if count := strings.Count(output, paidNote+contactUs+"\n"); count != 1 {
 		t.Errorf("the output gives the paid Resource Key note %d times, not once:\n%s",
 			count, output)
+	}
+	if !strings.Contains(output, paidKeyNote+configuratorURL+"\n") {
+		t.Errorf("the note does not say how to add the properties to a paid Resource Key:\n%s", output)
 	}
 	if note, more := strings.Index(output, paidNote), strings.LastIndex(output, "Find out more"); note > more {
 		t.Errorf("the paid Resource Key note comes after Find out more:\n%s", output)
