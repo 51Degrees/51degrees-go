@@ -1,6 +1,9 @@
 name: Nightly Pipeline
 
 on:
+  # Proof only: runs on a push to this branch.
+  push:
+    branches: [tmp/workflow-parity-proof]
   workflow_dispatch:
     inputs:
       dryrun:
@@ -27,7 +30,8 @@ jobs:
     with:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
-      dryrun: ${{ inputs.dryrun || false }}
+      # Proof only: a push is a dry run.
+      dryrun: ${{ github.event_name == 'push' || inputs.dryrun || false }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
       cache-assets: true
       # Nightly Performance draws the graphs from rc.
@@ -43,7 +47,8 @@ jobs:
     with:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
-      dryrun: ${{ inputs.dryrun || false }}
+      # Proof only: a push is a dry run.
+      dryrun: ${{ github.event_name == 'push' || inputs.dryrun || false }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
     secrets: inherit
 
@@ -57,7 +62,8 @@ jobs:
     with:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
-      dryrun: ${{ inputs.dryrun || false }}
+      # Proof only: a push is a dry run.
+      dryrun: ${{ github.event_name == 'push' || inputs.dryrun || false }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
       cache-assets: true
       # One configuration that fails does not cancel the others.
