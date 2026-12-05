@@ -121,5 +121,5 @@ go doc -all
 
 ### Examples
 
-Examples can be found in the [examples/ip-intelligence](../examples/ip-intelligence) folder.
+Examples can be found in the [examples/ip-intelligence](https://github.com/51Degrees/51degrees-go/tree/main/examples/ip-intelligence) folder.
 Users can follow its [README.md](../examples/ip-intelligence/README.md) for details and comments in each examples for how to run them.
