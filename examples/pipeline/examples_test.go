@@ -59,3 +59,46 @@ func TestExamplesEndWithFindOutMore(t *testing.T) {
 		})
 	}
 }
+
+// The Human Confidence example, run as a fresh clone would with no Resource
+// Key, says a Resource Key is needed and where to create one, links to
+// contact us, ends with a Find out more section and gives no error, rather
+// than starting a server it cannot use.
+func TestHumanConfidenceWithNoResourceKey(t *testing.T) {
+	cmd := exec.Command("go", "run", "./human_confidence")
+	cmd.Env = withoutResourceKey(os.Environ())
+	output, err := cmd.CombinedOutput()
+	os.Stdout.Write(output)
+	if err != nil {
+		t.Fatalf("human_confidence gave %v with no Resource Key", err)
+	}
+	text := string(output)
+	for _, want := range []string{
+		"No Resource Key was given",
+		"_51DEGREES_RESOURCE_KEY",
+		"https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=resource-key-required",
+		"https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=contact-us",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("human_confidence does not print %q", want)
+		}
+	}
+	at := strings.LastIndex(text, "Find out more")
+	if at < 0 || !strings.Contains(text[at:], "https://github.com/51Degrees/51degrees-go") {
+		t.Error("human_confidence does not end with a Find out more section " +
+			"naming this repository")
+	}
+}
+
+// withoutResourceKey returns the environment without the Resource Key.
+func withoutResourceKey(environment []string) []string {
+	kept := make([]string, 0, len(environment))
+	for _, variable := range environment {
+		name := strings.SplitN(variable, "=", 2)[0]
+		if strings.EqualFold(name, "_51DEGREES_RESOURCE_KEY") {
+			continue
+		}
+		kept = append(kept, variable)
+	}
+	return kept
+}

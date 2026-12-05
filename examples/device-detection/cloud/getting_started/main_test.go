@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -34,18 +35,37 @@ import (
 // standInCloud answers as the cloud service does for a Resource Key that
 // includes IsMobile, PlatformName and BrowserName.
 func standInCloud() *httptest.Server {
+	return standInCloudWith("CloudV4Free",
+		`{"Name":"IsMobile","Type":"Boolean","Category":"Device"},`+
+			`{"Name":"PlatformName","Type":"String","Category":"Software"},`+
+			`{"Name":"BrowserName","Type":"String","Category":"Browser"}`,
+		`"ismobile":true,"platformname":"iOS","browsername":"Mobile Safari"`)
+}
+
+// paidStandInCloud answers as the cloud service does for a paid Resource
+// Key that includes the paidProperties as well.
+func paidStandInCloud() *httptest.Server {
+	return standInCloudWith("CloudV4Enterprise",
+		`{"Name":"IsMobile","Type":"Boolean","Category":"Device"},`+
+			`{"Name":"HardwareVendor","Type":"String","Category":"Device"},`+
+			`{"Name":"HardwareName","Type":"Array","Category":"Device"},`+
+			`{"Name":"DeviceType","Type":"String","Category":"Device"}`,
+		`"ismobile":true,"hardwarevendor":"Apple","hardwarename":["iPhone 5S"],"devicetype":"SmartPhone"`)
+}
+
+// standInCloudWith answers as the cloud service does for a Resource Key of
+// the tier given that includes the properties given, with the values given.
+func standInCloudWith(tier, properties, values string) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"Products":{"device":{"DataTier":"CloudV4Free","Properties":[` +
-			`{"Name":"IsMobile","Type":"Boolean","Category":"Device"},` +
-			`{"Name":"PlatformName","Type":"String","Category":"Software"},` +
-			`{"Name":"BrowserName","Type":"String","Category":"Browser"}]}}}`))
+		w.Write([]byte(`{"Products":{"device":{"DataTier":"` + tier +
+			`","Properties":[` + properties + `]}}}`))
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`["header.user-agent"]`))
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"device":{"ismobile":true,"platformname":"iOS","browsername":"Mobile Safari"}}`))
+		w.Write([]byte(`{"device":{` + values + `}}`))
 	})
 	return httptest.NewServer(mux)
 }
@@ -81,6 +101,68 @@ func TestCloudExampleIsBuiltFromAnOptionsFile(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// paidNote is the start of the line the example prints when the Resource Key
+// does not include a property that needs a paid one.
+const paidNote = "Some of these properties need a paid Resource Key. If yours is free, contact us about a paid one at "
+
+// paidKeyNote is how the note goes on for a paid Resource Key that leaves the
+// properties out.
+const paidKeyNote = "If it is paid, add them to it on the configuration page at "
+
+// contactUsLink is the form of the link to contact us: the five parameters in
+// order, with the repository as the campaign and a term of at most 60
+// characters.
+var contactUsLink = regexp.MustCompile(`^https://51degrees\.com/contact-us\?` +
+	`utm_source=code&utm_medium=example&utm_campaign=51degrees-go&` +
+	`utm_content=[a-z0-9][a-z0-9._-]*&utm_term=[a-z0-9][a-z0-9._-]{0,59}$`)
+
+// With a Resource Key that lacks the properties that need a paid one, the
+// example says they need a paid Resource Key and gives the link to contact
+// us once, before Find out more.
+func TestCloudExampleLinksToContactUsForPaidProperties(t *testing.T) {
+	if !contactUsLink.MatchString(contactUs) {
+		t.Errorf("the contact link is not tagged as the convention says, %s", contactUs)
+	}
+	srv := standInCloud()
+	defer srv.Close()
+	var out strings.Builder
+	if err := run(optionsAt(t, srv.URL), "test-resource-key", &out); err != nil {
+		t.Fatalf("the example gave %v", err)
+	}
+	output := out.String()
+	if count := strings.Count(output, paidNote+contactUs+"\n"); count != 1 {
+		t.Errorf("the output gives the paid Resource Key note %d times, not once:\n%s",
+			count, output)
+	}
+	if !strings.Contains(output, paidKeyNote+configuratorURL+"\n") {
+		t.Errorf("the note does not say how to add the properties to a paid Resource Key:\n%s", output)
+	}
+	if note, more := strings.Index(output, paidNote), strings.LastIndex(output, "Find out more"); note > more {
+		t.Errorf("the paid Resource Key note comes after Find out more:\n%s", output)
+	}
+	checkFindOutMore(t, output)
+}
+
+// With a Resource Key that includes the properties that need a paid one, the
+// example shows them and gives no link to contact us.
+func TestCloudExampleWithAPaidResourceKey(t *testing.T) {
+	srv := paidStandInCloud()
+	defer srv.Close()
+	var out strings.Builder
+	if err := run(optionsAt(t, srv.URL), "test-resource-key", &out); err != nil {
+		t.Fatalf("the example gave %v", err)
+	}
+	output := out.String()
+	for _, want := range []string{"HardwareVendor: Apple", "HardwareName: iPhone 5S", "DeviceType: SmartPhone"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("the output lacks %q:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, contactUs) {
+		t.Errorf("the output links to contact us with a paid Resource Key:\n%s", output)
 	}
 }
 
