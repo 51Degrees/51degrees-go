@@ -317,3 +317,31 @@ function Get-ReleasedRequirementDownloads([string]$RepoPath, [string]$ModuleFold
         }
     }
 }
+
+# Returns a 'path@version' for each requirement of the module in the folder on a
+# module of this repository at a tagged version whose checksum the folder's
+# go.sum does not fully hold. Go needs two lines in go.sum for such a
+# requirement, the module zip's 'h1:' line and the '/go.mod' line, and a build
+# without the workspace downloads the module from its tag and fails with a
+# missing go.sum entry when either is absent. Every step that raises a
+# requirement to a tagged version records both (go mod tidy does), so a
+# non-empty result means a go.mod was changed without its go.sum, by hand or by
+# a step that did not tidy. Empty means complete.
+function Get-MissingGoSumRequirements([string]$RepoPath, [string]$ModuleFolder) {
+    $mod = go mod edit -json (Join-Path $RepoPath $ModuleFolder 'go.mod') | ConvertFrom-Json
+    $sumPath = Join-Path $RepoPath $ModuleFolder 'go.sum'
+    $sum = if (Test-Path $sumPath) { @(Get-Content $sumPath) } else { @() }
+    foreach ($require in $mod.Require) {
+        foreach ($library in $LibraryPaths) {
+            if ($require.Path -like "github.com/51Degrees/51degrees-go/$library/v*" -and
+                (git -C $RepoPath tag --list "$library/$($require.Version)")) {
+                $zip = "$($require.Path) $($require.Version) "
+                $goMod = "$($require.Path) $($require.Version)/go.mod "
+                if (!($sum | Where-Object { $_.StartsWith($zip) }) -or
+                    !($sum | Where-Object { $_.StartsWith($goMod) })) {
+                    "$($require.Path)@$($require.Version)"
+                }
+            }
+        }
+    }
+}

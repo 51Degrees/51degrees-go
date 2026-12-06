@@ -1,0 +1,40 @@
+name: go.sum check
+
+# A go.mod that requires one of this repository's own modules at a tagged
+# version needs that module's checksum in the same folder's go.sum, or a build
+# without the workspace fails with a missing go.sum entry when it downloads the
+# module from its tag. The release records it as it raises the requirement, but
+# a hand edit to a go.mod can leave it out. So
+# every pull request that touches a go.mod or go.sum, or the scripts that read
+# them, runs ci/check-go-sum-requirements.ps1, which fails naming each gap.
+
+on:
+  pull_request:
+    paths:
+      - '**/go.mod'
+      - '**/go.sum'
+      - 'ci/check-go-sum-requirements.ps1'
+      - 'ci/products.ps1'
+      - 'ci/packages.json'
+      - '.github/workflows/go-sum-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-sum-check:
+    name: go.sum check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: 51degrees-go
+          # The tags the check reads which versions are released from.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check go.sum holds the tagged own-module checksums
+        shell: pwsh
+        run: 51degrees-go/ci/check-go-sum-requirements.ps1 -RepoName 51degrees-go
