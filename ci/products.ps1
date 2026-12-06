@@ -298,3 +298,22 @@ function Get-UnreleasedRequirementReplaces([string]$RepoPath, [string]$ModuleFol
         }
     }
 }
+
+# Returns a 'path@version' for each requirement of the module in the folder on
+# a module of this repository at a version that is tagged, the complement of
+# Get-UnreleasedRequirementReplaces. The build without the workspace downloads
+# these from the published tag, so each one's checksum has to be in this
+# module's go.sum. A tag whose checksum a release left unrecorded there (as the
+# 4.6.2 tags did) would fail the build with a missing go.sum entry, so the
+# build downloads them first, which records the checksums sum.golang.org holds.
+function Get-ReleasedRequirementDownloads([string]$RepoPath, [string]$ModuleFolder) {
+    $mod = go mod edit -json (Join-Path $RepoPath $ModuleFolder 'go.mod') | ConvertFrom-Json
+    foreach ($require in $mod.Require) {
+        foreach ($library in $LibraryPaths) {
+            if ($require.Path -like "github.com/51Degrees/51degrees-go/$library/v*" -and
+                (git -C $RepoPath tag --list "$library/$($require.Version)")) {
+                "$($require.Path)@$($require.Version)"
+            }
+        }
+    }
+}
