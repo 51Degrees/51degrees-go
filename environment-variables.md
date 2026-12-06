@@ -1,6 +1,6 @@
 # Environment variable names
 
-Every environment variable that 51Degrees defines for customers starts `_51DEGREES_`. This page lists the ones the modules, examples, tests, and CI scripts of this repository read and set, and the two that only CI uses. Each name holds one thing, and no name is filled from another.
+Every environment variable that 51Degrees defines for customers starts `_51DEGREES_`. This page lists the ones the modules, examples, tests, and CI scripts of this repository read and set, and the names that only CI uses. Each name holds one thing, and no name is filled from another.
 
 The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go`](common/variable_names_test.go) fails when a tracked file reads or sets a variable that is not in these tables, other than a name that Go, Git, GitHub, PowerShell, or the operating system defines. A name only CI uses must also be in the test's `ciOnly` list. Add a name here in the same change that first reads it.
 
@@ -49,6 +49,14 @@ The live Human Confidence tests in `examples/pipeline/human_confidence/live_test
 | --- | --- | --- |
 | `CLOUD_STAGING_ENDPOINT` | The staging cloud's API base, ending `/api/v4/` | An organization variable |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Resource Key with the Bespoke product that the staging cloud knows | An organization secret |
+
+## A name CI sets for the published-examples run
+
+The `Examples vs Published Modules` workflow sets the name below from its `version` input, and `ci/run-published-examples.ps1` reads it to pin every published module. Only CI sets it, so it is listed here among the names only CI uses, but it keeps the `_51DEGREES_` prefix because its value is a published version. No test outside that run reads it.
+
+| Name | Holds |
+| --- | --- |
+| `_51DEGREES_PACKAGE_VERSION` | Version of every published module, such as 4.6.2, or empty for the latest the Go proxy serves |
 
 ## Names a test sets for itself
 

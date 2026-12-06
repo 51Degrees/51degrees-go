@@ -14,7 +14,10 @@ param(
     # The commit a publish released. A module tagged on it is pinned to that
     # tag's version, waiting for the Go proxy to serve it.
     [string]$PublishedCommit = '',
-    [string[]]$Products = @('device-detection', 'ip-intelligence', 'mixed', 'pipeline')
+    [string[]]$Products = @('device-detection', 'ip-intelligence', 'mixed', 'pipeline'),
+    # How long each product's tests may run, in minutes, before go test stops
+    # them and the run fails.
+    [int]$TimeoutMinutes = 30
 )
 
 # Tests every example module against the modules the Go proxy serves, the way a
@@ -132,6 +135,12 @@ foreach ($asset in $DataFiles.Keys) {
     $to = Join-Path $Root $DataFiles[$asset]
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
     Copy-Item -LiteralPath $from -Destination $to -Force
+    # A test that runs as a fresh clone does, without the environment that
+    # names the file, finds it by walking up for a '<name>.link' marker and
+    # reading the file beside it, which a clone's data scripts leave. The
+    # checkout here has none, so leave one, or the example cannot find the file
+    # and fails to start.
+    Set-Content -LiteralPath "$to.link" -Value '' -NoNewline
 }
 
 # A missing key would make the cloud test skip, so it is an error. A fork, which
@@ -199,7 +208,6 @@ $env:GOWORK = 'off'
 $env:GOFLAGS = '-mod=mod'
 $env:GOMODCACHE = (New-Item -ItemType Directory -Force $ModuleCache).FullName
 $cacheRoot = (Resolve-Path $env:GOMODCACHE).Path
-$timeout = if ($env:GoTestTimeoutMinutes) { $env:GoTestTimeoutMinutes } else { '30' }
 $summary = @('| Examples | Tests | Passed | Failed | Skipped |', '| --- | --- | --- | --- | --- |')
 
 foreach ($product in $Products) {
@@ -233,7 +241,7 @@ foreach ($product in $Products) {
                     (Join-Path $Root $ProductEnvironment[$product][$name]))
             }
             try {
-                go test -json -timeout "${timeout}m" ./... > $report
+                go test -json -timeout "${TimeoutMinutes}m" ./... > $report
                 $code = $LASTEXITCODE
                 $ran = $true
             } finally {
@@ -276,12 +284,17 @@ foreach ($product in $Products) {
     # Each test's last action in the JSON output is pass, fail or skip. A skip
     # is a failure unless the test is one of the few allowed to.
     $tests = @{}
+    $output = @{}
     foreach ($line in (Get-Content -LiteralPath $report)) {
         $event = $null
         try { $event = $line | ConvertFrom-Json } catch { continue }
-        if ($event.Test -and $event.Action -in 'pass', 'fail', 'skip') {
-            $tests["$($event.Package) $($event.Test)"] = [pscustomobject]@{
-                Name = $event.Test; Action = $event.Action
+        if (-not $event.Test) { continue }
+        $key = "$($event.Package) $($event.Test)"
+        if ($event.Action -eq 'output') {
+            $output[$key] += $event.Output
+        } elseif ($event.Action -in 'pass', 'fail', 'skip') {
+            $tests[$key] = [pscustomobject]@{
+                Name = $event.Test; Action = $event.Action; Key = $key
             }
         }
     }
@@ -299,13 +312,22 @@ foreach ($product in $Products) {
         Write-Output "::error title=$product::No test ran."
         $failed += "$product examples"
     }
+    # Print each failing test's own output, so a run says why it failed. The
+    # log otherwise shows only the name, which neither a reader nor a
+    # maintainer can act on.
     foreach ($failure in $failures) {
         Write-Output "::error title=$product::$($failure.Name) failed."
+        Write-Output "::group::$product $($failure.Name) output"
+        Write-Output ("$($output[$failure.Key])".TrimEnd())
+        Write-Output '::endgroup::'
     }
     foreach ($skip in $skips) {
         if (-not ($AllowedSkips | Where-Object { $skip.Name -match $_ })) {
             Write-Output ("::error title=$product::$($skip.Name) skipped, so it checked nothing, " +
                 "and is not one of the tests allowed to skip.")
+            Write-Output "::group::$product $($skip.Name) output"
+            Write-Output ("$($output[$skip.Key])".TrimEnd())
+            Write-Output '::endgroup::'
             $failed += "$product examples"
         }
     }
