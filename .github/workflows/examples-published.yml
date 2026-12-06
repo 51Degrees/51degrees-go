@@ -1,0 +1,104 @@
+name: Examples vs Published Modules
+
+# Runs every example module's own tests against the modules the Go proxy
+# serves, the way a project of your own would use them. Each of this
+# repository's own modules is required at a published version and taken from
+# the proxy into an empty module cache, and only the examples and ci are
+# checked out, so the build cannot reach the modules' source. Each module is
+# pinned to the version given when the workflow is run by hand, after a publish
+# to the version it tagged, and otherwise to its latest on the proxy.
+# ci/run-published-examples.ps1 chooses the versions and runs the tests.
+#
+# It runs by hand on a branch (gh workflow run "Examples vs Published Modules"
+# --ref <branch>), after each run of the two workflows that publish, and on a
+# pull request that changes this workflow or its script. An example that needs
+# a change not yet released fails here until the release, which is why it does
+# not run on other pull requests.
+#
+# The tests run on the free data files, from the one shared copy common-ci's
+# Nightly Shared Assets workflow downloads each day, so no test downloads one.
+# A missing file or the resource key fails the run, and so does a test that
+# skipped outside the short list that may, because a run that skips has checked
+# nothing. A pull request from a fork gets no secrets, so the job does not run
+# for one. ci/run-published-examples.Tests.ps1 tests the script.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version of every published module, such as 4.6.2, or empty for the latest the Go proxy serves'
+        type: string
+        default: ''
+  # A run of either may publish modules, and one that failed may still have
+  # published some, so only a cancelled run is passed over.
+  workflow_run:
+    workflows: [Publish, Nightly Pipeline]
+    types: [completed]
+  pull_request:
+    paths:
+      - '.github/workflows/examples-published.yml'
+      - 'ci/run-published-examples.ps1'
+      - 'ci/run-published-examples.Tests.ps1'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  published:
+    name: examples vs published modules
+    # A cancelled publish may have published nothing, and a fork has no
+    # secrets, so neither reaches the job.
+    if: >-
+      (github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion != 'cancelled') &&
+      github.event.pull_request.head.repo.fork != true
+    runs-on: ubuntu-latest
+    # A test that hangs fails the job in an hour, not the default six.
+    timeout-minutes: 60
+    steps:
+      # Only the examples and the script's files. The modules' source is left
+      # out, so the build can take them only from the proxy, and the script
+      # fails if it is there. After a publish, the commit that was published.
+      - name: Check out the examples alone
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            examples
+            ci
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/device-detection/go.mod
+          cache: false
+
+      # The free data files, from the one shared copy common-ci's fetch-assets
+      # step restores, so no test downloads one.
+      - name: Fetch the free data files
+        uses: 51Degrees/common-ci/actions/fetch-assets@main
+        with:
+          assets: |
+            51Degrees-LiteV4.1.hash
+            20000 Evidence Records.yml
+            51Degrees-LiteIpiV41.ipi
+            51Degrees-IPIV4AsnIpiV41.ipi
+            ip-intelligence-evidence.yml
+
+      # The script pins each module to the published version, builds into an
+      # empty module cache and runs the tests. It fails on a module from
+      # anywhere but the proxy, a missing data file or key, a failed test, a
+      # test that skipped outside the short list that may, or no test run.
+      - name: Test every example against the published modules
+        env:
+          _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
+          _51DEGREES_CLOUD_ENDPOINT: ${{ vars._51DEGREES_CLOUD_ENDPOINT }}
+          _51DEGREES_PACKAGE_VERSION: ${{ inputs.version }}
+        run: >-
+          ./ci/run-published-examples.ps1
+          -ModuleCache '${{ runner.temp }}/gomodcache'
+          -PublishedCommit '${{ github.event.workflow_run.head_sha }}'
