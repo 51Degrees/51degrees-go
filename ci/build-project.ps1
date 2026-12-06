@@ -34,6 +34,15 @@ foreach ($product in $products) {
             go mod edit @replaces go.unreleased.mod
             Invoke-Go @('build', '-modfile=go.unreleased.mod', './...')
         } else {
+            # Every requirement on a module of this repository is tagged, so
+            # the build downloads it rather than taking it from its folder.
+            # Downloading first records any checksum a release left out of this
+            # module's go.sum, which sum.golang.org verifies, so a go.sum that
+            # lags a tag does not fail the build with a missing go.sum entry.
+            $downloads = @(Get-ReleasedRequirementDownloads $repoRoot $product)
+            if ($downloads) {
+                Invoke-Go (@('mod', 'download') + $downloads)
+            }
             Invoke-Go @('build', './...')
         }
     } finally {
