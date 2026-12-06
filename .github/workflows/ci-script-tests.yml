@@ -55,6 +55,7 @@ jobs:
             '51degrees-go/ci/key-names.Tests.ps1',
             '51degrees-go/ci/packages.Tests.ps1',
             '51degrees-go/ci/performance-results.Tests.ps1',
+            '51degrees-go/ci/run-published-examples.Tests.ps1',
             '51degrees-go/ci/select-options.Tests.ps1',
             '51degrees-go/ci/translations.Tests.ps1')
           # Pester passes over a path that does not exist, so a test file that
