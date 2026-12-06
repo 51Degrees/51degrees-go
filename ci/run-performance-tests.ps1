@@ -26,8 +26,11 @@ if ($Products -contains 'device-detection') {
     Push-Location (Join-Path $RepoName 'examples/device-detection')
     try {
         Write-Host "Running the Device Detection performance example..."
+        # The graph measures the Enterprise data file, as the IP Intelligence
+        # run below does. fetch-assets.ps1 fetches it from common-ci's shared
+        # copy under its own name.
         Invoke-Go @('run', './dd/performance', '-json-output', $output,
-            '-data-file', "$rootDir/assets/51Degrees-LiteV4.1.hash",
+            '-data-file', "$rootDir/assets/TAC-HashV41.hash",
             '-evidence-file', "$rootDir/assets/20000 Evidence Records.yml")
     } finally {
         Pop-Location
