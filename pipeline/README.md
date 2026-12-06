@@ -48,6 +48,9 @@ fine against other versions, but additional caution should be applied.
   - *cloud/humanconfidence* - The Human Confidence Engine, which gives
     HumanConfidence and HumanConfidenceSource and redeems a sealed Human
     Confidence result. See [Human Confidence](#human-confidence).
+  - *cloud/browserderived* - The Cloud Aspect Engine for the browserderived
+    Element. Its JavaScript Properties are the browser tests. The JSON
+    Builder lists them and the client script runs them.
 - **elements** - Common Flow Elements used by multiple other packages.
   - *elements/sequence* - Tracks the session id and callback sequence.
   - *elements/jsonbuilder* - Serializes Flow Data into JSON.
@@ -171,7 +174,11 @@ why.
 
 A page whose request names HumanConfidence also gets the browser tests, so the
 client script's complete handlers run later than they otherwise would, by the
-time the tests take and one more request. A page can read the first
+time the tests take and one more request. The browser tests are the
+JavaScript Properties of the `browserderived` Element. To have the client
+script your server serves run them, add the browserderived Cloud Engine
+(`cloud/browserderived`) after the Cloud Request Engine. A page can read
+the first
 response's Properties sooner through its change handlers.
 
 Where a page sets a Content Security Policy, it must allow these for the
