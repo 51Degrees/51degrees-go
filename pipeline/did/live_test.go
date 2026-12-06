@@ -351,7 +351,10 @@ func (l *clientLive) createForThePage() (*FodID, string) {
 // HumanConfidence, its derived member holding it with a value or without,
 // and handed out the browser tests, as one or more non-empty JavaScript
 // Properties of its browserderived member. Only then does the cloud hold
-// the 51Did back.
+// the 51Did back. A Property counts as JavaScript if the answer's
+// javascriptProperties lists it, in any letter case. If the answer has no
+// javascriptProperties, any non-empty Property counts. The check names no
+// browser test.
 func clientLiveWaitsForBrowserTests(body string) bool {
 	var answer map[string]interface{}
 	if json.Unmarshal([]byte(body), &answer) != nil {
@@ -371,12 +374,25 @@ func clientLiveWaitsForBrowserTests(body string) bool {
 	for key := range derived {
 		requested = requested || strings.EqualFold(key, "humanconfidence")
 	}
+	listed, hasList := member(answer, "javascriptProperties").([]interface{})
+	isJavaScript := func(key string) bool {
+		if !hasList {
+			return true
+		}
+		for _, entry := range listed {
+			path, _ := entry.(string)
+			if strings.EqualFold(path, "browserderived."+key) {
+				return true
+			}
+		}
+		return false
+	}
 	tests := false
 	browser, _ := member(answer, "browserderived").(map[string]interface{})
 	for key, value := range browser {
 		script, _ := value.(string)
-		tests = tests || (strings.HasSuffix(strings.ToLower(key), "javascript") &&
-			strings.TrimSpace(script) != "")
+		tests = tests || (!strings.HasSuffix(strings.ToLower(key), "nullreason") &&
+			strings.TrimSpace(script) != "" && isJavaScript(key))
 	}
 	return requested && tests
 }

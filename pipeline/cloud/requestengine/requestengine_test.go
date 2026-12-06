@@ -41,8 +41,11 @@ import (
 // last request to /json sent, under mu, as several requests can arrive at
 // once.
 type cloudServer struct {
-	jsonStatus   int
-	jsonBody     string
+	jsonStatus int
+	jsonBody   string
+	// products, if not empty, replaces the default answer to the accessible
+	// Properties.
+	products     string
 	mu           sync.Mutex
 	lastForm     url.Values
 	lastOrigin   string
@@ -52,6 +55,10 @@ type cloudServer struct {
 func (c *cloudServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
+		if c.products != "" {
+			w.Write([]byte(c.products))
+			return
+		}
 		w.Write([]byte(`{"Products":{"device":{"DataTier":"CloudV4","Properties":[{"Name":"ismobile","Type":"Bool","Category":"Device"}]}}}`))
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
