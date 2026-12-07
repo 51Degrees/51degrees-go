@@ -351,11 +351,12 @@ func main() {
 				ipi_onpremise.WithFileWatch(true),
 				// Every property the data file has, which is what an empty
 				// list asks for. The engine is then made whatever free data
-				// file the example is given: the free files have none of the
-				// network properties this example reports, and the C library
-				// will not make an engine for a data file that has none of
-				// the properties asked for. Which of the network properties
-				// need the Enterprise data file is shown after the run.
+				// file the example is given: the C library will not make an
+				// engine for a data file that has none of the properties
+				// asked for, and the Lite file has none of the network
+				// properties this example reports (the ASN file has Asn and
+				// AsnName). Which of the network properties need the
+				// Enterprise data file is shown after the run.
 				ipi_onpremise.WithProperties([]string{}),
 			)
 			if err != nil {
