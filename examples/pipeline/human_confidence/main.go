@@ -41,7 +41,9 @@
 //
 // Environment variables
 //
-//	_51DEGREES_RESOURCE_KEY    the Resource Key, required
+//	_51DEGREES_RESOURCE_KEY    the Resource Key, required. With none, the
+//	                           example says where to get one and ends
+//	                           without an error
 //	_51DEGREES_LICENSE_KEY     a License Key of the same account, needed
 //	                           to redeem
 //	_51DEGREES_CLOUD_ENDPOINT  the API base including /api/v4/, defaults
@@ -76,6 +78,19 @@ import (
 
 // contactUs is where to ask for a Resource Key with HumanConfidence.
 const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=contact-us"
+
+// configuratorURL is where a Resource Key can be created for free.
+const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=resource-key-required"
+
+// findOutMore gives the links the page ends with, for the console when there
+// is no page to show them.
+const findOutMore = `
+Find out more
+  Documentation: https://51degrees.com/documentation/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more
+  Pricing: https://51degrees.com/pricing?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more
+  Contact us: https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more
+  https://github.com/51Degrees/51degrees-go
+`
 
 // defaultEndpoint is the cloud API base used when none is set.
 const defaultEndpoint = "https://cloud.51degrees.com/api/v4/"
@@ -302,6 +317,19 @@ func levelTone(level string) string {
 	return "none"
 }
 
+// writeNoResourceKey writes to console that the example needs a Resource
+// Key, where to create one, that HumanConfidence needs a key that includes
+// it, and the links the page would have ended with.
+func writeNoResourceKey(console io.Writer) {
+	fmt.Fprintf(console, "No Resource Key was given, so the example does not "+
+		"start its server. Put a Resource Key in the _51DEGREES_RESOURCE_KEY "+
+		"environment variable. Create one for free at %s\n"+
+		"HumanConfidence needs a Resource Key that includes it, so contact "+
+		"us for one at %s\n",
+		configuratorURL, contactUs)
+	fmt.Fprint(console, findOutMore)
+}
+
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(value)
@@ -310,7 +338,11 @@ func writeJSON(w http.ResponseWriter, value any) {
 func main() {
 	cfg := loadConfig(os.Getenv)
 	if cfg.Resource == "" {
-		log.Fatal("Set _51DEGREES_RESOURCE_KEY to the Resource Key of the page.")
+		// With no Resource Key there is no page to serve, so the example
+		// says how to get one and ends cleanly, which lets it run with no
+		// settings.
+		writeNoResourceKey(os.Stdout)
+		return
 	}
 	if cfg.License == "" {
 		fmt.Println("No _51DEGREES_LICENSE_KEY set. The page still shows " +

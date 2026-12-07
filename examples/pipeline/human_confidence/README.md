@@ -72,7 +72,7 @@ browser tests to run. Otherwise `HumanConfidenceSource` stays `Passive`.
 
 | Variable | Meaning |
 | --- | --- |
-| `_51DEGREES_RESOURCE_KEY` | The Resource Key. Required. |
+| `_51DEGREES_RESOURCE_KEY` | The Resource Key. Required. With none, the program says where to create one and ends without an error. |
 | `_51DEGREES_LICENSE_KEY` | A License Key of the same account. Server side only. Needed to redeem. |
 | `_51DEGREES_CLOUD_ENDPOINT` | Optional. The API base including the `/api/v4/` segment. It defaults to `https://cloud.51degrees.com/api/v4/`. Set it to use another address. |
 | `PORT` | The port to listen on. It defaults to `5151`. |
