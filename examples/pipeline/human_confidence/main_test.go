@@ -513,6 +513,29 @@ func TestMissingPropertyLinksToContactUs(t *testing.T) {
 	}
 }
 
+// With no Resource Key, the console says a Resource Key is needed, names the
+// variable to set, links to where one is created and to contact us, and ends
+// with the page's Find out more links.
+func TestNoResourceKeySaysWhereToGetOne(t *testing.T) {
+	var console strings.Builder
+	writeNoResourceKey(&console)
+	output := console.String()
+	for _, want := range []string{"_51DEGREES_RESOURCE_KEY", configuratorURL, contactUs} {
+		if !strings.Contains(output, want) {
+			t.Errorf("the console lacks %q:\n%s", want, output)
+		}
+	}
+	at := strings.LastIndex(output, "Find out more")
+	if at < 0 || !strings.Contains(output[at:], "https://github.com/51Degrees/51degrees-go") {
+		t.Errorf("the console does not end with Find out more:\n%s", output)
+	}
+	for _, link := range websiteLink.FindAllString(output, -1) {
+		if !taggedLink.MatchString(link) {
+			t.Errorf("the console has a link without the five tags, %s", link)
+		}
+	}
+}
+
 // taggedLink is the form every link to the website takes. It has the five
 // parameters in order, with the repository as the campaign and the example
 // as the content.
