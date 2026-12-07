@@ -36,10 +36,10 @@ import (
 // includes the properties given, with the values given, for every address.
 // The example's Cloud Request Engine is pointed at it through the
 // environment variable the engine reads its address from.
-func standInCloud(t *testing.T, properties, values string) {
+func standInCloud(t *testing.T, tier, properties, values string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"Products":{"ip":{"DataTier":"CloudV5Free",` +
+		w.Write([]byte(`{"Products":{"ip":{"DataTier":"` + tier + `",` +
 			`"Properties":[` + properties + `]}}}`))
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
@@ -53,25 +53,24 @@ func standInCloud(t *testing.T, properties, values string) {
 	t.Setenv(requestengine.EnvCloudEndpoint, srv.URL+"/")
 }
 
-// freeKey stands in for a free Resource Key, which includes only the
-// freeProperties.
+// freeKey stands in for a free Resource Key, which includes Country but not
+// the other properties the example shows.
 func freeKey(t *testing.T) {
-	standInCloud(t,
-		`{"Name":"RegisteredName","Type":"IReadOnlyList<IWeightedValue<String>>","Category":"Network"},`+
-			`{"Name":"RegisteredOwner","Type":"IReadOnlyList<IWeightedValue<String>>","Category":"Network"},`+
-			`{"Name":"RegisteredCountry","Type":"IReadOnlyList<IWeightedValue<String>>","Category":"Network"}`,
-		`"registeredname":[{"value":"VMCBBUK","rawweighting":65535}],`+
-			`"registeredowner":[{"value":"Virgin Media","rawweighting":65535}],`+
-			`"registeredcountry":[{"value":"GB","rawweighting":65535}]`)
+	standInCloud(t, "CloudV5Basic",
+		`{"Name":"Country","Type":"IReadOnlyList<IWeightedValue<String>>","Category":"Location"}`,
+		`"country":[{"value":"GB","rawweighting":65535}]`)
 }
 
-// paidNote is the start of the line the example prints when the Resource Key
-// does not include a property that needs a paid one.
-const paidNote = "Some of these properties need a paid Resource Key. If yours is free, contact us about a paid one at "
+// createNote is the start of the first line of the note the example prints when
+// the Resource Key does not include a property that needs a paid one. It says a
+// Resource Key's properties cannot be changed after it is created and ends with
+// the link to create a new Resource Key.
+const createNote = "Some of these properties are not in your Resource Key, and a Resource Key's properties cannot be changed after it is created. Create a new Resource Key that includes the ones you need at "
 
-// paidKeyNote is how the note goes on for a paid Resource Key that leaves the
-// properties out.
-const paidKeyNote = "If it is paid, add them to it on the configuration page at "
+// paidNote is the start of the second line, which says several properties are
+// only in the Pro and Bespoke Resource Keys and ends with the link to contact
+// us. It does not promise the configuration page can change a key.
+const paidNote = "Several of them are only in the Pro and Bespoke Resource Keys, so contact us about one at "
 
 // contactUsLink is the form of the link to contact us: the five parameters in
 // order, with the repository as the campaign and a term of at most 60
@@ -93,17 +92,17 @@ func TestCloudExampleLinksToContactUsForPaidProperties(t *testing.T) {
 		t.Fatalf("the example gave %v", err)
 	}
 	output := out.String()
-	if !strings.Contains(output, "\tRegisteredCountry: GB (1.00)") {
-		t.Errorf("the output lacks RegisteredCountry:\n%s", output)
+	if !strings.Contains(output, "\tCountry: GB (1.00)") {
+		t.Errorf("the output lacks Country:\n%s", output)
+	}
+	if !strings.Contains(output, createNote+configuratorURL+"\n") {
+		t.Errorf("the output does not say to create a new Resource Key:\n%s", output)
 	}
 	if count := strings.Count(output, paidNote+contactUs+"\n"); count != 1 {
 		t.Errorf("the output gives the paid Resource Key note %d times, not once:\n%s",
 			count, output)
 	}
-	if !strings.Contains(output, paidKeyNote+configuratorURL+"\n") {
-		t.Errorf("the note does not say how to add the properties to a paid Resource Key:\n%s", output)
-	}
-	if note, more := strings.Index(output, paidNote), strings.LastIndex(output, "Find out more"); note > more {
+	if note, more := strings.Index(output, createNote), strings.LastIndex(output, "Find out more"); note > more {
 		t.Errorf("the paid Resource Key note comes after Find out more:\n%s", output)
 	}
 	if !strings.Contains(output[strings.LastIndex(output, "Find out more"):],
@@ -120,13 +119,56 @@ func TestCloudExampleWithAPaidResourceKey(t *testing.T) {
 		included = append(included, `{"Name":"`+name+`","Type":"String","Category":"Location"}`)
 		values = append(values, `"`+strings.ToLower(name)+`":"x"`)
 	}
-	standInCloud(t, strings.Join(included, ","), strings.Join(values, ","))
+	standInCloud(t, "CloudV5Pro", strings.Join(included, ","), strings.Join(values, ","))
 	var out strings.Builder
 	if err := run("test-resource-key", &out); err != nil {
 		t.Fatalf("the example gave %v", err)
 	}
 	if strings.Contains(out.String(), contactUs) {
 		t.Errorf("the output links to contact us with a paid Resource Key:\n%s", out.String())
+	}
+}
+
+// standInWithout points the example at a Resource Key that includes every
+// Property it shows but the one named, with the tier given.
+func standInWithout(t *testing.T, tier, omit string) {
+	var included, values []string
+	for _, name := range properties {
+		if name == omit {
+			continue
+		}
+		included = append(included, `{"Name":"`+name+`","Type":"String","Category":"Location"}`)
+		values = append(values, `"`+strings.ToLower(name)+`":"x"`)
+	}
+	standInCloud(t, tier, strings.Join(included, ","), strings.Join(values, ","))
+}
+
+// With a Resource Key that leaves out one Property that needs a paid Resource
+// Key, here RegisteredName, which is only in the Pro and Bespoke keys, the
+// example still gives the paid note. This fails on the old hard-coded list,
+// which counted RegisteredName as free.
+func TestCloudExampleNotesAPaidPropertyTheOldListMissed(t *testing.T) {
+	standInWithout(t, "CloudV5Pro", "RegisteredName")
+	var out strings.Builder
+	if err := run("test-resource-key", &out); err != nil {
+		t.Fatalf("the example gave %v", err)
+	}
+	if !strings.Contains(out.String(), paidNote+contactUs+"\n") {
+		t.Errorf("the output does not note RegisteredName needs a paid Resource Key:\n%s", out.String())
+	}
+}
+
+// With a Resource Key that leaves out only a free Property, here Country, the
+// example gives no paid note, because a missing free Property does not need a
+// paid Resource Key.
+func TestCloudExampleDoesNotNoteAMissingFreeProperty(t *testing.T) {
+	standInWithout(t, "CloudV5Pro", "Country")
+	var out strings.Builder
+	if err := run("test-resource-key", &out); err != nil {
+		t.Fatalf("the example gave %v", err)
+	}
+	if strings.Contains(out.String(), contactUs) {
+		t.Errorf("the output notes a paid Resource Key when only the free Country is missing:\n%s", out.String())
 	}
 }
 

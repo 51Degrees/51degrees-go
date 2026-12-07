@@ -46,10 +46,11 @@ as the example's first argument. Run with no Resource Key, the example says
 where to create one and which variable to put it in, and ends without an
 error.
 
-HardwareVendor, HardwareName and DeviceType need a paid Resource Key. When the
-Resource Key does not include one of them, the example says so, gives the link
-to contact us about a paid Resource Key, and says that a paid Resource Key
-needs them added on the configuration page.
+Some of these properties need a paid Resource Key. When the Resource Key does
+not include one of them, the example says so and, because a Resource Key's
+properties are fixed when it is created, gives the link to create a new
+Resource Key that includes them, with a link to contact us for a paid Resource
+Key.
 
 ## Running the example
 
@@ -89,8 +90,8 @@ const resourceKeyVariable = "_51DEGREES_RESOURCE_KEY"
 // configuratorURL is where a Resource Key can be created for free.
 const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-cloud-getting_started-main.go&utm_term=resource-key-required"
 
-// contactUs is where to ask about a paid Resource Key, which includes the
-// paidProperties.
+// contactUs is where to ask about a paid Resource Key, which includes more
+// properties.
 const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-cloud-getting_started-main.go&utm_term=paid-resource-key"
 
 // findOutMore is printed when the example finishes.
@@ -121,11 +122,12 @@ var properties = []string{
 	"DeviceType",
 }
 
-// paidProperties are the properties that only a paid Resource Key includes.
-var paidProperties = map[string]bool{
-	"HardwareVendor": true,
-	"HardwareName":   true,
-	"DeviceType":     true,
+// freeProperties are the Properties a free Resource Key includes, so a missing
+// one of these does not mean a paid Resource Key is needed. The rest are in a
+// paid Resource Key.
+var freeProperties = map[string]bool{
+	"IsMobile":   true,
+	"DeviceType": true,
 }
 
 func main() {
@@ -178,8 +180,8 @@ func run(path, resourceKey string, out io.Writer) error {
 	}
 	defer pipeline.Close()
 
-	// needsPaid is set when the Resource Key does not include one of the
-	// paidProperties, so the example says where to ask about a paid one.
+	// needsPaid is set when the Resource Key does not include a Property that
+	// needs a paid Resource Key, so the example says where to ask about one.
 	needsPaid := false
 	for _, userAgent := range userAgents {
 		// A Flow Data holds the evidence for one detection and its results.
@@ -195,7 +197,7 @@ func run(path, resourceKey string, out io.Writer) error {
 		fmt.Fprintf(out, "User-Agent: %s\n", userAgent)
 		for _, name := range properties {
 			text, included := valueText(data, strings.ToLower(name))
-			if !included && paidProperties[name] {
+			if !included && !freeProperties[name] {
 				needsPaid = true
 			}
 			fmt.Fprintf(out, "\t%s: %s\n", name, text)
@@ -204,9 +206,12 @@ func run(path, resourceKey string, out io.Writer) error {
 	}
 	if needsPaid {
 		fmt.Fprintf(out, "Some of these properties need a paid Resource Key. "+
-			"If yours is free, contact us about a paid one at %s\n"+
-			"If it is paid, add them to it on the configuration page at %s\n",
-			contactUs, configuratorURL)
+			"A Resource Key's properties are chosen when it is created and "+
+			"cannot be changed, so create a new Resource Key that includes "+
+			"them at %s\n"+
+			"A paid Resource Key needs a paid License Key. If you do not have "+
+			"one, contact us at %s\n",
+			configuratorURL, contactUs)
 	}
 	fmt.Fprint(out, findOutMore)
 	return nil

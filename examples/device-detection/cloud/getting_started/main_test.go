@@ -32,25 +32,30 @@ import (
 	"testing"
 )
 
-// standInCloud answers as the cloud service does for a Resource Key that
-// includes IsMobile, PlatformName and BrowserName.
+// standInCloud answers as the cloud service does for a free Resource Key,
+// which includes IsMobile and DeviceType but not the rest the example shows.
 func standInCloud() *httptest.Server {
-	return standInCloudWith("CloudV4Free",
+	return standInCloudWith("CloudV5Basic",
 		`{"Name":"IsMobile","Type":"Boolean","Category":"Device"},`+
-			`{"Name":"PlatformName","Type":"String","Category":"Software"},`+
-			`{"Name":"BrowserName","Type":"String","Category":"Browser"}`,
-		`"ismobile":true,"platformname":"iOS","browsername":"Mobile Safari"`)
+			`{"Name":"DeviceType","Type":"String","Category":"Device"}`,
+		`"ismobile":true,"devicetype":"SmartPhone"`)
 }
 
-// paidStandInCloud answers as the cloud service does for a paid Resource
-// Key that includes the paidProperties as well.
+// paidStandInCloud answers as the cloud service does for a paid Resource Key
+// that includes every Property the example shows.
 func paidStandInCloud() *httptest.Server {
-	return standInCloudWith("CloudV4Enterprise",
+	return standInCloudWith("CloudV5Pro",
 		`{"Name":"IsMobile","Type":"Boolean","Category":"Device"},`+
+			`{"Name":"PlatformName","Type":"String","Category":"Software"},`+
+			`{"Name":"PlatformVersion","Type":"String","Category":"Software"},`+
+			`{"Name":"BrowserName","Type":"String","Category":"Browser"},`+
+			`{"Name":"BrowserVersion","Type":"String","Category":"Browser"},`+
 			`{"Name":"HardwareVendor","Type":"String","Category":"Device"},`+
 			`{"Name":"HardwareName","Type":"Array","Category":"Device"},`+
 			`{"Name":"DeviceType","Type":"String","Category":"Device"}`,
-		`"ismobile":true,"hardwarevendor":"Apple","hardwarename":["iPhone 5S"],"devicetype":"SmartPhone"`)
+		`"ismobile":true,"platformname":"iOS","platformversion":"7.1",`+
+			`"browsername":"Mobile Safari","browserversion":"7.0",`+
+			`"hardwarevendor":"Apple","hardwarename":["iPhone 5S"],"devicetype":"SmartPhone"`)
 }
 
 // standInCloudWith answers as the cloud service does for a Resource Key of
@@ -97,20 +102,22 @@ func TestCloudExampleIsBuiltFromAnOptionsFile(t *testing.T) {
 	if err := run(optionsAt(t, srv.URL), "test-resource-key", &out); err != nil {
 		t.Fatalf("the example gave %v", err)
 	}
-	for _, want := range []string{"IsMobile: true", "PlatformName: iOS", "BrowserName: Mobile Safari"} {
+	for _, want := range []string{"IsMobile: true", "DeviceType: SmartPhone"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output lacks %q:\n%s", want, out.String())
 		}
 	}
 }
 
-// paidNote is the start of the line the example prints when the Resource Key
-// does not include a property that needs a paid one.
-const paidNote = "Some of these properties need a paid Resource Key. If yours is free, contact us about a paid one at "
+// paidNote is the start of the first line the example prints when the Resource
+// Key does not include a property that needs a paid one. It ends with the link
+// to create a new Resource Key, because a Resource Key's properties cannot be
+// changed after it is created.
+const paidNote = "Some of these properties need a paid Resource Key. A Resource Key's properties are chosen when it is created and cannot be changed, so create a new Resource Key that includes them at "
 
-// paidKeyNote is how the note goes on for a paid Resource Key that leaves the
-// properties out.
-const paidKeyNote = "If it is paid, add them to it on the configuration page at "
+// paidKeyNote is the second line, which ends with the link to contact us for a
+// paid Resource Key.
+const paidKeyNote = "A paid Resource Key needs a paid License Key. If you do not have one, contact us at "
 
 // contactUsLink is the form of the link to contact us: the five parameters in
 // order, with the repository as the campaign and a term of at most 60
@@ -133,12 +140,12 @@ func TestCloudExampleLinksToContactUsForPaidProperties(t *testing.T) {
 		t.Fatalf("the example gave %v", err)
 	}
 	output := out.String()
-	if count := strings.Count(output, paidNote+contactUs+"\n"); count != 1 {
+	if count := strings.Count(output, paidNote+configuratorURL+"\n"); count != 1 {
 		t.Errorf("the output gives the paid Resource Key note %d times, not once:\n%s",
 			count, output)
 	}
-	if !strings.Contains(output, paidKeyNote+configuratorURL+"\n") {
-		t.Errorf("the note does not say how to add the properties to a paid Resource Key:\n%s", output)
+	if !strings.Contains(output, paidKeyNote+contactUs+"\n") {
+		t.Errorf("the note does not say to contact us for a paid Resource Key:\n%s", output)
 	}
 	if note, more := strings.Index(output, paidNote), strings.LastIndex(output, "Find out more"); note > more {
 		t.Errorf("the paid Resource Key note comes after Find out more:\n%s", output)
@@ -163,6 +170,52 @@ func TestCloudExampleWithAPaidResourceKey(t *testing.T) {
 	}
 	if strings.Contains(output, contactUs) {
 		t.Errorf("the output links to contact us with a paid Resource Key:\n%s", output)
+	}
+}
+
+// standInWithout answers for a Resource Key that includes every Property the
+// example shows but the one named, at the tier given.
+func standInWithout(tier, omit string) *httptest.Server {
+	var props, values []string
+	for _, name := range properties {
+		if name == omit {
+			continue
+		}
+		props = append(props, `{"Name":"`+name+`","Type":"String","Category":"Device"}`)
+		values = append(values, `"`+strings.ToLower(name)+`":"x"`)
+	}
+	return standInCloudWith(tier, strings.Join(props, ","), strings.Join(values, ","))
+}
+
+// With a Resource Key that leaves out one Property that needs a paid Resource
+// Key, here PlatformName, the example still gives the paid note, so the note is
+// not tied to a fixed list. This fails on the old hard-coded list, which did
+// not count PlatformName.
+func TestCloudExampleNotesAPaidPropertyTheOldListMissed(t *testing.T) {
+	srv := standInWithout("CloudV5Essentials", "PlatformName")
+	defer srv.Close()
+	var out strings.Builder
+	if err := run(optionsAt(t, srv.URL), "test-resource-key", &out); err != nil {
+		t.Fatalf("the example gave %v", err)
+	}
+	if !strings.Contains(out.String(), paidNote+configuratorURL+"\n") {
+		t.Errorf("the output does not note PlatformName needs a paid Resource Key:\n%s", out.String())
+	}
+}
+
+// With a Resource Key that leaves out only a free Property, here DeviceType, the
+// example gives no paid note, because a missing free Property does not need a
+// paid Resource Key. DeviceType guards the fixed mistake, because the old
+// hard-coded list counted it as paid, so the old code would have given a note.
+func TestCloudExampleDoesNotNoteAMissingFreeProperty(t *testing.T) {
+	srv := standInWithout("CloudV5Pro", "DeviceType")
+	defer srv.Close()
+	var out strings.Builder
+	if err := run(optionsAt(t, srv.URL), "test-resource-key", &out); err != nil {
+		t.Fatalf("the example gave %v", err)
+	}
+	if strings.Contains(out.String(), contactUs) {
+		t.Errorf("the output notes a paid Resource Key when only the free DeviceType is missing:\n%s", out.String())
 	}
 }
 

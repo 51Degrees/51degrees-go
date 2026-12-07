@@ -44,10 +44,11 @@ as the example's first argument. Run with no Resource Key, the example says
 where to create one and which variable to put it in, and ends without an
 error.
 
-Every property but RegisteredName, RegisteredOwner and RegisteredCountry needs
-a paid Resource Key. When the Resource Key does not include one of them, the
-example says so, gives the link to contact us about a paid Resource Key, and
-says that a paid Resource Key needs them added on the configuration page.
+Most of these properties need a paid Resource Key. Because a Resource Key's
+properties are fixed when it is created, when the Resource Key does not include
+one of them the example gives the link to create a new Resource Key that
+includes it. Several of these properties are only in the Pro and Bespoke
+Resource Keys, so the example also gives the link to contact us.
 
 ## Running the example
 
@@ -79,8 +80,8 @@ const resourceKeyVariable = "_51DEGREES_RESOURCE_KEY"
 // configuratorURL is where a Resource Key can be created for free.
 const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-ip-intelligence-getting_started_cloud-main.go&utm_term=resource-key-required"
 
-// contactUs is where to ask about a paid Resource Key, which includes the
-// properties that are not freeProperties.
+// contactUs is where to ask about a paid Resource Key, which includes more
+// properties.
 const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-ip-intelligence-getting_started_cloud-main.go&utm_term=paid-resource-key"
 
 // findOutMore is printed when the example finishes.
@@ -122,12 +123,12 @@ var properties = []string{
 	"TimeZoneOffset",
 }
 
-// freeProperties are the properties a free Resource Key includes. Each of
-// the other properties needs a paid one.
+// freeProperties are the Properties a free Resource Key includes, so a missing
+// one of these does not mean a paid Resource Key is needed. The rest need a
+// paid Resource Key, and several of them are only in the Pro and Bespoke
+// Resource Keys.
 var freeProperties = map[string]bool{
-	"RegisteredName":    true,
-	"RegisteredOwner":   true,
-	"RegisteredCountry": true,
+	"Country": true,
 }
 
 func main() {
@@ -198,10 +199,13 @@ func run(resourceKey string, out io.Writer) error {
 		}
 	}
 	if needsPaid {
-		fmt.Fprintf(out, "\nSome of these properties need a paid Resource Key. "+
-			"If yours is free, contact us about a paid one at %s\n"+
-			"If it is paid, add them to it on the configuration page at %s\n",
-			contactUs, configuratorURL)
+		fmt.Fprintf(out, "\nSome of these properties are not in your Resource "+
+			"Key, and a Resource Key's properties cannot be changed after it "+
+			"is created. Create a new Resource Key that includes the ones you "+
+			"need at %s\n"+
+			"Several of them are only in the Pro and Bespoke Resource Keys, so "+
+			"contact us about one at %s\n",
+			configuratorURL, contactUs)
 	}
 	fmt.Fprint(out, findOutMore)
 	return nil
