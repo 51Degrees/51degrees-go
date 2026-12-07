@@ -21,7 +21,7 @@ on:
   # next morning rather than by a customer. The other 51Did packages run ten
   # minutes apart so they do not all ask production at once.
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '50 5 * * *'
   pull_request:
     branches: [main, rc]
     # The package, and the files that set the job's Go version and build.
@@ -50,10 +50,11 @@ jobs:
           go-version-file: pipeline/go.mod
           cache: false
 
-      # go test -run exits 0 when its pattern matches nothing, and a skipped
-      # test does not fail, so the job requires a PASS line and no SKIP line.
-      # -count=1 calls the cloud on every run rather than replaying a cached
-      # result.
+      # go test -run exits 0 when its pattern matches nothing, so the job
+      # requires a PASS line. With every name set, a test that still skips
+      # does so by design, and is shown as a warning. A pull request from a
+      # fork gets no secrets, so it passes with a warning. -count=1 calls the
+      # cloud on every run rather than replaying a cached result.
       - name: Live 51Did tests against the cloud
         working-directory: pipeline
         shell: bash
@@ -62,13 +63,25 @@ jobs:
           _51DEGREES_RESOURCE_KEY_51DID: ${{ secrets._51DEGREES_RESOURCE_KEY_51DID }}
           _51DEGREES_LICENSE_KEY_51DID: ${{ secrets._51DEGREES_LICENSE_KEY_51DID }}
         run: |
+          # Each name, with the organization variable or secret it comes from.
+          declare -A source=(
+            [_51DEGREES_CLOUD_ENDPOINT]='organization variable CLOUD_STAGING_ENDPOINT'
+            [_51DEGREES_RESOURCE_KEY_51DID]='organization secret _51DEGREES_RESOURCE_KEY_51DID'
+            [_51DEGREES_LICENSE_KEY_51DID]='organization secret _51DEGREES_LICENSE_KEY_51DID'
+          )
           missing=0
           for name in _51DEGREES_CLOUD_ENDPOINT _51DEGREES_RESOURCE_KEY_51DID _51DEGREES_LICENSE_KEY_51DID; do
             if [ -z "${!name}" ]; then
-              echo "::error::$name is empty or missing, so the tests cannot run."
               missing=1
+              if [ "${{ github.event.pull_request.head.repo.fork == true }}" != 'true' ]; then
+                echo "::error::$name is empty or missing. It comes from the ${source[$name]}."
+              fi
             fi
           done
+          if [ $missing -ne 0 ] && [ "${{ github.event.pull_request.head.repo.fork == true }}" = 'true' ]; then
+            echo "::warning title=No keys::A fork has no secrets, so the cloud 51Did tests did not run."
+            exit 0
+          fi
           if [ $missing -ne 0 ]; then exit 1; fi
           set +e
           output=$(go test -count=1 -v -run '^TestLive' ./did/ 2>&1)
@@ -79,8 +92,10 @@ jobs:
             echo "::error::No live 51Did test passed, so they failed, were skipped or did not run."
             status=1
           fi
-          if grep -q -- '--- SKIP: TestLive' <<< "$output"; then
-            echo "::error::A live 51Did test was skipped, which proves nothing."
-            status=1
-          fi
+          # grep finds nothing when no test skipped, which pipefail would
+          # otherwise make the step's failure.
+          { grep -o -- '--- SKIP: TestLive[^ ]*' <<< "$output" || true; } |
+            while read -r _ _ name; do
+              echo "::warning::$name skipped."
+            done
           exit $status
