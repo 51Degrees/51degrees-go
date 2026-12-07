@@ -8,11 +8,14 @@ on:
       dryrun:
         type: boolean
         default: false
-      prs:
-        description: 'Comma-separated pull request numbers to build, drafts included (default: every non-draft pull request into main)'
+      # The common-ci branch or commit the steps run from, empty for main, so
+      # a dry run can show what a common-ci change does before it reaches
+      # main.
+      common-ci-ref:
         type: string
         default: ''
-      common-ci-ref:
+      prs:
+        description: 'Comma-separated pull request numbers to build, drafts included (default: every non-draft pull request into rc)'
         type: string
         default: ''
       full-matrix:
@@ -28,8 +31,8 @@ jobs:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
       dryrun: ${{ inputs.dryrun || false }}
-      prs: ${{ inputs.prs }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      prs: ${{ inputs.prs }}
       cache-assets: true
       # Each pull request is built on the configurations its changes need,
       # as ci/select-options.ps1 chooses, and one that fails does not cancel
