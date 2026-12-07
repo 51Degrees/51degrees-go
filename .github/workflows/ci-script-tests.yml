@@ -12,11 +12,19 @@ name: CI script tests
 # ci/performance-results.Tests.ps1 checks that ci/run-performance-tests.ps1
 # publishes its figures under the name of the options entry, which is where
 # the performance comparison looks for them. So their tests run on every pull
-# request that changes ci/, against common-ci's main, which is the common-ci
-# the publish and the builds run. Go and Pester are the ones the runner has.
+# request and every push to main or rc that changes ci/, against common-ci's
+# main, which is the common-ci the publish and the builds run. Go and Pester
+# are the ones the runner has.
 
 on:
   pull_request:
+    paths:
+      - 'ci/**'
+      - '.github/workflows/ci-script-tests.yml'
+  push:
+    branches:
+      - main
+      - rc
     paths:
       - 'ci/**'
       - '.github/workflows/ci-script-tests.yml'
