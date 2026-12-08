@@ -39,7 +39,9 @@ BeforeAll {
     # its own, in the order given. The device-detection examples use two
     # modules, device-detection and common. Each tag's copy of the examples
     # holds the text given for it, and the checkout's copy holds 'checkout'.
-    function New-TaggedCheckout([string]$Name, [hashtable]$Tags) {
+    # The tags are an ordered dictionary, as a hashtable would not keep the
+    # order they are made in.
+    function New-TaggedCheckout([string]$Name, [System.Collections.Specialized.OrderedDictionary]$Tags) {
         $origin = Join-Path $TestDrive "$Name-origin"
         $examples = Join-Path $origin 'examples/device-detection'
         New-Item -ItemType Directory $examples -Force | Out-Null
