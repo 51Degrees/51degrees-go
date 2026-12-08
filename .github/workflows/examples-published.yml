@@ -9,11 +9,17 @@ name: Examples vs Published Modules
 # to the version it tagged, and otherwise to its latest on the proxy.
 # ci/run-published-examples.ps1 chooses the versions and runs the tests.
 #
+# Each product's examples come from the release tags of the modules they are
+# pinned to, so they match the code they run against. The checkout gives the
+# script and says which modules each product uses. The script says how.
+#
 # It runs by hand on a branch (gh workflow run "Examples vs Published Modules"
 # --ref <branch>), after each run of the two workflows that publish, and on a
-# pull request that changes this workflow or its script. An example that needs
-# a change not yet released fails here until the release, which is why it does
-# not run on other pull requests.
+# pull request that changes this workflow or its script. A change to an example
+# is not tested here until it is released, which is why the workflow does not
+# run on other pull requests. A run by hand with from-checkout tests the
+# branch's examples instead, which shows what an example not yet released
+# needs.
 #
 # The tests run on the free data files, from the one shared copy common-ci's
 # Nightly Shared Assets workflow downloads each day, so no test downloads one.
@@ -29,6 +35,10 @@ on:
         description: 'Version of every published module, such as 4.6.2, or empty for the latest the Go proxy serves'
         type: string
         default: ''
+      from-checkout:
+        description: 'Test the examples on the branch the workflow is run on, not the released ones'
+        type: boolean
+        default: false
   # A run of either may publish modules, and one that failed may still have
   # published some, so only a cancelled run is passed over.
   workflow_run:
@@ -89,10 +99,11 @@ jobs:
             51Degrees-IPIV4AsnIpiV41.ipi
             ip-intelligence-evidence.yml
 
-      # The script pins each module to the published version, builds into an
-      # empty module cache and runs the tests. It fails on a module from
-      # anywhere but the proxy, a missing data file or key, a failed test, a
-      # test that skipped outside the short list that may, or no test run.
+      # The script takes each product's examples from the release tags, pins
+      # each module to the published version, builds into an empty module cache
+      # and runs the tests. It fails on a module from anywhere but the proxy, a
+      # missing tag, data file or key, a failed test, a test that skipped
+      # outside the short list that may, or no test run.
       - name: Test every example against the published modules
         env:
           _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
@@ -101,4 +112,6 @@ jobs:
         run: >-
           ./ci/run-published-examples.ps1
           -ModuleCache '${{ runner.temp }}/gomodcache'
+          -Stage '${{ runner.temp }}/examples-published'
           -PublishedCommit '${{ github.event.workflow_run.head_sha }}'
+          ${{ inputs.from-checkout && '-FromCheckout' || '' }}
