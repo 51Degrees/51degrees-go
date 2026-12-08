@@ -1,7 +1,14 @@
 param(
-    # The folder holding the examples and ci, and none of the published
+    # The checkout, holding ci and the examples, and none of the published
     # modules' own source.
     [string]$Root = (Join-Path $PSScriptRoot '..'),
+    # The folder the examples and the free data files are put in to be tested.
+    # A stage an earlier run made is emptied first. Any other folder that holds
+    # something is refused, so a wrong path removes nothing.
+    [string]$Stage = (Join-Path ([IO.Path]::GetTempPath()) "examples-published-$PID"),
+    # Take the examples from the checkout rather than the release tags, which
+    # shows what an example not yet released needs.
+    [switch]$FromCheckout,
     # The folder the free data files were fetched into.
     [string]$Assets = 'assets',
     # A module cache for this run alone, so nothing an earlier build downloaded,
@@ -23,10 +30,22 @@ param(
 # Tests every example module against the modules the Go proxy serves, the way a
 # project of your own would use them: without the workspace, with each of this
 # repository's own modules required at a published version and downloaded from
-# the proxy into an empty module cache. It fails when the modules' source is
-# present, when a free data file or the resource key is missing, when a module
-# comes from anywhere but the proxy or at the wrong version, when a test fails,
-# when a test skips outside the short list that may, and when no test runs.
+# the proxy into an empty module cache.
+#
+# Each product's examples come from the release tags of the modules they are
+# pinned to, such as device-detection/v4.6.2, so the examples match the code
+# they run against. A publish releases only the modules that changed, so the
+# tags can sit on different commits and hold different copies of the examples.
+# The copy at the newest tag is then the one tested, as it is the one released
+# last. The tags are fetched into a repository of their own, so the checkout is
+# not changed. With -FromCheckout the examples come from the checkout instead,
+# which is the only way to test a product not yet released.
+#
+# It fails when the modules' source is present, when a free data file or the
+# resource key is missing, when a product's release tags are missing or none
+# holds its examples, when a module comes from anywhere but the proxy or at the
+# wrong version, when a test fails, when a test skips outside the short list
+# that may, and when no test runs.
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -39,8 +58,8 @@ $Proxy = 'https://proxy.golang.org'
 $ProxyWaitSeconds = 900
 $ProxyRetrySeconds = 15
 
-# Each free data file, by the name the fetch gives it, and where below the root
-# the tests look for it when the environment set below does not name one.
+# Each free data file, by the name the fetch gives it, and where below the
+# stage the tests look for it when the environment set below does not name one.
 $DataFiles = [ordered]@{
     '51Degrees-LiteV4.1.hash' = 'cxx/data/device-detection/51Degrees-LiteV4.1.hash'
     '20000 Evidence Records.yml' = 'cxx/data/device-detection/20000 Evidence Records.yml'
@@ -52,7 +71,7 @@ $DataFiles = [ordered]@{
 # The data file and evidence each product's tests read, named in the
 # environment so a test takes the free file here and never follows a link to
 # download one. A product that names none runs with the files found below the
-# root.
+# stage.
 $ProductEnvironment = @{
     'device-detection' = @{
         _51DEGREES_DD_PATH = 'cxx/data/device-detection/51Degrees-LiteV4.1.hash'
@@ -112,8 +131,90 @@ function Get-OwnRequirements([string]$Folder) {
     $requirements
 }
 
+# The repository the release tags are fetched into, made when first needed.
+$TagRepository = Join-Path ([IO.Path]::GetTempPath()) "examples-published-tags-$PID"
+
+# Fetches a release tag from the checkout's origin into the tag repository, and
+# says whether it is there. Only the commits and folders come at first, and the
+# files of the examples when they are unpacked.
+$fetched = @{}
+function Test-ReleaseTag([string]$Tag) {
+    if ($fetched.ContainsKey($Tag)) { return $fetched[$Tag] }
+    if (-not (Test-Path -LiteralPath $TagRepository)) {
+        git init --quiet --bare $TagRepository | Out-Null
+        git -C $TagRepository remote add origin (git -C $Root remote get-url origin) | Out-Null
+    }
+    $output = git -C $TagRepository fetch --quiet --no-tags --filter=blob:none origin "refs/tags/${Tag}:refs/tags/$Tag" 2>&1
+    $fetched[$Tag] = $LASTEXITCODE -eq 0
+    if (-not $fetched[$Tag]) {
+        $output | ForEach-Object { Write-Host "$_" }
+    }
+    $fetched[$Tag]
+}
+
+# The release tag to take a product's examples from, given the release tag of
+# each module the product uses. Empty, after an error, when there is none.
+function Select-ExamplesTag([string]$Product, [string[]]$Tags) {
+    # The copy of the examples each tag holds. A tag from before the product
+    # was added holds none.
+    $copies = [ordered]@{}
+    foreach ($tag in $Tags) {
+        if (-not (Test-ReleaseTag $tag)) {
+            Write-Host "::error title=$Product::The release tag $tag could not be fetched."
+            return ''
+        }
+        $copy = git -C $TagRepository rev-parse --verify --quiet "${tag}:examples/$Product"
+        if ($LASTEXITCODE -eq 0) { $copies[$tag] = "$copy".Trim() }
+    }
+    if ($copies.Count -eq 0) {
+        Write-Host ("::error title=$Product::None of the release tags $($Tags -join ', ') holds " +
+            "examples/$Product. A product not yet released can be tested only with -FromCheckout.")
+        return ''
+    }
+    if (@($copies.Values | Sort-Object -Unique).Count -eq 1) {
+        return @($copies.Keys)[0]
+    }
+    # The copies differ, so take the newest, which is the tag every other tag
+    # is an ancestor of.
+    foreach ($newest in $copies.Keys) {
+        $behind = @($copies.Keys | Where-Object {
+            git -C $TagRepository merge-base --is-ancestor $_ $newest
+            $LASTEXITCODE -ne 0
+        })
+        if ($behind.Count -eq 0) {
+            Write-Host ("::notice title=$Product::The release tags $($copies.Keys -join ', ') hold " +
+                "different copies of examples/$Product. Testing the newest, from $newest.")
+            return $newest
+        }
+    }
+    Write-Host ("::error title=$Product::The release tags $($copies.Keys -join ', ') hold different " +
+        "copies of examples/$Product, and none is the newest.")
+    ''
+}
+
+# The release tag of a module at a version, such as 'device-detection/v4.6.2'
+# for '.../device-detection/v4' at 'v4.6.2'.
+function Get-ReleaseTag([string]$ModulePath, [string]$ModuleVersion) {
+    $folder = ($ModulePath.Substring($Prefix.Length + 1) -split '/')[0]
+    "$folder/$ModuleVersion"
+}
+
 $Root = (Resolve-Path $Root).Path
 $failed = @()
+
+# An empty stage, so nothing an earlier run left there is tested. A stage is
+# known by the marker left in it. A folder that holds anything else is not
+# emptied, as it may be the checkout or something else worth keeping.
+$marker = '.examples-published-stage'
+if ((Test-Path -LiteralPath $Stage) -and (Get-ChildItem -LiteralPath $Stage -Force | Select-Object -First 1)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Stage $marker) -PathType Leaf)) {
+        Write-Output "::error::The stage '$Stage' holds files this script did not put there. Name an empty or new folder."
+        exit 1
+    }
+    Remove-Item -LiteralPath $Stage -Recurse -Force
+}
+$Stage = (New-Item -ItemType Directory -Force $Stage).FullName
+Set-Content -LiteralPath (Join-Path $Stage $marker) -Value '' -NoNewline
 
 # The modules' source must not be here, so a build can take them only from the
 # proxy. Each own module keeps its go.mod in a folder named after it.
@@ -132,14 +233,14 @@ foreach ($asset in $DataFiles.Keys) {
         Write-Output "::error::The free data file '$asset' was not fetched."
         exit 1
     }
-    $to = Join-Path $Root $DataFiles[$asset]
+    $to = Join-Path $Stage $DataFiles[$asset]
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
     Copy-Item -LiteralPath $from -Destination $to -Force
     # A test that runs as a fresh clone does, without the environment that
     # names the file, finds it by walking up for a '<name>.link' marker and
     # reading the file beside it, which a clone's data scripts leave. The
-    # checkout here has none, so leave one, or the example cannot find the file
-    # and fails to start.
+    # stage has none, so leave one, or the example cannot find the file and
+    # fails to start.
     Set-Content -LiteralPath "$to.link" -Value '' -NoNewline
 }
 
@@ -211,11 +312,56 @@ $cacheRoot = (Resolve-Path $env:GOMODCACHE).Path
 $summary = @('| Examples | Tests | Passed | Failed | Skipped |', '| --- | --- | --- | --- | --- |')
 
 foreach ($product in $Products) {
-    $folder = Join-Path $Root "examples/$product"
+    $folder = Join-Path $Stage "examples/$product"
     $report = Join-Path ([IO.Path]::GetTempPath()) "examples-published-$product-$PID.json"
     $ran = $false
     $code = 0
     Write-Output "::group::$product examples against the published modules"
+
+    # The checkout's copy of the examples says which own modules the product
+    # uses, and so which versions and release tags to take.
+    $checkout = Join-Path $Root "examples/$product"
+    $versions = [ordered]@{}
+    if (Test-Path -LiteralPath (Join-Path $checkout 'go.mod') -PathType Leaf) {
+        foreach ($module in (Get-OwnRequirements $checkout).Keys) {
+            $versions[$module] = Resolve-Pin $module
+        }
+    }
+
+    $staged = $false
+    New-Item -ItemType Directory -Force (Split-Path $folder) | Out-Null
+    if ($versions.Count -eq 0) {
+        Write-Output "::error title=$product::examples/$product requires none of this repository's modules."
+    } elseif ($FromCheckout) {
+        Copy-Item -LiteralPath $checkout -Destination $folder -Recurse
+        Write-Output "Examples from the checkout"
+        $staged = $true
+    } else {
+        # The examples as released with the modules they run against.
+        $tags = @($versions.Keys | ForEach-Object { Get-ReleaseTag $_ $versions[$_] })
+        $tag = Select-ExamplesTag $product $tags
+        if ($tag) {
+            $archive = Join-Path ([IO.Path]::GetTempPath()) "examples-published-$product-$PID.zip"
+            git -C $TagRepository archive --format=zip -o $archive $tag "examples/$product"
+            if ($LASTEXITCODE -eq 0) {
+                Expand-Archive -LiteralPath $archive -DestinationPath $Stage
+                Remove-Item -LiteralPath $archive
+                Write-Output "Examples from the release tag $tag"
+                $staged = $true
+            } else {
+                Write-Output "::error title=$product::The examples at the release tag $tag could not be read."
+            }
+        }
+    }
+    # A product whose examples could not be staged fails, and the others
+    # still run.
+    if (-not $staged) {
+        Write-Output '::endgroup::'
+        $failed += "$product examples"
+        $summary += "| $product | none | | | |"
+        continue
+    }
+
     Push-Location $folder
     try {
         # Pin each own requirement to the published version, then tidy so go.sum
@@ -238,7 +384,7 @@ foreach ($product in $Products) {
             foreach ($name in $ProductEnvironment[$product].Keys) {
                 $saved[$name] = [Environment]::GetEnvironmentVariable($name)
                 [Environment]::SetEnvironmentVariable($name,
-                    (Join-Path $Root $ProductEnvironment[$product][$name]))
+                    (Join-Path $Stage $ProductEnvironment[$product][$name]))
             }
             try {
                 go test -json -timeout "${TimeoutMinutes}m" ./... > $report
@@ -331,6 +477,10 @@ foreach ($product in $Products) {
             $failed += "$product examples"
         }
     }
+}
+
+if (Test-Path -LiteralPath $TagRepository) {
+    Remove-Item -LiteralPath $TagRepository -Recurse -Force
 }
 
 $summary | ForEach-Object { Write-Output $_ }
