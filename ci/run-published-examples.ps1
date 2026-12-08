@@ -77,8 +77,12 @@ $ProductEnvironment = @{
         _51DEGREES_DD_PATH = 'cxx/data/device-detection/51Degrees-LiteV4.1.hash'
         _51DEGREES_EVIDENCE_YAML = 'cxx/data/device-detection/20000 Evidence Records.yml'
     }
+    # The data file name is removed, because the examples do not all use the
+    # same free file. Each takes the one it names, found below the stage, as
+    # in a fresh clone. A name would replace the free ASN file that the
+    # reload, update, and performance examples ask for.
     'ip-intelligence' = @{
-        _51DEGREES_IPI_PATH = 'cxx/data/ip-intelligence/51Degrees-LiteV41.ipi'
+        _51DEGREES_IPI_PATH = $null
         _51DEGREES_EVIDENCE_YAML = 'cxx/data/ip-intelligence/evidence.yml'
     }
     'mixed' = @{
@@ -380,11 +384,19 @@ foreach ($product in $Products) {
         } else {
             # The environment names the free data file each test reads, so none
             # is downloaded. Absolute, because a test runs from its own folder.
+            # A name with no file is removed, so a value the runner set is not
+            # read in its place.
             $saved = @{}
             foreach ($name in $ProductEnvironment[$product].Keys) {
                 $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-                [Environment]::SetEnvironmentVariable($name,
-                    (Join-Path $Stage $ProductEnvironment[$product][$name]))
+                $file = $ProductEnvironment[$product][$name]
+                # Through the Env: drive, because setting $null through
+                # [Environment] leaves an empty value on Linux.
+                if ($file) {
+                    Set-Item "Env:$name" (Join-Path $Stage $file)
+                } else {
+                    Remove-Item "Env:$name" -ErrorAction Ignore
+                }
             }
             try {
                 go test -json -timeout "${TimeoutMinutes}m" ./... > $report
@@ -392,7 +404,11 @@ foreach ($product in $Products) {
                 $ran = $true
             } finally {
                 foreach ($name in $saved.Keys) {
-                    [Environment]::SetEnvironmentVariable($name, $saved[$name])
+                    if ($null -eq $saved[$name]) {
+                        Remove-Item "Env:$name" -ErrorAction Ignore
+                    } else {
+                        Set-Item "Env:$name" $saved[$name]
+                    }
                 }
             }
 
