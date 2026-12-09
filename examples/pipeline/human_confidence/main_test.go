@@ -19,23 +19,22 @@
  * in the end user terms of the application under an appropriate heading,
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
-
 package main
 
 import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/derivedproperty"
-	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"time"
 )
 
 const (
@@ -43,54 +42,34 @@ const (
 	testLicense  = "test-license-key"
 )
 
-// fakeCloud stands in for the cloud. It answers the calls the Cloud Request
-// Engine makes and keeps what it was sent. Its JSON call answers a sealed
-// result as the cloud does: 200 for every status. On success it gives the
-// sealed Value and HumanConfidenceSource Active. On any other status it
-// gives Medium, and HumanConfidenceSource null with the reason for the
-// status. A sealed result named sealed-<Value> redeems once, and only with
-// the License Key and a transaction, and is replayed after that.
-// sealed-expired and sealed-unconfirmed give those statuses, and anything
-// else is unreadable.
+// fakeCloud stands in for the cloud. It answers the calls the example makes
+// and keeps what hc/redeem was sent. A sealed value named sealed-<Value>
+// redeems for the License Key and a transaction, sealed-expired gives that
+// status, and anything else is unreadable. Every answer is 200, as the
+// cloud's are.
 type fakeCloud struct {
-	server      *httptest.Server
-	properties  []string
-	passiveBody string
-	// jsonStatus and jsonBody, where set, replace the JSON call's answer.
-	jsonStatus int
-	jsonBody   string
+	server     *httptest.Server
+	properties []string
+	// redeemStatus and redeemBody, where set, replace the hc/redeem answer.
+	redeemStatus int
+	redeemBody   string
 
-	mu       sync.Mutex
-	evidence url.Values
-	redeemed map[string]bool
-	// hcRedeemCalls counts calls to hc/redeem, which the example never makes.
-	hcRedeemCalls int
-	// keysFailures is how many more times evidencekeys answers 503.
-	keysFailures int
+	mu          sync.Mutex
+	redeemForm  url.Values
+	redeemHead  http.Header
+	redeemCalls int
+	// jsonCalls counts calls to the JSON path, which the example never
+	// makes.
+	jsonCalls int
 }
 
 func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
-	cloud := &fakeCloud{
-		properties:  properties,
-		passiveBody: `{"derived":{"humanconfidencesource":"Passive","humanconfidence":"Medium"}}`,
-		redeemed:    map[string]bool{},
-	}
+	cloud := &fakeCloud{properties: properties}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v4/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
-		cloud.mu.Lock()
-		fail := cloud.keysFailures > 0
-		if fail {
-			cloud.keysFailures--
-		}
-		cloud.mu.Unlock()
-		if fail {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			io.WriteString(w, `{"error":"unavailable"}`)
-			return
-		}
 		json.NewEncoder(w).Encode([]string{
-			"header.user-agent", "header.Sec-CH-UA", "query.fod", "cookie.x"})
+			"header.user-agent", "header.ja4", "header.h2", "header.client-ip",
+			"query.client-ip"})
 	})
 	mux.HandleFunc("/api/v4/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("resource") != testResource {
@@ -105,10 +84,18 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 			"device": map[string]any{"Properties": list}}})
 	})
 	mux.HandleFunc("/api/v4/json", func(w http.ResponseWriter, r *http.Request) {
+		cloud.mu.Lock()
+		cloud.jsonCalls++
+		cloud.mu.Unlock()
+		http.Error(w, "not expected", http.StatusTeapot)
+	})
+	mux.HandleFunc("/api/v4/hc/redeem", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		cloud.mu.Lock()
-		cloud.evidence = r.PostForm
-		status, body := cloud.jsonStatus, cloud.jsonBody
+		cloud.redeemCalls++
+		cloud.redeemForm = r.PostForm
+		cloud.redeemHead = r.Header.Clone()
+		status, body := cloud.redeemStatus, cloud.redeemBody
 		cloud.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if status != 0 {
@@ -116,62 +103,23 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 			io.WriteString(w, body)
 			return
 		}
-		sealed := r.PostForm.Get("humanconfidence")
-		if sealed == "" {
-			io.WriteString(w, cloud.passiveBody)
-			return
+		level, outcome := "Medium", "unreadable"
+		sealed := r.PostForm.Get("sealedResult")
+		if r.Header.Get("X-51D-License-Key") == testLicense &&
+			r.PostForm.Get("transaction") != "" {
+			switch value, _ := strings.CutPrefix(sealed, "sealed-"); value {
+			case "High", "Medium", "Low":
+				level, outcome = value, "success"
+			case "expired":
+				outcome = "expired"
+			}
 		}
-		value, outcome := cloud.redeem(sealed, r.PostForm.Get("license"),
-			r.PostForm.Get("transaction"))
-		if outcome == "success" {
-			io.WriteString(w, `{"derived":{"humanconfidencesource":"Active",`+
-				`"humanconfidence":"`+value+`"}}`)
-			return
-		}
-		io.WriteString(w, `{"derived":{"humanconfidence":"Medium",`+
-			`"humanconfidencesource":null,"humanconfidencesourcenullreason":"`+
-			statusReasons[outcome]+`"}}`)
-	})
-	mux.HandleFunc("/api/v4/hc/redeem", func(w http.ResponseWriter, r *http.Request) {
-		cloud.mu.Lock()
-		cloud.hcRedeemCalls++
-		cloud.mu.Unlock()
-		http.Error(w, "not expected", http.StatusTeapot)
+		json.NewEncoder(w).Encode(map[string]string{
+			"humanConfidence": level, "status": outcome})
 	})
 	cloud.server = httptest.NewServer(mux)
 	t.Cleanup(cloud.server.Close)
 	return cloud
-}
-
-// statusReasons are the cloud's null reasons for HumanConfidenceSource for
-// each status but success.
-var statusReasons = map[string]string{
-	"expired":     "No value: the sealed result expired. Redeem it within 10 seconds of it being made.",
-	"replayed":    "No value: the sealed result was replayed. Each one redeems once, so get a new one from the page.",
-	"unreadable":  "No value: the sealed result was unreadable. Send it exactly as the page received it, with its transaction.",
-	"unconfirmed": "No value: the redemption was unconfirmed. Try again.",
-}
-
-// redeem gives the Value and status the cloud gives for sealed, which needs
-// the License Key and a transaction.
-func (c *fakeCloud) redeem(sealed, license, transaction string) (string, string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	level, ok := strings.CutPrefix(sealed, "sealed-")
-	if !ok || license != testLicense || transaction == "" {
-		return "Medium", "unreadable"
-	}
-	switch level {
-	case "High", "Medium", "Low":
-		if c.redeemed[sealed] {
-			return "Medium", "replayed"
-		}
-		c.redeemed[sealed] = true
-		return level, "success"
-	case "expired", "unconfirmed":
-		return "Medium", level
-	}
-	return "Medium", "unreadable"
 }
 
 func (c *fakeCloud) config() config {
@@ -210,6 +158,56 @@ func readBody(t *testing.T, response *http.Response) string {
 	return string(body)
 }
 
+// visitor is a browser with its own cookies.
+func visitor(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{Jar: jar}
+}
+
+// transactionIn finds the transaction value in the page's script address.
+var transactionIn = regexp.MustCompile(`\.js\?transaction=([0-9a-f]+)"`)
+
+// openPage loads the page as browser does and gives the transaction value
+// the page carries.
+func openPage(t *testing.T, browser *http.Client, example *httptest.Server) string {
+	t.Helper()
+	response, err := browser.Get(example.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := transactionIn.FindStringSubmatch(readBody(t, response))
+	if match == nil {
+		t.Fatal("the page has no transaction in its script address")
+	}
+	return match[1]
+}
+
+// humanCheck posts a sealed value as the page does, with the extra headers,
+// and gives the answer.
+func humanCheck(t *testing.T, browser *http.Client, example *httptest.Server,
+	sealed string, headers map[string]string) answer {
+	t.Helper()
+	request, _ := http.NewRequest(http.MethodPost, example.URL+"/human-check",
+		strings.NewReader(url.Values{"humanconfidence": {sealed}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	response, err := browser.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got answer
+	if err := json.Unmarshal([]byte(readBody(t, response)), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
 func TestPageHasKeysAndNoStore(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence", "HumanConfidenceSource")
 	example := startExample(t, cloud)
@@ -224,10 +222,7 @@ func TestPageHasKeysAndNoStore(t *testing.T) {
 	if !strings.Contains(body, `"`+cloud.config().API+testResource+`.js?transaction=`) {
 		t.Error("the page lacks the script address with its transaction")
 	}
-	if pageIDIn(t, body) == "" {
-		t.Error("the page lacks its page id")
-	}
-	if strings.Contains(body, "__SCRIPT__") || strings.Contains(body, "__PAGE__") {
+	if strings.Contains(body, "__SCRIPT__") || strings.Contains(body, "__NOTICE__") {
 		t.Error("the page still has a placeholder")
 	}
 	if strings.Contains(body, testLicense) {
@@ -238,204 +233,153 @@ func TestPageHasKeysAndNoStore(t *testing.T) {
 	}
 }
 
-// passiveAnswer calls /passive and returns the decoded answer.
-func passiveAnswer(t *testing.T, example *httptest.Server) reading {
-	t.Helper()
-	response, err := http.Get(example.URL + "/passive")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answer reading
-	if err := json.Unmarshal([]byte(readBody(t, response)), &answer); err != nil {
-		t.Fatal(err)
-	}
-	return answer
-}
-
-func TestPassiveSendsOnlyCloudHeaders(t *testing.T) {
+// A session keeps its transaction value until it's used, and two sessions
+// get different values.
+func TestEachSessionHasItsOwnTransaction(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
-	request, _ := http.NewRequest(http.MethodGet, example.URL+"/passive", nil)
-	request.Header.Set("User-Agent", "test agent")
-	request.Header.Set("Sec-CH-UA", `"Test";v="1"`)
-	request.Header.Set("Authorization", "Bearer not-a-real-token")
-	request.Header.Set("X-Other", "other")
+	first := visitor(t)
+	a := openPage(t, first, example)
+	if again := openPage(t, first, example); again != a {
+		t.Error("a reload changed the session's transaction")
+	}
+	if b := openPage(t, visitor(t), example); b == a {
+		t.Error("two sessions have the same transaction")
+	}
+}
+
+// A session id the visitor makes up isn't used. The server issues its own.
+func TestAClientMadeSessionIDIsNotUsed(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	example := startExample(t, cloud)
+	request, _ := http.NewRequest(http.MethodGet, example.URL+"/", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "chosen-by-visitor"})
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var answer reading
-	if err := json.Unmarshal([]byte(readBody(t, response)), &answer); err != nil {
-		t.Fatal(err)
+	readBody(t, response)
+	issued := ""
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == sessionCookie {
+			issued = cookie.Value
+		}
 	}
-	if answer.Source.Text != "Passive" || answer.HumanConfidence != (cell{"Medium", "part"}) {
-		t.Errorf("the passive answer is %+v", answer)
+	if issued == "" || issued == "chosen-by-visitor" {
+		t.Errorf("the server kept the visitor's session id, issued %q", issued)
+	}
+}
+
+// Sessions older than the lifetime are dropped, and a full store makes room.
+func TestSessionsExpireAndAreCapped(t *testing.T) {
+	now := time.Now()
+	e := &example{sessions: map[string]session{
+		"old": {transaction: "a", created: now.Add(-sessionLifetime - time.Minute)},
+		"new": {transaction: "b", created: now},
+	}}
+	e.pruneLocked(now)
+	if _, ok := e.sessions["old"]; ok {
+		t.Error("an expired session was kept")
+	}
+	if _, ok := e.sessions["new"]; !ok {
+		t.Error("a current session was dropped")
+	}
+	for i := 0; i < maxSessions+5; i++ {
+		e.sessions[strconv.Itoa(i)] = session{created: now}
+	}
+	e.pruneLocked(now)
+	if len(e.sessions) >= maxSessions {
+		t.Errorf("the store holds %d sessions after pruning", len(e.sessions))
+	}
+}
+
+// The server posts the sealed value as sealedResult and the session's
+// transaction to hc/redeem, with the License Key in the header and never
+// in the form, and gives the level for success.
+func TestRedeemSendsSealedResultTransactionAndLicenseHeader(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	example := startExample(t, cloud)
+	browser := visitor(t)
+	transaction := openPage(t, browser, example)
+	got := humanCheck(t, browser, example, "sealed-High", nil)
+	if got != (answer{"High", "success"}) {
+		t.Errorf("the answer is %+v", got)
 	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if cloud.evidence.Get("user-agent") != "test agent" ||
-		cloud.evidence.Get("sec-ch-ua") != `"Test";v="1"` {
-		t.Errorf("the cloud's headers were not passed on, got %v", cloud.evidence)
+	if cloud.redeemForm.Get("sealedResult") != "sealed-High" {
+		t.Errorf("sealedResult was %q", cloud.redeemForm.Get("sealedResult"))
 	}
-	for name := range cloud.evidence {
-		switch name {
-		case "user-agent", "sec-ch-ua", "client-ip", "resource", "license":
-		default:
-			t.Errorf("%s was passed on but is not in the cloud's list", name)
+	if cloud.redeemForm.Get("transaction") != transaction {
+		t.Error("the transaction sent is not the page's")
+	}
+	if cloud.redeemHead.Get("X-51D-License-Key") != testLicense {
+		t.Error("the License Key was not in the X-51D-License-Key header")
+	}
+	if cloud.redeemForm.Has("license") || cloud.redeemForm.Has("resource") {
+		t.Errorf("the form has more than it needs, %v", cloud.redeemForm)
+	}
+	if cloud.jsonCalls != 0 {
+		t.Errorf("the example called the JSON path %d times", cloud.jsonCalls)
+	}
+}
+
+// What the visitor sends never reaches the cloud, so a visitor can't
+// supply the JA4, HTTP/2 settings or IP address Human Confidence is judged
+// on.
+func TestVisitorValuesNeverReachTheCloud(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	example := startExample(t, cloud)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	humanCheck(t, browser, example, "sealed-Low", map[string]string{
+		"Ja4": "t13d1516h2_8daaf6152771_02713d6af862", "H2": "1:65536",
+		"Client-Ip": "203.0.113.7", "X-Forwarded-For": "203.0.113.7"})
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	for _, name := range []string{"Ja4", "H2", "Client-Ip", "X-Forwarded-For"} {
+		if cloud.redeemHead.Get(name) != "" {
+			t.Errorf("the visitor's %s header reached the cloud", name)
 		}
 	}
-	if cloud.evidence.Get("client-ip") != "127.0.0.1" {
-		t.Errorf("client-ip is %q", cloud.evidence.Get("client-ip"))
-	}
-}
-
-// The answer for a key without the properties has a null source and a null
-// level, each with a reason, and the page is given the reasons, as for any
-// other Property with no value, rather than a value made up.
-func TestPassiveWithoutTheSourceShowsTheReason(t *testing.T) {
-	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.passiveBody = `{"derived":{` +
-		`"humanconfidence":null,"humanconfidencenullreason":"Not in this key.",` +
-		`"humanconfidencesource":null,` +
-		`"humanconfidencesourcenullreason":"Nor this."}}`
-	example := startExample(t, cloud)
-	want := reading{cell{"Nor this.", "none"}, cell{"Not in this key.", "none"}}
-	if answer := passiveAnswer(t, example); answer != want {
-		t.Errorf("the passive answer is %+v, want %+v", answer, want)
-	}
-}
-
-// The Evidence keys are asked for when the Pipeline is built, and again by
-// the next request after a failure. While the cloud still fails, the two
-// Properties have no value, and the page shows the reason the Pipeline gives.
-func TestPassiveAsksForTheHeadersAgainAfterAFailure(t *testing.T) {
-	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.keysFailures = 2
-	example := startExample(t, cloud)
-	first := passiveAnswer(t, example)
-	if !strings.Contains(first.HumanConfidence.Text, "cloud request failed") {
-		t.Errorf("the first answer is %+v, want the reason a failed request gives", first)
-	}
-	second := passiveAnswer(t, example)
-	if second.Source.Text != "Passive" || second.HumanConfidence.Text != "Medium" {
-		t.Errorf("the second answer is %+v", second)
-	}
-}
-
-// pageIDRE finds the page id the server put in the page.
-var pageIDRE = regexp.MustCompile(`var PAGE = "([A-Za-z0-9_-]*)";`)
-
-// pageIDIn gives the page id in a page's body.
-func pageIDIn(t *testing.T, body string) string {
-	t.Helper()
-	m := pageIDRE.FindStringSubmatch(body)
-	if m == nil {
-		t.Fatal("the page holds no page id")
-	}
-	return m[1]
-}
-
-// openPage loads the page, as the browser does, and gives its page id.
-func openPage(t *testing.T, example *httptest.Server) string {
-	t.Helper()
-	response, err := http.Get(example.URL + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pageIDIn(t, readBody(t, response))
-}
-
-// redeemAnswer opens a page, posts a sealed result with its page id to
-// /redeem as the page does, and decodes what comes back.
-func redeemAnswer(t *testing.T, example *httptest.Server, sealed string) reading {
-	t.Helper()
-	return redeemFrom(t, example, openPage(t, example), sealed)
-}
-
-// redeemFrom posts a sealed result with the page id to /redeem, and decodes
-// what comes back.
-func redeemFrom(t *testing.T, example *httptest.Server, pageID, sealed string) reading {
-	t.Helper()
-	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"humanconfidence": {sealed}, "humanconfidencepage": {pageID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got reading
-	if err := json.Unmarshal([]byte(readBody(t, response)), &got); err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
-var active = cell{"Active", "pass"}
-
-// notRedeemed is what the page shows where a sealed result wasn't
-// redeemed: the reason in the source cell, and Medium.
-func notRedeemed(reason string) reading {
-	return reading{cell{reason, "none"}, cell{"Medium", "part"}}
-}
-
-// The cloud answers every status with 200 through the JSON call, and with
-// Medium for every one but success. The page is shown the two Properties.
-func TestRedeemShowsTheTwoProperties(t *testing.T) {
-	for _, test := range []struct {
-		sealed string
-		want   reading
-	}{
-		{"sealed-High", reading{active, cell{"High", "pass"}}},
-		{"sealed-Low", reading{active, cell{"Low", "fail"}}},
-		{"sealed-Medium", reading{active, cell{"Medium", "part"}}},
-		{"sealed-expired", notRedeemed(statusReasons["expired"])},
-		{"sealed-unconfirmed", notRedeemed(statusReasons["unconfirmed"])},
-		{"not a sealed result", notRedeemed(statusReasons["unreadable"])},
-	} {
-		cloud := newFakeCloud(t, "HumanConfidence")
-		example := startExample(t, cloud)
-		want := test.want
-		if got := redeemAnswer(t, example, test.sealed); got != want {
-			t.Errorf("%s shows %+v, want %+v", test.sealed, got, want)
+	for name := range cloud.redeemForm {
+		if name != "sealedResult" && name != "transaction" {
+			t.Errorf("the form carried %s", name)
 		}
 	}
 }
 
-// The page's id works once, so sending the same sealed result again from
-// the page gives Medium, and says no transaction is kept for the page.
-func TestRedeemTwiceGivesMedium(t *testing.T) {
+// Any status but success counts as Medium, with the status shown.
+func TestNotRedeemedGivesMedium(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
-	pageID := openPage(t, example)
-	if got := redeemFrom(t, example, pageID, "sealed-High"); got != (reading{active, cell{"High", "pass"}}) {
-		t.Errorf("the first time shows %+v", got)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "sealed-expired", nil); got != (answer{"Medium", "expired"}) {
+		t.Errorf("an expired value gives %+v", got)
 	}
-	if got := redeemFrom(t, example, pageID, "sealed-High"); got != notRedeemed(msgNoTransaction) {
-		t.Errorf("the second time shows %+v", got)
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "not-a-sealed-value", nil); got != (answer{"Medium", "unreadable"}) {
+		t.Errorf("an unreadable value gives %+v", got)
 	}
 }
 
-const msgNoTransaction = "No value: no transaction is kept for this page. " +
-	"Send the sealed result once, with its page id, to the server that served the page."
-
-// The example never redeems a sealed result itself. It adds it to the Flow
-// Data as Evidence, and the Cloud Request Engine sends it in the JSON call
-// with the License Key and the transaction it kept for the page, so nothing
-// calls hc/redeem. The page id is never sent to the cloud.
-func TestTheCloudRequestEngineRedeems(t *testing.T) {
+// The transaction is taken out of the session when it's used, so a post
+// without a page load first has none, and isn't sent to the cloud.
+func TestTheTransactionIsUsedOnce(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
-	redeemAnswer(t, example, "sealed-High")
+	browser := visitor(t)
+	openPage(t, browser, example)
+	humanCheck(t, browser, example, "sealed-High", nil)
+	got := humanCheck(t, browser, example, "sealed-Low", nil)
+	if got.HumanConfidence != "Medium" || !strings.Contains(got.Status, "no transaction") {
+		t.Errorf("a post with no transaction gives %+v", got)
+	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if cloud.hcRedeemCalls != 0 {
-		t.Errorf("hc/redeem was called %d times", cloud.hcRedeemCalls)
-	}
-	if cloud.evidence.Get("humanconfidence") != "sealed-High" ||
-		cloud.evidence.Get("license") != testLicense {
-		t.Errorf("the JSON call did not carry the sealed result and the License Key, %v",
-			cloud.evidence)
-	}
-	if cloud.evidence.Get("transaction") == "" || cloud.evidence.Has("humanconfidencepage") {
-		t.Errorf("the JSON call carried no transaction, or the page id, %v", cloud.evidence)
+	if cloud.redeemCalls != 1 {
+		t.Errorf("hc/redeem was called %d times", cloud.redeemCalls)
 	}
 }
 
@@ -444,45 +388,36 @@ func TestRedeemWithoutALicenseKeyGivesMedium(t *testing.T) {
 	cfg := cloud.config()
 	cfg.License = ""
 	example := startExampleWith(t, cloud, cfg)
-	if got := redeemAnswer(t, example, "sealed-High"); got != notRedeemed("No value: the Cloud "+
-		"Request Engine has no License Key. Give it a License Key valid for Human Confidence.") {
-		t.Errorf("redeeming with no License Key shows %+v", got)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	got := humanCheck(t, browser, example, "sealed-High", nil)
+	if got.HumanConfidence != "Medium" || !strings.Contains(got.Status, "no License Key") {
+		t.Errorf("no License Key gives %+v", got)
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if cloud.redeemCalls != 0 {
+		t.Error("hc/redeem was called with no License Key")
 	}
 }
 
-// A JSON call that fails still gives Medium, and the reason, as the Human
-// Confidence Engine does for any sealed result that wasn't redeemed.
 func TestRedeemWhenTheCloudFailsGivesMedium(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.jsonStatus, cloud.jsonBody = http.StatusInternalServerError, `{"error":"broken"}`
+	cloud.mu.Lock()
+	cloud.redeemStatus, cloud.redeemBody = http.StatusInternalServerError, "oops"
+	cloud.mu.Unlock()
 	example := startExample(t, cloud)
-	if got := redeemAnswer(t, example, "sealed-High"); got != notRedeemed("No value: the request "+
-		"to the remote server failed or timed out. Check the connection to the remote server and try again.") {
-		t.Errorf("a failed call shows %+v", got)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "sealed-High", nil); got != (answer{"Medium", "HTTP 500 with no JSON answer"}) {
+		t.Errorf("a failed call gives %+v", got)
 	}
-}
-
-// Each cell shows the Property's value, or the reason it has none.
-func TestShownProperty(t *testing.T) {
-	data := derivedproperty.NewData()
-	data.Set("HumanConfidence", engines.NewAspectPropertyValue("Low"))
-	data.Set("HumanConfidenceSource", engines.NoValue[string]("Not in this key."))
-	if got := shownProperty(data, "HumanConfidence", ""); got != (cell{"Low", "fail"}) {
-		t.Errorf("a value shows %+v", got)
-	}
-	if got := shownProperty(data, "HumanConfidenceSource", ""); got != (cell{"Not in this key.", "none"}) {
-		t.Errorf("no value shows %+v", got)
-	}
-	empty := derivedproperty.NewData()
-	if got := shownProperty(empty, "HumanConfidence", ""); got != (cell{"not returned", "none"}) {
-		t.Errorf("a missing Property shows %+v", got)
-	}
-	if got := shownProperty(empty, "HumanConfidence", "HTTP 500"); got != (cell{"HTTP 500", "fail"}) {
-		t.Errorf("a missing Property after a failure shows %+v", got)
-	}
-	data.Set("HumanConfidenceSource", engines.NewAspectPropertyValue("Passive"))
-	if got := shownProperty(data, "HumanConfidenceSource", ""); got != (cell{"Passive", "none"}) {
-		t.Errorf("Passive shows %+v", got)
+	cloud.mu.Lock()
+	cloud.redeemStatus, cloud.redeemBody = http.StatusOK, `{"status":"success"}`
+	cloud.mu.Unlock()
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "sealed-High", nil); got.HumanConfidence != "Medium" {
+		t.Errorf("success with no level gives %+v", got)
 	}
 }
 
