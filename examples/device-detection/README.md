@@ -38,7 +38,7 @@ go env -w CGO_ENABLED=1
 
 - All examples under `dd` / `onpremise` directories are console program examples and are run using `go run`.
 - Example under the `web` and `uach` directories are Go web applications that can also be run using `go run`.
-- The example under `cloud` is a console program that calls the 51Degrees cloud service. It reads the options file `getting_started.json` from the folder it runs in, and otherwise from beside its source, so it runs from its own folder or from this one, as an IDE runs it.
+- The example under `cloud` is a console program that calls the 51Degrees cloud service. It reads the options file `getting_started.json` from beside its source, so it runs from any folder, such as this one, where an IDE runs it. A program built with `-trimpath`, or run on another machine, reads the file from the folder it runs in instead.
 
 Below is a table that describes the examples:
 

@@ -77,8 +77,8 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
-// optionsFile is the options file the Pipeline is built from, beside this
-// source file.
+// optionsFile is the name of the options file the Pipeline is built from,
+// which optionsPath finds.
 const optionsFile = "getting_started.json"
 
 // resourceKeyPlaceholder stands in the options file for the Resource Key,
@@ -142,21 +142,25 @@ func main() {
 	}
 }
 
-// optionsPath returns the options file in the folder the example runs in,
-// and otherwise the one beside this source file. An IDE runs the example
-// from the module's folder, two folders above this one, where the bare file
-// name is not found. Go records this file's folder when it builds the
-// program, so the file beside it is found from any folder on the machine
-// that built it.
+// optionsPath returns the options file beside this source file, and
+// otherwise the one in the folder the example runs in. An IDE runs the
+// example from the module's folder, two folders above this one, where the
+// bare file name is not found. Go records this file's folder when it builds
+// the program, so the file beside it is found from any folder, as
+// examples/pipeline/7_derived_property finds its own. Go records no folder
+// when the program is built with -trimpath, and the folder is not there when
+// the program runs on another machine, so then the options file must be in
+// the folder the example runs in.
 func optionsPath() string {
-	if _, err := os.Stat(optionsFile); err == nil {
-		return optionsFile
-	}
 	_, file, _, ok := runtime.Caller(0)
 	if ok == false {
 		return optionsFile
 	}
-	return filepath.Join(filepath.Dir(file), optionsFile)
+	path := filepath.Join(filepath.Dir(file), optionsFile)
+	if _, err := os.Stat(path); err != nil {
+		return optionsFile
+	}
+	return path
 }
 
 // run builds the Pipeline from the options file at path, with resourceKey in

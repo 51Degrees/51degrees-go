@@ -197,12 +197,12 @@ settings (`TestGettingStartedCloudWithNoResourceKey`) and with the cloud
 service only when a key is set. The second,
 `examples/device-detection/cloud/getting_started`, does the same for Device
 Detection with no key, and builds its Pipeline from the options file
-`getting_started.json` beside it. It finds the file from its module's
-folder too, where an IDE runs it (`optionsPath` in `main.go`). Its tests
-never call the cloud service, as one runs it with no key and the rest build
-its Pipeline from the options file against a stand-in for the service, one
-of them running the built example from another folder. The other examples
-work on-premise, with a data file. The Pipeline API's
+`getting_started.json` beside it, which it finds from any folder, such as
+its module's folder, where an IDE runs it (`optionsPath` in `main.go`). Its
+tests never call the cloud service, as one runs it with no key and the rest
+build its Pipeline from the options file against a stand-in for the
+service, three of them running the built example from another folder. The
+other examples work on-premise, with a data file. The Pipeline API's
 `examples/pipeline/4_cloud_engine` shows a cloud engine against a stand-in
 for the service that the example starts itself, with the placeholder key
 `example-resource-key`.
