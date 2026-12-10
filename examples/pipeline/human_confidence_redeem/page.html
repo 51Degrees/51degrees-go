@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<!-- Human Confidence gate demo page.
+     Served by the small server beside this file in one of four views. The
+     holding view loads the 51Degrees client script with this session's
+     transaction and posts the sealed result to the server. The other views
+     show what the server did with the Value it redeemed. The License Key
+     stays on the server and is not in this page. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Human Confidence gate demo</title>
+<style>
+body { font-family: sans-serif; margin: 2rem; color: #222; }
+.notice { border: 1px solid #b00020; padding: 0.6rem; }
+</style>
+</head>
+<body>
+<div class="c-eg-page">
+  <h2 class="c-eg-page__title">Human Confidence gate demo</h2>
+
+  __NOTICE__
+
+  <div class="view" id="holding" hidden>
+    <p class="c-eg-page__lead">Checking your browser. This takes a
+    moment.</p>
+  </div>
+  <div class="view" id="High" hidden>
+    <p class="c-eg-page__lead">This is the protected page. The server
+    redeemed High for this session, so it sent the page.</p>
+  </div>
+  <div class="view" id="Medium" hidden>
+    <p class="c-eg-page__lead">The server counted this session as Medium,
+    because the cloud gave Medium, the sealed result could not be redeemed,
+    or the cloud could not be reached in time. So it sent you to this
+    challenge page instead of the protected page. Your site puts a CAPTCHA,
+    a sign-in or a notice here.</p>
+  </div>
+  <div class="view" id="Low" hidden>
+    <p class="c-eg-page__lead">The server redeemed Low for this session,
+    so it sent you to this page instead of the protected page. Your site
+    says here how to license its content or data.</p>
+  </div>
+  <p class="c-eg-page__lead">__ANSWER__</p>
+
+  <h3 class="c-eg-page__subtitle">Find out more</h3>
+  <ul class="c-eg-page__links">
+    <li><a href="https://51degrees.com/documentation/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-redeem&utm_term=find-out-more">Documentation</a></li>
+    <li><a href="https://51degrees.com/pricing?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-redeem&utm_term=find-out-more">Pricing</a></li>
+    <li><a href="https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-redeem&utm_term=find-out-more">Contact us</a></li>
+    <li><a href="https://github.com/51Degrees/51degrees-go">https://github.com/51Degrees/51degrees-go</a></li>
+  </ul>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  // Written in by the server. VIEW is the view to show. SCRIPT is the
+  // client script's address with this session's transaction, given only
+  // to the holding view.
+  var VIEW = "__VIEW__";
+  var SCRIPT = "__SCRIPT__";
+  // How long the holding page waits for the client script before it gives
+  // up.
+  var WAIT_MILLISECONDS = 10000;
+
+  document.getElementById(VIEW).hidden = false;
+  if (VIEW !== "holding") {
+    return;
+  }
+
+  // Posts the sealed result to the server once, then reloads, so the
+  // server decides what this session gets.
+  var sent = false;
+  function send(sealed) {
+    if (sent) {
+      return;
+    }
+    sent = true;
+    fetch("human-check", {
+      method: "POST",
+      body: new URLSearchParams({ humanconfidence: sealed || "" })
+    }).finally(function () { window.location.reload(); });
+  }
+
+  // Without an answer in time the page posts an empty value, which the
+  // server counts as Medium.
+  setTimeout(function () { send(""); }, WAIT_MILLISECONDS);
+  var script = document.createElement("script");
+  script.async = true;
+  script.src = SCRIPT;
+  script.onerror = function () { send(""); };
+  script.onload = function () {
+    if (!window.fod || typeof window.fod.complete !== "function") {
+      send("");
+      return;
+    }
+    window.fod.complete(function (data) {
+      // The page only holds a sealed result. It sends it to the server.
+      send(data && data.derived && data.derived.humanconfidence);
+    });
+  };
+  document.head.appendChild(script);
+})();
+</script>
+</body>
+</html>
