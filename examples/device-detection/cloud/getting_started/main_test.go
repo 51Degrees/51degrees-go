@@ -26,10 +26,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 )
 
 // standInCloud answers as the cloud service does for a free Resource Key,
@@ -235,6 +239,81 @@ func TestCloudExampleWithNoResourceKey(t *testing.T) {
 		t.Errorf("the output does not link to %s:\n%s", configuratorURL, out.String())
 	}
 	checkFindOutMore(t, out.String())
+}
+
+// The built example, started from a folder that does not hold its options
+// file, still finds the file and detects the device. An IDE starts it from
+// the module's folder, two folders above this one. It used to read the file
+// from the folder it runs in only, so there it stopped with "could not read
+// the options file".
+func TestCloudExampleRunsFromAnotherFolder(t *testing.T) {
+	checkDetects(t, runBuilt(t, nil, t.TempDir()))
+}
+
+// The options file beside the source wins over one in the folder the
+// example runs in, as in examples/pipeline/7_derived_property, so a stray
+// file of the same name does not change the example. The stray file here
+// names a builder that does not exist, so the example fails if it reads it.
+func TestCloudExampleUsesItsOwnOptionsFileFirst(t *testing.T) {
+	dir := t.TempDir()
+	stray := `{"PipelineOptions":{"Elements":[{"BuilderName":"NoSuchBuilder"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, optionsFile), []byte(stray), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkDetects(t, runBuilt(t, nil, dir))
+}
+
+// Built with -trimpath, the program records no folder for its source, so it
+// reads the options file from the folder it runs in.
+func TestCloudExampleBuiltWithTrimpathUsesTheFolderItRunsIn(t *testing.T) {
+	body, err := os.ReadFile(optionsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, optionsFile), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkDetects(t, runBuilt(t, []string{"-trimpath"}, dir))
+}
+
+// runBuilt builds the example with the build flags given and runs it in dir
+// against a stand-in for the cloud service, and gives its output.
+func runBuilt(t *testing.T, flags []string, dir string) string {
+	t.Helper()
+	srv := standInCloud()
+	defer srv.Close()
+	program := filepath.Join(t.TempDir(), "getting_started")
+	if runtime.GOOS == "windows" {
+		program += ".exe"
+	}
+	args := append(append([]string{"build"}, flags...), "-o", program, ".")
+	if output, err := exec.Command("go", args...).CombinedOutput(); err != nil {
+		t.Fatalf("the example did not build: %v\n%s", err, output)
+	}
+	example := exec.Command(program)
+	example.Dir = dir
+	// The options file names no end point, so the Cloud Request Engine
+	// takes the stand-in's from the environment.
+	example.Env = append(os.Environ(),
+		resourceKeyVariable+"=test-resource-key",
+		requestengine.EnvCloudEndpoint+"="+srv.URL+"/")
+	output, err := example.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the example gave %v:\n%s", err, output)
+	}
+	return string(output)
+}
+
+// checkDetects fails the test unless output shows the values the stand-in
+// gives for the device.
+func checkDetects(t *testing.T, output string) {
+	t.Helper()
+	for _, want := range []string{"IsMobile: true", "DeviceType: SmartPhone"} {
+		if strings.Contains(output, want) == false {
+			t.Errorf("the output lacks %q:\n%s", want, output)
+		}
+	}
 }
 
 // checkFindOutMore fails the test unless output ends with a Find out more

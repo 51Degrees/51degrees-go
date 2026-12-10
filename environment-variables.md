@@ -13,7 +13,7 @@ The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, in place of the free Lite file | The Device Detection and mixed examples, and their tests |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, in place of the free Lite file | The IP Intelligence and mixed examples, the IP Intelligence tests, and the performance tests |
 | `_51DEGREES_EVIDENCE_YAML` | The path of a YAML evidence file, in place of the free evidence file | The on-premise examples and their tests |
-| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine and the 51Did client, when `SetEndpoint` is not used, and the Human Confidence example |
+| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine and the 51Did client, when `SetEndpoint` is not used, and the Human Confidence example. The tests of the Device Detection and IP Intelligence cloud examples set it to a stand-in for the service |
 
 ## Names that change how the C code builds
 
