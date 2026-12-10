@@ -22,9 +22,8 @@
 
 package main
 
-// Live tests of a passive call like the example's, against the staging cloud
-// named by CLOUD_STAGING_ENDPOINT, because the production cloud does not
-// serve HumanConfidenceSource yet. The request sends a browser's User-Agent
+// Live tests of a passive call against the staging cloud named by
+// CLOUD_STAGING_ENDPOINT, which CI sets for these tests. The request sends a browser's User-Agent
 // and names HumanConfidence and HumanConfidenceSource, so the answer carries
 // both whatever the key's own property list holds. A level is High, Medium
 // or Low, and Unknown is not one. A test without its endpoint or key skips
@@ -167,9 +166,8 @@ func TestLiveBespokeKeyGetsSourcePassive(t *testing.T) {
 	}
 }
 
-// A key outside Bespoke gets the source named, as null with a reason. The
-// production cloud leaves the source out of every answer, so this fails
-// against any cloud that does not serve the source.
+// A key outside Bespoke gets the source named, as null with a reason. This
+// fails against any cloud that does not serve the source.
 func TestLiveKeyOutsideBespokeGetsNoSource(t *testing.T) {
 	derived := livePassive(t, basicKeyVariable)
 	if source, named := derived["humanconfidencesource"]; !named ||
