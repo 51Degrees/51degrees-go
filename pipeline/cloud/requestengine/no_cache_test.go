@@ -78,11 +78,13 @@ func TestEachRequestReachesTheCloudServiceEvenWithTheSameEvidence(t *testing.T) 
 }
 
 // A response made for one visitor is never stored in or served from a
-// cache. That is one carrying a sealed Human Confidence result, the browser
-// tests' script or a 51Did, or one for a request carrying a session id,
-// sequence, JA4 or HTTP/2 settings. This engine meets that by never using a
-// cache, even one set with SetCache, so every request reaches the cloud
-// service whatever its answer holds.
+// cache. That is one carrying a sealed Human Confidence result, a JavaScript
+// Property of browserderived with a value, or a 51Did, or one for a request
+// carrying a session id, sequence, JA4 or HTTP/2 settings. This engine
+// meets the rule by never using a cache at all, not even one set with
+// SetCache. Every request reaches the cloud service, whatever the answer
+// holds. See TestACacheIsNeverUsedForABrowserTest for the browser test
+// cases.
 func TestACacheSetOnTheEngineIsNeverUsed(t *testing.T) {
 	answers := map[string]string{
 		"a sealed Passive result": `{"derived":{"humanconfidence":` +
@@ -96,10 +98,9 @@ func TestACacheSetOnTheEngineIsNeverUsed(t *testing.T) {
 			`"humanconfidencesource":"Active"}}`,
 		"a null value": `{"derived":{"humanconfidence":null,` +
 			`"humanconfidencenullreason":"No Human Confidence."}}`,
-		"a blank value":             `{"derived":{"humanconfidence":" "}}`,
-		"the browser tests' script": `{"browserderived":{"browsertestsjavascript":"run();"}}`,
-		"a 51Did":                   `{"fodid":{"idprobglobal":"AQID"}}`,
-		"nothing for one visitor":   `{"device":{"ismobile":true}}`,
+		"a blank value":           `{"derived":{"humanconfidence":" "}}`,
+		"a 51Did":                 `{"fodid":{"idprobglobal":"AQID"}}`,
+		"nothing for one visitor": `{"device":{"ismobile":true}}`,
 	}
 	for name, body := range answers {
 		t.Run(name, func(t *testing.T) {
@@ -131,6 +132,62 @@ func TestACacheSetOnTheEngineIsNeverUsed(t *testing.T) {
 				}
 				if answer, err := cloudData.Response(); err != nil || answer != body {
 					t.Fatalf("request %d gave %q, %v, want %q", i+1, answer, err, body)
+				}
+			}
+			if got := cs.jsonRequests.Load(); got != requests {
+				t.Errorf("the cloud service was asked %d times for %d requests "+
+					"with the same Evidence, want %d, so a cache stood in for it",
+					got, requests, requests)
+			}
+		})
+	}
+}
+
+// A response with a browser test is never stored in a cache or served from
+// one. This covers each way the caching rule gives for telling a browser
+// test. Browser tests are the JavaScript Properties of browserderived, and
+// all the names below are made up.
+func TestACacheIsNeverUsedForABrowserTest(t *testing.T) {
+	const typed = `{"Products":{"browserderived":{"Properties":[` +
+		`{"Name":"Q7Hx2bJavaScript","Type":"JavaScript"}]}}}`
+	const untyped = `{"Products":{"browserderived":{"Properties":[]}}}`
+	cases := []struct{ name, products, body string }{
+		{"only the accessible Properties type it, in another letter case", typed,
+			`{"browserderived":{"q7hx2bjavascript":"run();"},"javascriptProperties":[]}`},
+		{"only javascriptProperties lists it", untyped,
+			`{"browserderived":{"k2mz9p":"run();"},` +
+				`"javascriptProperties":["browserderived.k2mz9p"]}`},
+		{"only javascriptProperties lists it, in another letter case", untyped,
+			`{"browserderived":{"k2mz9p":"run();"},` +
+				`"javascriptProperties":["BrowserDerived.K2Mz9P"]}`},
+		{"the accessible Properties give no type and nothing lists it", untyped,
+			`{"browserderived":{"k2mz9p":"run();"}}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cs := &cloudServer{jsonBody: c.body, products: c.products}
+			srv := httptest.NewServer(cs.handler())
+			defer srv.Close()
+			e := buildEngine(t, srv)
+			e.SetCache(cache.NewLRUCache(cache.DefaultSize, 0))
+			p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			defer p.Close()
+			const requests = 2
+			for i := 0; i < requests; i++ {
+				fd := p.CreateFlowData()
+				fd.AddEvidence("header.user-agent", "the same User-Agent every time")
+				if err := fd.Process(); err != nil {
+					t.Fatalf("request %d: %v", i+1, err)
+				}
+				data, err := core.Get[*CloudRequestData](fd)
+				if err != nil {
+					t.Fatalf("request %d gave no cloud data: %v", i+1, err)
+				}
+				if answer, err := data.Response(); err != nil || answer != c.body {
+					t.Fatalf("request %d gave %q, %v, want %q", i+1, answer, err, c.body)
 				}
 			}
 			if got := cs.jsonRequests.Load(); got != requests {

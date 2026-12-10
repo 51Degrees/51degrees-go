@@ -76,6 +76,7 @@ var (
 // system define, which are read and set as each requires.
 var platform = map[string]bool{
 	"CI": true, "PATH": true, "GOWORK": true, "GOPRIVATE": true,
+	"GOFLAGS": true, "GOMODCACHE": true, "GOPROXY": true,
 	"CGO_ENABLED": true, "CGO_CFLAGS": true, "GIT_CONFIG_COUNT": true,
 	"PSModulePath": true, "ProgramFiles": true,
 }
@@ -84,11 +85,14 @@ var platform = map[string]bool{
 // Git reads its settings from.
 var platformPrefixes = []string{"GITHUB_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
 
-// ciOnly holds the names only CI uses. No customer sets them, so they have
-// no _51DEGREES_ prefix, and each name says what it holds. The list holds
-// them too, under its heading for names only CI uses.
+// ciOnly holds the names only CI uses, which the list holds too, under its
+// headings for names only CI uses. The staging names have no _51DEGREES_
+// prefix, as no customer sets them and common-ci forwards only prefixed names;
+// _51DEGREES_PACKAGE_VERSION keeps the prefix because its value is a published
+// version, but only the published-examples workflow sets it, from its input.
 var ciOnly = map[string]bool{
 	"CLOUD_STAGING_ENDPOINT": true, "RESOURCE_KEY_BESPOKE_STAGING": true,
+	"_51DEGREES_PACKAGE_VERSION": true,
 }
 
 // use is a variable named on a line of a file.

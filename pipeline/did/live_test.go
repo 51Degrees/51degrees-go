@@ -40,6 +40,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -303,55 +304,99 @@ func TestLive_AConsentStringSetsTheUsageIsIndirectBit(t *testing.T) {
 	}
 }
 
-// createForThePage returns a 51Did for the browser tests below, and the
-// User-Agent the page presents it with.
+// clientLiveHeldReason is the start of the reason the cloud gives for
+// holding the 51Did on a browser's first call. The rest is not pinned.
+const clientLiveHeldReason = "Can not form IdProbGlobal. The browser test answers have not come back yet"
+
+// clientLiveSealed matches a sealed derived.humanconfidence.
+var clientLiveSealed = regexp.MustCompile(`^[A-Za-z0-9_-]{40,}$`)
+
+// createForThePage returns a 51Did for the browser tests below, made the
+// way a page makes it, with a browser's User-Agent and the snippet values.
 //
-// It first asks the way a page does, with a browser's User-Agent and the
-// snippet values. With a Resource Key whose Properties include
-// HumanConfidence, the cloud can hand out the browser tests and give no
-// 51Did until their answers come with a later call, which this test can't
-// make. That answer is checked to request HumanConfidence, carry the tests
-// and give the browser test answers as the reason. The 51Did is then made
-// the way the Java live tests make theirs, by a call with this package's
-// User-Agent and no snippet values, which gets one at once. The tests then
-// present it from this connection with this package's User-Agent.
-func (l *clientLive) createForThePage() (*FodID, string) {
+// Where the Resource Key's Properties include HumanConfidence, the cloud
+// holds the 51Did on the first call and hands out the browser tests, so the
+// 51Did can carry their result. That answer must have no 51Did, give the
+// browser test answers as the reason, and carry a sealed HumanConfidence.
+// The 51Did comes on a second call with the same evidence plus 51D_BTDone,
+// the sealed HumanConfidence the browser tests send back once they have run.
+func (l *clientLive) createForThePage() *FodID {
 	l.t.Helper()
 	q := url.Values{"id.usage": {"standard"},
 		"values": {"FODiD.IdProbGlobal", "FODiD.IdProbLic"}}
 	for k, v := range clientLiveSnippets {
 		q.Set(k, v)
 	}
+	body := l.pageGet(q)
+	sealed := clientLiveSealedHumanConfidence(body)
+	if !clientLiveSealed.MatchString(sealed) {
+		l.t.Fatalf("the first call for a page carries no sealed HumanConfidence in "+
+			"derived.humanconfidence. The Resource Key must list the HumanConfidence "+
+			"Property. Got %d characters.", len(sealed))
+	}
+	f := l.fodid(body)
+	if ids := l.identifiers(f); len(ids) > 0 {
+		l.t.Fatal("the first call for a page has a 51Did, and a page gets none " +
+			"until the browser test answers come back")
+	}
+	reason, _ := f["idprobglobalnullreason"].(string)
+	if !strings.HasPrefix(reason, clientLiveHeldReason) {
+		l.t.Fatalf("the first call for a page gives the reason %q for no 51Did, "+
+			"and it should begin %q", reason, clientLiveHeldReason)
+	}
+	if !clientLiveWaitsForBrowserTests(body) {
+		l.t.Fatalf("the first call for a page carries no browser tests: %.300s", body)
+	}
+	q.Set("51D_BTDone", sealed)
+	f = l.fodid(l.pageGet(q))
+	ids := l.identifiers(f)
+	if len(ids) == 0 {
+		l.t.Fatalf("the cloud gave no 51Did for a page's call that carries the "+
+			"browser test answers: %s", clientLiveNullReason(f))
+	}
+	for _, field := range []string{"idprobglobal", "idproblic"} {
+		if text, _ := f[field].(string); text != "" {
+			if reason, _ := f[field+"nullreason"].(string); reason != "" {
+				l.t.Errorf("%s: a 51Did with the null reason %q", field, reason)
+			}
+		}
+	}
+	return ids[len(ids)-1]
+}
+
+// pageGet makes a page's call to the json endpoint with a browser's
+// User-Agent, and returns the body.
+func (l *clientLive) pageGet(q url.Values) string {
+	l.t.Helper()
 	status, body := l.get(http.MethodGet,
 		l.c.Endpoint()+url.PathEscape(l.resource)+".json?"+q.Encode(), clientLiveChrome)
 	if status != http.StatusOK {
 		l.t.Fatalf("the json endpoint answered %d: %.300s", status, body)
 	}
-	f := l.fodid(body)
-	if ids := l.identifiers(f); len(ids) > 0 {
-		return ids[len(ids)-1], clientLiveChrome
+	return body
+}
+
+// clientLiveSealedHumanConfidence returns the derived.humanconfidence string
+// of an answer, or an empty string where there is none.
+func clientLiveSealedHumanConfidence(body string) string {
+	var answer struct {
+		Derived map[string]interface{} `json:"derived"`
 	}
-	reason := clientLiveNullReason(f)
-	if !clientLiveWaitsForBrowserTests(body) ||
-		!strings.Contains(strings.ToLower(reason), "browser test answers") {
-		l.t.Fatalf("the cloud gave no 51Did for a browser shaped request, and not "+
-			"because it waits for the browser test answers: %s", reason)
+	if json.Unmarshal([]byte(body), &answer) != nil {
+		return ""
 	}
-	l.t.Log("The cloud waits for the browser test answers before it gives a page " +
-		"a 51Did, so the 51Did is made by a call with this package's User-Agent.")
-	ids, f := l.identifiersFor(url.Values{"id.usage": {"standard"},
-		"values": {"FODiD.IdProbGlobal", "FODiD.IdProbLic"}}, http.MethodPost, UserAgent)
-	if len(ids) == 0 {
-		l.t.Fatalf("the cloud gave no 51Did for a server's request: %s", clientLiveNullReason(f))
-	}
-	return ids[len(ids)-1], UserAgent
+	sealed, _ := answer.Derived["humanconfidence"].(string)
+	return sealed
 }
 
 // clientLiveWaitsForBrowserTests reports whether an answer requested
 // HumanConfidence, its derived member holding it with a value or without,
 // and handed out the browser tests, as one or more non-empty JavaScript
 // Properties of its browserderived member. Only then does the cloud hold
-// the 51Did back.
+// the 51Did back. A Property counts as JavaScript if the answer's
+// javascriptProperties lists it, in any letter case. If the answer has no
+// javascriptProperties, any non-empty Property counts. The check names no
+// browser test.
 func clientLiveWaitsForBrowserTests(body string) bool {
 	var answer map[string]interface{}
 	if json.Unmarshal([]byte(body), &answer) != nil {
@@ -371,12 +416,25 @@ func clientLiveWaitsForBrowserTests(body string) bool {
 	for key := range derived {
 		requested = requested || strings.EqualFold(key, "humanconfidence")
 	}
+	listed, hasList := member(answer, "javascriptProperties").([]interface{})
+	isJavaScript := func(key string) bool {
+		if !hasList {
+			return true
+		}
+		for _, entry := range listed {
+			path, _ := entry.(string)
+			if strings.EqualFold(path, "browserderived."+key) {
+				return true
+			}
+		}
+		return false
+	}
 	tests := false
 	browser, _ := member(answer, "browserderived").(map[string]interface{})
 	for key, value := range browser {
 		script, _ := value.(string)
-		tests = tests || (strings.HasSuffix(strings.ToLower(key), "javascript") &&
-			strings.TrimSpace(script) != "")
+		tests = tests || (!strings.HasSuffix(strings.ToLower(key), "nullreason") &&
+			strings.TrimSpace(script) != "" && isJavaScript(key))
 	}
 	return requested && tests
 }
@@ -414,7 +472,7 @@ func (l *clientLive) verifyContext(id *FodID, userAgent string) string {
 // Python BrowserCreatorContextLiveTests.test_a_page_creates_reads_back_verifies_and_redeems.
 func TestLive_APageCreatesReadsBackVerifiesAndRedeems(t *testing.T) {
 	l := newClientLive(t)
-	id, userAgent := l.createForThePage()
+	id := l.createForThePage()
 	if id.Usage() != UsageStandard || id.Type() != IDTypeProbabilistic {
 		t.Errorf("usage %v, type %v", id.Usage(), id.Type())
 	}
@@ -425,7 +483,7 @@ func TestLive_APageCreatesReadsBackVerifiesAndRedeems(t *testing.T) {
 	if ok, err := l.c.Verify(ctx, id); err != nil || !ok {
 		t.Errorf("Verify = %v, %v", ok, err)
 	}
-	redeemed, err := l.c.Redeem(ctx, id, l.verifyContext(id, userAgent), "")
+	redeemed, err := l.c.Redeem(ctx, id, l.verifyContext(id, clientLiveChrome), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +503,7 @@ func TestLive_APageCreatesReadsBackVerifiesAndRedeems(t *testing.T) {
 // Python BrowserCreatorContextLiveTests.test_another_browser_redeems_as_a_mismatch_naming_every_factor.
 func TestLive_AnotherBrowserRedeemsAsAMismatchNamingEveryFactor(t *testing.T) {
 	l := newClientLive(t)
-	id, userAgent := l.createForThePage()
+	id := l.createForThePage()
 	redeemed, err := l.c.Redeem(context.Background(), id, l.verifyContext(id, clientLiveSafari), "")
 	if err != nil {
 		t.Fatal(err)
@@ -477,19 +535,7 @@ func TestLive_AnotherBrowserRedeemsAsAMismatchNamingEveryFactor(t *testing.T) {
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("the service reported %v, not the factors this package documents", names)
 	}
-	// A 51Did a server made records no browser or platform, so there the
-	// device is what differs from the browser presenting it.
-	differs := []string{FactorBrowserName, FactorBrowserVersion}
-	if userAgent == UserAgent {
-		differs = []string{FactorDevice}
-		for _, name := range []string{FactorBrowserName, FactorBrowserVersion,
-			FactorPlatformName, FactorPlatformVersion} {
-			if factors[name] != FactorNotRecorded {
-				t.Errorf("%s of a 51Did a server made: %v", name, factors[name])
-			}
-		}
-	}
-	for _, name := range differs {
+	for _, name := range []string{FactorBrowserName, FactorBrowserVersion} {
 		if factors[name] != FactorMismatch {
 			t.Errorf("%s must differ between the creator and the browser presenting it: %v",
 				name, factors[name])

@@ -1,6 +1,6 @@
 # Environment variable names
 
-Every environment variable that 51Degrees defines for customers starts `_51DEGREES_`. This page lists the ones the modules, examples, tests, and CI scripts of this repository read and set, and the two that only CI uses. Each name holds one thing, and no name is filled from another.
+Every environment variable that 51Degrees defines for customers starts `_51DEGREES_`. This page lists the ones the modules, examples, tests, and CI scripts of this repository read and set, and the names that only CI uses. Each name holds one thing, and no name is filled from another.
 
 The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go`](common/variable_names_test.go) fails when a tracked file reads or sets a variable that is not in these tables, other than a name that Go, Git, GitHub, PowerShell, or the operating system defines. A name only CI uses must also be in the test's `ciOnly` list. Add a name here in the same change that first reads it.
 
@@ -9,11 +9,11 @@ The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go
 | Name | Holds | Read by |
 | --- | --- | --- |
 | `_51DEGREES_RESOURCE_KEY` | Your Resource Key for the 51Degrees cloud service | The cloud examples |
-| `_51DEGREES_LICENSE_KEY` | Your License Key for data file updates | The on-premise examples that update a data file, and the CI script that fetches the data files. The tests of those examples give them a made-up key, as they update from a local stand-in for the Distributor |
+| `_51DEGREES_LICENSE_KEY` | Your License Key, for data file updates or to redeem a sealed Human Confidence result | The on-premise examples that update a data file, the Human Confidence redeem example, which redeems with it, and the CI script that fetches the data files. The tests of the on-premise examples give them a made-up key, as they update from a local stand-in for the Distributor |
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, in place of the free Lite file | The Device Detection and mixed examples, and their tests |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, in place of the free Lite file | The IP Intelligence and mixed examples, the IP Intelligence tests, and the performance tests |
 | `_51DEGREES_EVIDENCE_YAML` | The path of a YAML evidence file, in place of the free evidence file | The on-premise examples and their tests |
-| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine and the 51Did client, when `SetEndpoint` is not used, and the Human Confidence example |
+| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine, the 51Did client, and the Human Confidence client, when `SetEndpoint` is not used, and the two Human Confidence examples |
 
 ## Names that change how the C code builds
 
@@ -32,6 +32,12 @@ The test of the IP Intelligence cloud example runs it with `_51DEGREES_RESOURCE_
 | `_51DEGREES_RESOURCE_KEY_BASIC` | A Resource Key on the basic data tier |
 | `_51DEGREES_RESOURCE_KEY_BESPOKE` | A Resource Key that includes every property |
 
+The live Human Confidence class library tests in `pipeline/did/human_confidence_live_test.go` get a sealed result with `_51DEGREES_RESOURCE_KEY_BESPOKE` and redeem it with the name below. They skip when either name is not set.
+
+| Name | Holds |
+| --- | --- |
+| `_51DEGREES_LICENSE_KEY_BESPOKE` | The License Key of the same account as `_51DEGREES_RESOURCE_KEY_BESPOKE`, which redeems its sealed results |
+
 The live 51Did client tests in `pipeline/did/live_test.go` read the two names below and skip when the Resource Key is not set. `.github/workflows/cloud-51did.yml` sets them and fails when a test is skipped.
 
 | Name | Holds |
@@ -49,6 +55,14 @@ The live Human Confidence tests in `examples/pipeline/human_confidence/live_test
 | --- | --- | --- |
 | `CLOUD_STAGING_ENDPOINT` | The staging cloud's API base, ending `/api/v4/` | An organization variable |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Resource Key with the Bespoke product that the staging cloud knows | An organization secret |
+
+## A name CI sets for the published-examples run
+
+The `Examples vs Published Modules` workflow sets the name below from its `version` input, and `ci/run-published-examples.ps1` reads it to pin every published module. Only CI sets it, so it is listed here among the names only CI uses, but it keeps the `_51DEGREES_` prefix because its value is a published version. No test outside that run reads it.
+
+| Name | Holds |
+| --- | --- |
+| `_51DEGREES_PACKAGE_VERSION` | Version of every published module, such as 4.6.2, or empty for the latest the Go proxy serves |
 
 ## Names a test sets for itself
 

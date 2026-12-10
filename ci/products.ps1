@@ -298,3 +298,50 @@ function Get-UnreleasedRequirementReplaces([string]$RepoPath, [string]$ModuleFol
         }
     }
 }
+
+# Returns a 'path@version' for each requirement of the module in the folder on
+# a module of this repository at a version that is tagged, the complement of
+# Get-UnreleasedRequirementReplaces. The build without the workspace downloads
+# these from the published tag, so each one's checksum has to be in this
+# module's go.sum. A tag whose checksum a release left unrecorded there (as the
+# 4.6.2 tags did) would fail the build with a missing go.sum entry, so the
+# build downloads them first, which records the checksums sum.golang.org holds.
+function Get-ReleasedRequirementDownloads([string]$RepoPath, [string]$ModuleFolder) {
+    $mod = go mod edit -json (Join-Path $RepoPath $ModuleFolder 'go.mod') | ConvertFrom-Json
+    foreach ($require in $mod.Require) {
+        foreach ($library in $LibraryPaths) {
+            if ($require.Path -like "github.com/51Degrees/51degrees-go/$library/v*" -and
+                (git -C $RepoPath tag --list "$library/$($require.Version)")) {
+                "$($require.Path)@$($require.Version)"
+            }
+        }
+    }
+}
+
+# Returns a 'path@version' for each requirement of the module in the folder on a
+# module of this repository at a tagged version whose checksum the folder's
+# go.sum does not fully hold. Go needs two lines in go.sum for such a
+# requirement, the module zip's 'h1:' line and the '/go.mod' line, and a build
+# without the workspace downloads the module from its tag and fails with a
+# missing go.sum entry when either is absent. Every step that raises a
+# requirement to a tagged version records both (go mod tidy does), so a
+# non-empty result means a go.mod was changed without its go.sum, by hand or by
+# a step that did not tidy. Empty means complete.
+function Get-MissingGoSumRequirements([string]$RepoPath, [string]$ModuleFolder) {
+    $mod = go mod edit -json (Join-Path $RepoPath $ModuleFolder 'go.mod') | ConvertFrom-Json
+    $sumPath = Join-Path $RepoPath $ModuleFolder 'go.sum'
+    $sum = if (Test-Path $sumPath) { @(Get-Content $sumPath) } else { @() }
+    foreach ($require in $mod.Require) {
+        foreach ($library in $LibraryPaths) {
+            if ($require.Path -like "github.com/51Degrees/51degrees-go/$library/v*" -and
+                (git -C $RepoPath tag --list "$library/$($require.Version)")) {
+                $zip = "$($require.Path) $($require.Version) "
+                $goMod = "$($require.Path) $($require.Version)/go.mod "
+                if (!($sum | Where-Object { $_.StartsWith($zip) }) -or
+                    !($sum | Where-Object { $_.StartsWith($goMod) })) {
+                    "$($require.Path)@$($require.Version)"
+                }
+            }
+        }
+    }
+}
