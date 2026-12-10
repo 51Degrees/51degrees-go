@@ -67,6 +67,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/dd_cloud"
@@ -75,8 +77,8 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
-// optionsFile is the options file the Pipeline is built from, in the folder
-// the example runs in.
+// optionsFile is the options file the Pipeline is built from, beside this
+// source file.
 const optionsFile = "getting_started.json"
 
 // resourceKeyPlaceholder stands in the options file for the Resource Key,
@@ -135,9 +137,26 @@ func main() {
 	if len(os.Args) > 1 {
 		resourceKey = os.Args[1]
 	}
-	if err := run(optionsFile, resourceKey, os.Stdout); err != nil {
+	if err := run(optionsPath(), resourceKey, os.Stdout); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// optionsPath returns the options file in the folder the example runs in,
+// and otherwise the one beside this source file. An IDE runs the example
+// from the module's folder, two folders above this one, where the bare file
+// name is not found. Go records this file's folder when it builds the
+// program, so the file beside it is found from any folder on the machine
+// that built it.
+func optionsPath() string {
+	if _, err := os.Stat(optionsFile); err == nil {
+		return optionsFile
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if ok == false {
+		return optionsFile
+	}
+	return filepath.Join(filepath.Dir(file), optionsFile)
 }
 
 // run builds the Pipeline from the options file at path, with resourceKey in
