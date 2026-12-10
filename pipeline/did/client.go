@@ -215,6 +215,12 @@ func (b *ClientBuilder) Build() (*Client, error) {
 			Message: "a Resource Key is required",
 		}
 	}
+	return b.build(), nil
+}
+
+// build returns a Client with the endpoint, timeout and redirect rules set,
+// whatever keys the builder holds.
+func (b *ClientBuilder) build() *Client {
 	c := &Client{
 		resourceKey: b.resourceKey,
 		licenseKey:  b.licenseKey,
@@ -250,7 +256,7 @@ func (b *ClientBuilder) Build() (*Client, error) {
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return c, nil
+	return c
 }
 
 // Endpoint returns the cloud endpoint every request is built on.

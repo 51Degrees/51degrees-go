@@ -48,6 +48,9 @@ fine against other versions, but additional caution should be applied.
   - *cloud/humanconfidence* - The Human Confidence Engine, which gives
     HumanConfidence and HumanConfidenceSource and redeems a sealed Human
     Confidence result. See [Human Confidence](#human-confidence).
+  - *cloud/browserderived* - The Cloud Aspect Engine for the browserderived
+    Element. Its JavaScript Properties are the browser tests. The JSON
+    Builder lists them and the client script runs them.
 - **elements** - Common Flow Elements used by multiple other packages.
   - *elements/sequence* - Tracks the session id and callback sequence.
   - *elements/jsonbuilder* - Serializes Flow Data into JSON.
@@ -58,7 +61,8 @@ fine against other versions, but additional caution should be applied.
   - *elements/derivedproperty* - Derives new properties from other elements' properties, following the rules in YAML or JSON scripts, such as HumanConfidence and IsGdpr.
 - **did** - Reads a 51Did, the 51Degrees identifier, and exposes each of its
   fields by name. Its client verifies a 51Did with the remote server and
-  redeems a sealed creator context result.
+  redeems a sealed creator context result, and its Human Confidence client
+  redeems a sealed Human Confidence result without a Pipeline.
 - **web** - The `net/http` web integration (middleware and intercepted endpoints).
 
 ## Installation
@@ -173,7 +177,11 @@ why.
 
 A page whose request names HumanConfidence also gets the browser tests, so the
 client script's complete handlers run later than they otherwise would, by the
-time the tests take and one more request. A page can read the first
+time the tests take and one more request. The browser tests are the
+JavaScript Properties of the `browserderived` Element. To have the client
+script your server serves run them, add the browserderived Cloud Engine
+(`cloud/browserderived`) after the Cloud Request Engine. A page can read
+the first
 response's Properties sooner through its change handlers.
 
 Where a page sets a Content Security Policy, it must allow these for the
@@ -202,6 +210,27 @@ the Human Confidence example in `examples/pipeline/human_confidence`.
 No error or log entry the Cloud Request Engine writes holds the License Key,
 a sealed result or a transaction, in whole or in part. The engine never
 follows a redirect.
+
+### Without a Pipeline
+
+A server that doesn't process its requests through a Pipeline redeems a
+sealed result with `did.HumanConfidenceClient`. Build one with
+`did.NewHumanConfidenceClientBuilder` and the License Key, and call `Redeem`
+with the sealed result the page sent and the transaction your server gave
+that page, or an empty one where it gave none. Your server makes the
+transaction, keeps it, and adds it to the client script's address as
+`transaction`. `Redeem` makes one POST to the cloud service's `hc/redeem`,
+with every input in the body, and gives a `HumanConfidenceRedeemResult`.
+Its `Redemption` says what happened, with the same outcomes as a 51Did
+redemption. Only `RedemptionSuccess` gives the Value the sealed result
+holds, as `High`, `Medium` or `Low`, with HumanConfidenceSource `Passive` or
+`Active`. Every other outcome gives `Medium` and no source. Where the cloud
+service can't be reached, or answers with a status other than 200 or 503,
+`Redeem` returns an error and a nil result, and reading HumanConfidence from that nil
+result gives `Medium` with no source, so the visitor counts as `Medium`. The
+client never follows a redirect, and no error it returns holds the License
+Key, the sealed result or the transaction. See the example in
+`examples/pipeline/human_confidence_redeem`.
 
 The engine follows the
 [Human Confidence](https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md)

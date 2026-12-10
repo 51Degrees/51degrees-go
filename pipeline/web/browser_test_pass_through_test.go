@@ -53,10 +53,12 @@ const (
 		`"server.client-ip","query.client-ip","query.ja4","query.h2",` +
 		`"query.humanconfidence","query.transaction"]`
 	answerName = "51D_q7Hx2b"
-	answers    = "3z|eJzLSM3JyQcABiwCFQ"
-	visitorIP  = "203.0.113.7"
-	visitorJA4 = "t13d1516h2_8daaf6152771_02713d6af862"
-	visitorH2  = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
+	// secondAnswerName is a second made-up answer name, sent as a cookie.
+	secondAnswerName = "51D_W4tL8n"
+	answers          = "3z|eJzLSM3JyQcABiwCFQ"
+	visitorIP        = "203.0.113.7"
+	visitorJA4       = "t13d1516h2_8daaf6152771_02713d6af862"
+	visitorH2        = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
 )
 
 // recordingCloud is a stand-in cloud service that keeps the form of every
@@ -220,7 +222,7 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 		srv.URL+DefaultJSONURL+"?"+supplied().Encode(),
 		strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.AddCookie(&http.Cookie{Name: "51D_BrowserTests", Value: url.QueryEscape(answers)})
+	req.AddCookie(&http.Cookie{Name: secondAnswerName, Value: url.QueryEscape(answers)})
 	send(t, srv, req)
 	sent = cloud.sentAtLeast(2)
 	if len(sent) != 2 {
@@ -230,7 +232,7 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 	expect(t, second, "session-id", sessionID)
 	expect(t, second, "sequence", "2")
 	expect(t, second, answerName, answers)
-	expect(t, second, "51D_BrowserTests", url.QueryEscape(answers))
+	expect(t, second, secondAnswerName, url.QueryEscape(answers))
 	expect(t, second, "client-ip", visitorIP)
 	expect(t, second, "ja4", visitorJA4)
 	expect(t, second, "h2", visitorH2)

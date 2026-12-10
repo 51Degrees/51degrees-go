@@ -41,6 +41,12 @@
 // the public keys the remote server publishes. No call follows a redirect, and
 // the License Key never goes in an address.
 //
+// [HumanConfidenceClient] redeems a sealed Human Confidence result outside a
+// Pipeline. Build one with [NewHumanConfidenceClientBuilder] and a License
+// Key. [HumanConfidenceClient.Redeem] gives a [HumanConfidenceRedeemResult],
+// with the same [RedemptionOutcome], and HumanConfidence Medium for every
+// outcome but success.
+//
 // The surface is the same in every language, as
 // https://github.com/51Degrees/specifications/blob/main/did-specification/package-surface.md
 // sets out, and the bytes it reads are in
