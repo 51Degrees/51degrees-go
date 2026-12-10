@@ -414,11 +414,20 @@ func (e *Element) sessionInfo(fd core.FlowData) (string, int) {
 	return sessionID, seq
 }
 
+// The query fields of a sealed Human Confidence result and of the page id sent
+// beside it, as the cloud request engine reads them. The script never repeats
+// either.
+// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes
+const (
+	humanConfidenceField     = "humanconfidence"
+	humanConfidencePageField = "humanconfidencepage"
+)
+
 // queryParameters returns a JSON object of the query.* Evidence values (with the
 // "query." prefix removed) for relaying in client-side callbacks. The session id
-// and sequence are excluded (the template adds them explicitly) and both keys
-// and values are URL-encoded so the client can append them to the callback URL
-// directly.
+// and sequence are excluded (the template adds them explicitly), as are a sealed
+// Human Confidence result and its page id, and both keys and values are
+// URL-encoded so the client can append them to the callback URL directly.
 func (e *Element) queryParameters(fd core.FlowData) string {
 	params := map[string]string{}
 	for key, val := range fd.Evidence().AsMap() {
@@ -426,7 +435,9 @@ func (e *Element) queryParameters(fd core.FlowData) string {
 		if prefix != core.PrefixQuery {
 			continue
 		}
-		if field == sequence.SessionIDProperty || field == sequence.SequenceProperty {
+		switch field {
+		case sequence.SessionIDProperty, sequence.SequenceProperty,
+			humanConfidenceField, humanConfidencePageField:
 			continue
 		}
 		params[url.QueryEscape(field)] = url.QueryEscape(anyToString(val))
