@@ -370,19 +370,6 @@ func writeNoResourceKey(console io.Writer) {
 	fmt.Fprint(console, findOutMore)
 }
 
-// writeNoResourceKey writes to console that the example needs a Resource
-// Key, where to create one, that HumanConfidence needs a key that includes
-// it, and the links the page would have ended with.
-func writeNoResourceKey(console io.Writer) {
-	fmt.Fprintf(console, "No Resource Key was given, so the example does not "+
-		"start its server. Put a Resource Key in the _51DEGREES_RESOURCE_KEY "+
-		"environment variable. Create one for free at %s\n"+
-		"HumanConfidence needs a Resource Key that includes it, so contact "+
-		"us for one at %s\n",
-		configuratorURL, contactUs)
-	fmt.Fprint(console, findOutMore)
-}
-
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(value)
