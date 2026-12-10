@@ -28,9 +28,9 @@ import (
 )
 
 // RedemptionOutcome says what happened when a sealed result was redeemed.
-// The 51Did client and the Human Confidence class library both read it from
-// the status member of the remote server's answer, so the two share this
-// one type. See
+// Client.Redeem and HumanConfidenceClient.Redeem both read it from the
+// status member of the remote server's answer, so the two share this one
+// type. See
 // https://github.com/51Degrees/specifications/blob/main/did-specification/package-surface.md#the-redemption-outcome
 type RedemptionOutcome int
 
