@@ -9,11 +9,17 @@ The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go
 | Name | Holds | Read by |
 | --- | --- | --- |
 | `_51DEGREES_RESOURCE_KEY` | Your Resource Key for the 51Degrees cloud service | The cloud examples |
-| `_51DEGREES_LICENSE_KEY` | Your License Key, for data file updates or to redeem a sealed Human Confidence result | The on-premise examples that update a data file, the Human Confidence redeem example, which redeems with it, and the CI script that fetches the data files. The tests of the on-premise examples give them a made-up key, as they update from a local stand-in for the Distributor |
+| `_51DEGREES_LICENSE_KEY` | Your License Key, for data file updates, for the Human Confidence cloud calls, or to redeem a sealed Human Confidence result | The on-premise examples that update a data file, the Human Confidence examples, the Human Confidence redeem example, which redeems with it, and the CI script that fetches the data files. The tests of those examples give them a made-up key, as they update from or call a local stand-in |
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, in place of the free Lite file | The Device Detection and mixed examples, and their tests |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, in place of the free Lite file | The IP Intelligence and mixed examples, the IP Intelligence tests, and the performance tests |
 | `_51DEGREES_EVIDENCE_YAML` | The path of a YAML evidence file, in place of the free evidence file | The on-premise examples and their tests |
-| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine, the 51Did client, and the Human Confidence client, when `SetEndpoint` is not used, and the two Human Confidence examples |
+| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine, the 51Did client, and the Human Confidence client, when `SetEndpoint` is not used, and the Human Confidence examples |
+| `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on, 5151 unless set. The first is used when there are several, separated by commas | The two Human Confidence gate examples, and their tests |
+| `_51DEGREES_JA4_HEADER` | The name of the request header that holds the visitor's JA4, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
+| `_51DEGREES_H2_HEADER` | The name of the request header that holds the visitor's HTTP/2 settings, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
+| `_51DEGREES_GA4_MEASUREMENT_ID` | Your GA4 measurement ID, `G-...`. With `_51DEGREES_GA4_API_SECRET` set too, the server sends the Human Confidence level to Google Analytics | The Human Confidence gate example, and its tests |
+| `_51DEGREES_GA4_API_SECRET` | A Measurement Protocol API secret for that GA4 stream, which stays on the server | The Human Confidence gate example, and its tests |
+| `_51DEGREES_GA4_ENDPOINT` | The address of GA4's Measurement Protocol collect endpoint, `https://www.google-analytics.com/mp/collect` unless set | The Human Confidence gate example, and its tests |
 
 ## Names that change how the C code builds
 
