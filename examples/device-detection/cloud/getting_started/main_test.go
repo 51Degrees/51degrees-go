@@ -32,6 +32,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 )
 
 // standInCloud answers as the cloud service does for a free Resource Key,
@@ -295,7 +297,7 @@ func runBuilt(t *testing.T, flags []string, dir string) string {
 	// takes the stand-in's from the environment.
 	example.Env = append(os.Environ(),
 		resourceKeyVariable+"=test-resource-key",
-		"_51DEGREES_CLOUD_ENDPOINT="+srv.URL+"/")
+		requestengine.EnvCloudEndpoint+"="+srv.URL+"/")
 	output, err := example.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the example gave %v:\n%s", err, output)
