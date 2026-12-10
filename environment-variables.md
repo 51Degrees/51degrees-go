@@ -32,6 +32,12 @@ The test of the IP Intelligence cloud example runs it with `_51DEGREES_RESOURCE_
 | `_51DEGREES_RESOURCE_KEY_BASIC` | A Resource Key on the basic data tier |
 | `_51DEGREES_RESOURCE_KEY_BESPOKE` | A Resource Key that includes every property |
 
+The live Human Confidence class library tests in `pipeline/did/human_confidence_live_test.go` get a sealed result with `_51DEGREES_RESOURCE_KEY_BESPOKE` and redeem it with the name below. They skip when either name is not set.
+
+| Name | Holds |
+| --- | --- |
+| `_51DEGREES_LICENSE_KEY_BESPOKE` | The License Key of the same account as `_51DEGREES_RESOURCE_KEY_BESPOKE`, which redeems its sealed results |
+
 The live 51Did client tests in `pipeline/did/live_test.go` read the two names below and skip when the Resource Key is not set. `.github/workflows/cloud-51did.yml` sets them and fails when a test is skipped.
 
 | Name | Holds |
