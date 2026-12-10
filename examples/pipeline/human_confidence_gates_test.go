@@ -53,7 +53,7 @@ const (
 
 // cloudCall is one request the stand-in cloud was sent.
 type cloudCall struct {
-	method, path, license, body string
+	method, path, license, body, contentType string
 }
 
 // standIn is a stand-in cloud. answer writes the answer to each call.
@@ -69,7 +69,8 @@ func newStandIn(t *testing.T, answer func(w http.ResponseWriter, call cloudCall)
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		call := cloudCall{r.Method, r.URL.RequestURI(),
-			r.Header.Get("X-51D-License-Key"), string(body)}
+			r.Header.Get("X-51D-License-Key"), string(body),
+			r.Header.Get("Content-Type")}
 		s.mu.Lock()
 		s.calls = append(s.calls, call)
 		s.mu.Unlock()
@@ -430,6 +431,134 @@ func TestGateNeverSendsAValueItCannotRedeem(t *testing.T) {
 			v.expectRedirect("/challenge")
 			if calls := cloud.callsTo("hc/redeem"); len(calls) != 0 {
 				t.Errorf("sent %d redeems", len(calls))
+			}
+		})
+	}
+}
+
+const ga4Secret = "NotARealGa4ApiSecret"
+
+// ga4Answer answers /mp/collect as GA4 does, with no body, and the rest as
+// answer does.
+func ga4Answer(answer func(http.ResponseWriter, cloudCall)) func(http.ResponseWriter, cloudCall) {
+	return func(w http.ResponseWriter, call cloudCall) {
+		if strings.HasPrefix(call.path, "/mp/collect") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		answer(w, call)
+	}
+}
+
+// ga4Calls returns the calls made to the stand-in for GA4.
+func (s *standIn) ga4Calls() []cloudCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found []cloudCall
+	for _, call := range s.calls {
+		if strings.HasPrefix(call.path, "/mp/collect") {
+			found = append(found, call)
+		}
+	}
+	return found
+}
+
+// startStepOneWithGA4 starts the step 1 gate with the GA4 settings, and the
+// stand-in for GA4 at /mp/collect on cloud.
+func startStepOneWithGA4(t *testing.T, cloud *standIn, endpoint string) *gate {
+	return startGate(t, "human_confidence_gate",
+		"_51DEGREES_CLOUD_ENDPOINT="+endpoint,
+		"_51DEGREES_RESOURCE_KEY="+testResource,
+		"_51DEGREES_LICENSE_KEY="+testLicense,
+		"_51DEGREES_GA4_MEASUREMENT_ID=G-TEST123",
+		"_51DEGREES_GA4_API_SECRET="+ga4Secret,
+		"_51DEGREES_GA4_ENDPOINT="+cloud.URL+"/mp/collect")
+}
+
+// checkGA4Tag checks the holding page has the Google tag with no page view,
+// and never the API secret.
+func checkGA4Tag(t *testing.T, body string) {
+	t.Helper()
+	if !strings.Contains(body, "googletagmanager.com/gtag/js?id=G-TEST123") ||
+		!strings.Contains(body, "send_page_view: false") {
+		t.Errorf("holding page has no Google tag:\n%s", body)
+	}
+	if strings.Contains(body, ga4Secret) {
+		t.Error("holding page has the API secret")
+	}
+}
+
+func TestGateSendsTheLevelToGA4AsThePageEvent(t *testing.T) {
+	for _, test := range []struct{ name, level string }{
+		{"High", "High"},
+		{"Medium when the cloud does not answer", "Medium"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cloud := newStandIn(t, ga4Answer(redeemAnswer(200,
+				`{"status":"success","humanConfidence":"High"}`)))
+			endpoint := cloud.endpoint()
+			if test.level == "Medium" {
+				endpoint = closedEndpoint(t)
+			}
+			v := newVisitor(t, startStepOneWithGA4(t, cloud, endpoint))
+			_, body := v.get("/products/1")
+			checkGA4Tag(t, body)
+			v.do(http.MethodPost, "/human-check", "humanconfidence=sealed-value"+
+				"&ga_client_id=1234567890.1765380000&ga_session_id=1765380000")
+			sent := cloud.ga4Calls()
+			if len(sent) != 1 {
+				t.Fatalf("sent %d events to GA4, want 1", len(sent))
+			}
+			address, _ := url.Parse(sent[0].path)
+			query := address.Query()
+			if query.Get("measurement_id") != "G-TEST123" ||
+				query.Get("api_secret") != ga4Secret {
+				t.Errorf("sent to %s", sent[0].path)
+			}
+			if sent[0].method != http.MethodPost ||
+				sent[0].contentType != "application/json" {
+				t.Errorf("sent with %s and %q", sent[0].method, sent[0].contentType)
+			}
+			want := `{"client_id":"1234567890.1765380000","events":[{"name":"fod",` +
+				`"params":{"derived_humanconfidence":"` + test.level +
+				`","session_id":1765380000}}]}`
+			if sent[0].body != want {
+				t.Errorf("sent %s, want %s", sent[0].body, want)
+			}
+		})
+	}
+}
+
+func TestGateSendsNothingToGA4(t *testing.T) {
+	for _, test := range []struct {
+		name, extra string
+		settings    bool
+	}{
+		{"without the GA4 settings", "&ga_client_id=1.2", false},
+		{"without a client ID", "", true},
+		{"with a client ID that is not one", "&ga_client_id=" +
+			url.QueryEscape(`x"><script>`), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cloud := newStandIn(t, ga4Answer(redeemAnswer(200,
+				`{"status":"success","humanConfidence":"High"}`)))
+			var g *gate
+			if test.settings {
+				g = startStepOneWithGA4(t, cloud, cloud.endpoint())
+			} else {
+				g = startStepOne(t, cloud.endpoint())
+			}
+			v := newVisitor(t, g)
+			if _, body := v.get("/products/1"); !test.settings &&
+				strings.Contains(body, "googletagmanager") {
+				t.Error("holding page has the Google tag without the GA4 settings")
+			}
+			v.do(http.MethodPost, "/human-check", "humanconfidence=sealed-value"+test.extra)
+			if sent := cloud.ga4Calls(); len(sent) != 0 {
+				t.Errorf("sent %d events to GA4", len(sent))
+			}
+			if response, _ := v.get("/products/1"); response.StatusCode != http.StatusOK {
+				t.Errorf("product page gave %d", response.StatusCode)
 			}
 		})
 	}

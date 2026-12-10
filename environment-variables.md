@@ -17,6 +17,9 @@ The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go
 | `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on, 5151 unless set. The first is used when there are several, separated by commas | The two Human Confidence gate examples, and their tests |
 | `_51DEGREES_JA4_HEADER` | The name of the request header that holds the visitor's JA4, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
 | `_51DEGREES_H2_HEADER` | The name of the request header that holds the visitor's HTTP/2 settings, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
+| `_51DEGREES_GA4_MEASUREMENT_ID` | Your GA4 measurement ID, `G-...`. With `_51DEGREES_GA4_API_SECRET` set too, the server sends the Human Confidence level to Google Analytics | The Human Confidence gate example, and its tests |
+| `_51DEGREES_GA4_API_SECRET` | A Measurement Protocol API secret for that GA4 stream, which stays on the server | The Human Confidence gate example, and its tests |
+| `_51DEGREES_GA4_ENDPOINT` | The address of GA4's Measurement Protocol collect endpoint, `https://www.google-analytics.com/mp/collect` unless set | The Human Confidence gate example, and its tests |
 
 ## Names that change how the C code builds
 

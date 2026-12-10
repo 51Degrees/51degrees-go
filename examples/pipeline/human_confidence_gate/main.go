@@ -32,6 +32,11 @@
 //	_51DEGREES_LICENSE_KEY         stays on the server, and redeems
 //	_51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //	_51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
+//	_51DEGREES_GA4_MEASUREMENT_ID  your GA4 measurement ID, G-..., to send
+//	                               Human Confidence to Google Analytics
+//	_51DEGREES_GA4_API_SECRET      a Measurement Protocol API secret for
+//	                               that stream, which stays on the server
+//	_51DEGREES_GA4_ENDPOINT        GA4's collect address, unless set
 package main
 
 import (
@@ -47,6 +52,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +71,15 @@ const (
 	keepFor   = 30 * time.Minute // check again after 30 minutes
 	timeout   = 2 * time.Second  // a slow cloud can't hold up the website longer
 	maxSealed = 16384            // larger than any sealed value, never sent
+)
+
+var (
+	ga4ID     = os.Getenv("_51DEGREES_GA4_MEASUREMENT_ID")
+	ga4Secret = os.Getenv("_51DEGREES_GA4_API_SECRET") // server only
+	// Google's validation server, /debug/mp/collect, answers with what is
+	// wrong with an event and collects nothing.
+	ga4Endpoint = env("_51DEGREES_GA4_ENDPOINT",
+		"https://www.google-analytics.com/mp/collect")
 )
 
 // client calls the cloud. Its limit covers the whole call, answer included.
@@ -123,26 +138,116 @@ func redeem(sealed, transaction string) string {
 	return "Medium"
 }
 
+var (
+	ga4ClientID  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
+	ga4SessionID = regexp.MustCompile(`^[0-9]{1,15}$`)
+)
+
+// sendToGa4 sends the level to GA4 as the page's own event, fod, through the
+// Measurement Protocol, so it joins the visitor's visit. It sends only when
+// both GA4 settings are set and the page sent its GA4 client ID. answer is
+// High, Medium or Low, and clientID and sessionID the page's GA4 client ID
+// and session ID.
+func sendToGa4(answer, clientID, sessionID string) {
+	if ga4ID == "" || ga4Secret == "" || !ga4ClientID.MatchString(clientID) {
+		return
+	}
+	params := map[string]any{"derived_humanconfidence": answer}
+	// The session ID joins the event to the visit the page's tag started.
+	if ga4SessionID.MatchString(sessionID) {
+		params["session_id"], _ = strconv.ParseInt(sessionID, 10, 64)
+	}
+	body, _ := json.Marshal(struct {
+		ClientID string `json:"client_id"`
+		Events   []any  `json:"events"`
+	}{clientID, []any{map[string]any{"name": "fod", "params": params}}})
+	request, err := http.NewRequest(http.MethodPost, ga4Endpoint+
+		"?measurement_id="+url.QueryEscape(ga4ID)+
+		"&api_secret="+url.QueryEscape(ga4Secret), strings.NewReader(string(body)))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "GA4: the endpoint is not a URL")
+		return
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	var text []byte
+	if err == nil {
+		defer response.Body.Close()
+		text, err = io.ReadAll(response.Body)
+	}
+	if err != nil {
+		// The error's text holds the URL, and so the API secret, so only its
+		// kind is logged.
+		kind := "request failed"
+		if e, ok := err.(net.Error); ok && e.Timeout() {
+			kind = "timeout"
+		}
+		fmt.Fprintln(os.Stderr, "GA4:", kind)
+		return
+	}
+	// GA4 answers with no body. Its validation server answers with what is
+	// wrong with the event, if anything.
+	if response.StatusCode < 200 || response.StatusCode > 299 || len(text) > 0 {
+		fmt.Println("GA4:", response.StatusCode, string(text))
+	}
+}
+
 // holdingPage is the page an unchecked session gets. It loads the 51Degrees
 // script with the Resource Key and the session's transaction value, posts
-// the sealed value to /human-check, and reloads.
+// the sealed value to /human-check, with the page's GA4 client ID and
+// session ID when GA4 is set up, and reloads.
 func holdingPage(transaction string) string {
 	script := endpoint + url.PathEscape(resourceKey) + ".js?transaction=" +
 		url.QueryEscape(transaction)
+	id, _ := json.Marshal(ga4ID)
+	// Your Google tag, with no page view for this holding page.
+	tag := ""
+	if ga4ID != "" {
+		tag = `<script async src="` + html.EscapeString(
+			"https://www.googletagmanager.com/gtag/js?id="+url.QueryEscape(ga4ID)) + `"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag() { dataLayer.push(arguments); }
+gtag('js', new Date());
+gtag('config', ` + string(id) + `, { send_page_view: false });
+</script>
+`
+	}
 	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>One moment</title></head>
 <body><p>One moment, please.</p>
-<script src="` + html.EscapeString(script) + `"></script>
+` + tag + `<script src="` + html.EscapeString(script) + `"></script>
 <script>
+var GA4 = ` + string(id) + `;
 var sent = false;
 function send(value) {
   if (sent) return;
   sent = true;
-  fetch('/human-check', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'humanconfidence=' + encodeURIComponent(value || '')
-  }).finally(function () { location.reload(); });
+  var body = 'humanconfidence=' + encodeURIComponent(value || '');
+  var posted = false;
+  function post() {
+    if (posted) return;
+    posted = true;
+    fetch('/human-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body
+    }).finally(function () { location.reload(); });
+  }
+  if (!GA4 || typeof gtag === 'undefined') return post();
+  // The GA4 client ID and session ID go with the sealed value, so the
+  // server's event joins this visit. A blocked tag never answers, so the
+  // page posts without them after a second.
+  var asked = 0;
+  function got(name) {
+    return function (id) {
+      if (id) body += '&' + name + '=' + encodeURIComponent(id);
+      if (++asked === 2) post();
+    };
+  }
+  gtag('get', GA4, 'client_id', got('ga_client_id'));
+  gtag('get', GA4, 'session_id', got('ga_session_id'));
+  setTimeout(post, 1000);
 }
 // If the script hasn't completed after 10 seconds, carry on without it.
 setTimeout(function () { send(''); }, 10000);
@@ -270,6 +375,8 @@ func handle(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		s.human = &human{answer, time.Now().Add(keepFor), ipOf(r)}
 		mu.Unlock()
+		sendToGa4(answer, r.PostFormValue("ga_client_id"),
+			r.PostFormValue("ga_session_id"))
 		send(w, http.StatusNoContent, "")
 		return
 	}
