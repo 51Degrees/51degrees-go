@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -161,6 +162,9 @@ func (g *gate) waitFor(text string) bool {
 func startGate(t *testing.T, folder string, environment ...string) *gate {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), folder)
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
 	if output, err := exec.Command("go", "build", "-o", binary, "./"+folder).CombinedOutput(); err != nil {
 		t.Fatalf("building %s: %v\n%s", folder, err, output)
 	}
