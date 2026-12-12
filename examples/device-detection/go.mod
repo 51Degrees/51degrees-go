@@ -6,8 +6,8 @@ module github.com/51Degrees/51degrees-go/examples/device-detection
 go 1.22
 
 require (
-	github.com/51Degrees/51degrees-go/device-detection/v4 v4.6.2
-	github.com/51Degrees/51degrees-go/pipeline/v4 v4.6.2
+	github.com/51Degrees/51degrees-go/device-detection/v4 v4.6.3
+	github.com/51Degrees/51degrees-go/pipeline/v4 v4.6.3
 	gopkg.in/yaml.v3 v3.0.1
 )
 
