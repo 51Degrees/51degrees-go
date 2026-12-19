@@ -4,7 +4,7 @@ go 1.22
 
 require (
 	github.com/51Degrees/51degrees-go/common/v4 v4.6.2
-	github.com/51Degrees/51degrees-go/pipeline/v4 v4.6.2
+	github.com/51Degrees/51degrees-go/pipeline/v4 v4.6.3
 )
 
 require (
