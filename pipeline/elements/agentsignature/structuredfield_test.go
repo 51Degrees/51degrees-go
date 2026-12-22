@@ -121,8 +121,8 @@ func TestAComponentListedTwiceGivesNoBase(t *testing.T) {
 		for _, c := range m.items {
 			values[serializeItem(c)] = "value"
 		}
-		_, ok := buildSignatureBase(m.items, "params", values)
-		return ok
+		_, built := buildSignatureBase(m.items, "params", values)
+		return built == baseBuilt
 	}
 	for list, want := range map[string]bool{
 		`("@method" "@authority")`:                          true,
@@ -153,5 +153,36 @@ func TestADefaultPortIsRemovedFromTheAuthority(t *testing.T) {
 	}
 	if _, ok := buildAuthority("", ""); ok {
 		t.Error("an empty host gives an authority")
+	}
+}
+
+// countingResolver gives every component a value, and counts the values it
+// was asked for.
+type countingResolver struct{ calls *int }
+
+func (c countingResolver) resolve(string, sfItem) (string, bool) {
+	*c.calls++
+	return "value", true
+}
+
+// "Within a single list of covered components, each component identifier
+// MUST occur only once." A list that repeats an identifier stops the
+// signature before any value is read or any base is built, wherever the
+// repeat comes in the list.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-2.1
+func TestARepeatedIdentifierStopsTheSignatureBeforeAnyValueIsRead(t *testing.T) {
+	for _, list := range []string{
+		`("@authority" "@method" "@path" "@authority")`,
+		`("@authority" "signature-agent";key="a" "@method" "signature-agent";key="a")`,
+	} {
+		d, _ := parseDictionary("sig=" + list)
+		calls := 0
+		if _, built := buildSignatureBase(d.get("sig").items, "params",
+			countingResolver{&calls}); built != baseUnavailable {
+			t.Errorf("%s gave %v, want baseUnavailable", list, built)
+		}
+		if calls != 0 {
+			t.Errorf("%s read %d values before the repeat was found, want none", list, calls)
+		}
 	}
 }

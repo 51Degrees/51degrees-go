@@ -482,10 +482,10 @@ func verifyResponseSignature(rawURL string, response *http.Response, body []byte
 		!digestMatches(headerOf(response, "content-digest"), body) {
 		return "the content digest did not match the body"
 	}
-	base, ok := buildSignatureBase(candidate.covered, candidate.params,
+	base, built := buildSignatureBase(candidate.covered, candidate.params,
 		responseResolver{authority: requestAuthority(rawURL), response: response})
-	if !ok {
-		return "a covered component of the response signature could not be rebuilt"
+	if built != baseBuilt {
+		return "a covered component of the response signature could not be rebuilt, or its signature base is too long"
 	}
 	key := d.findKey(candidate.keyID)
 	if key == nil {
