@@ -147,9 +147,19 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		// because the address fetched is chosen by whoever sent the request,
 		// and a redirect would move the fetch somewhere the checks made
 		// before the request never saw.
-		e.client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}}
+		// It has a transport of its own, so that closing the Element closes
+		// only its own connections, and so that a key directory cannot hold a
+		// fetch with megabytes of response headers.
+		transport := &http.Transport{
+			Proxy:                  http.ProxyFromEnvironment,
+			ForceAttemptHTTP2:      true,
+			IdleConnTimeout:        idleConnectionTimeout,
+			MaxResponseHeaderBytes: maximumResponseHeaderBytes,
+		}
+		e.client = &http.Client{Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}}
 	}
 	e.fetcher = &fetcher{
 		client:           e.client,
@@ -319,7 +329,8 @@ func evidenceText(evidence core.Evidence, key string) (string, bool) {
 func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader string,
 	hasSignature bool, inputHeader string, hasInput bool) (*outcome, bool) {
 	o := &outcome{missing: noValueNotSent}
-	if !hasSignature || !hasInput {
+	if !hasSignature || !hasInput || len(signatureHeader) > MaximumHeaderBytes ||
+		len(inputHeader) > MaximumHeaderBytes {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
 	input, ok := parseDictionary(inputHeader)
@@ -337,6 +348,9 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 	}
 	var agents []signatureAgent
 	if header, ok := evidenceText(evidence, src.agent); ok {
+		if len(header) > MaximumHeaderBytes {
+			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
+		}
 		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
 			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
@@ -422,7 +436,8 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	if !coversTheRequest(c) {
 		return o.fail(StatusInvalid, ReasonUnboundSignature, noValueUnbound)
 	}
-	base, ok := buildSignatureBase(c.covered, c.params, evidenceResolver{evidence: evidence, src: src})
+	base, ok := buildSignatureBase(c.covered, c.params, evidenceResolver{evidence: evidence, src: src,
+		dictionaries: map[string]*sfDictionary{}})
 	if !ok {
 		return o.fail(StatusUnverified, ReasonComponentUnavailable, noValueNotSent)
 	}
@@ -634,6 +649,9 @@ func fromUnixSeconds(seconds int64) (time.Time, bool) {
 type evidenceResolver struct {
 	evidence core.Evidence
 	src      *source
+	// dictionaries holds each header read as a dictionary, so a header
+	// several components name members of is parsed once.
+	dictionaries map[string]*sfDictionary
 }
 
 func (r evidenceResolver) get(key string) (string, bool) { return evidenceText(r.evidence, key) }
@@ -660,9 +678,12 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	if label, ok := stringParameter(component.parameters, "key"); ok {
 		// RFC 9421 section 2.1.2 puts the strict serialization of the member
 		// value on the line, not the text the sender wrote.
-		d, ok := parseDictionary(header)
+		d, ok := r.dictionaries[strings.ToLower(name)]
 		if !ok {
-			return "", false
+			if d, ok = parseDictionary(header); !ok {
+				return "", false
+			}
+			r.dictionaries[strings.ToLower(name)] = d
 		}
 		m := d.get(label)
 		if m == nil {
