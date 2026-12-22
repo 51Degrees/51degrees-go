@@ -86,6 +86,27 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 	return out, true
 }
 
+// carriesWebBotAuth reports whether the two headers carry a Web Bot Auth
+// signature, being a Signature-Input member tagged web-bot-auth whose label
+// is also a member of Signature, as section 5.2 of
+// draft-ietf-webbotauth-httpsig-protocol-01 has it. Whether the signature
+// can be checked, or checks out, does not matter.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L234-L268
+func carriesWebBotAuth(input, signature *sfDictionary) bool {
+	for _, label := range input.keys {
+		m := input.get(label)
+		params := m.parameters
+		if !m.isList {
+			params = m.item.parameters
+		}
+		if tag, ok := stringParameter(params, "tag"); ok &&
+			tag == TagWebBotAuth && signature.get(label) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // signatureAgent is one Signature-Agent member.
 type signatureAgent struct {
 	// label is the dictionary key, empty for the older bare string form.

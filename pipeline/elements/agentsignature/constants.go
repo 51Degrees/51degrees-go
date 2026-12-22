@@ -36,6 +36,16 @@
 // which is never evidence against the request. The Element never fails a
 // request, whatever the headers hold.
 //
+// A request that carries a Web Bot Auth signature says it was sent by an
+// automated agent, whether or not the signature checks out. So where Device
+// Detection ran before the Element, the Element sets IsCrawler to true in
+// the device Element Data for such a request, whatever Device Detection
+// found from the User-Agent, and Human Confidence after it gives Low. A
+// request carries a Web Bot Auth signature when it has both the Signature
+// and Signature-Input headers and a Signature-Input member tagged
+// web-bot-auth whose label is also a member of Signature. Add the Element
+// after Device Detection and outside any parallel group.
+//
 // The first request from an agent starts one fetch of the agent's key
 // directory and waits for at most the wait budget, 350 milliseconds by
 // default. Where the fetch has not finished by then the request reports
@@ -162,6 +172,14 @@ const TagWebBotAuth = "web-bot-auth"
 
 // TagDirectory is the tag of the signature over a key directory response.
 const TagDirectory = "http-message-signatures-directory"
+
+// DeviceDataKey is the key of the Device Detection Element Data, which the
+// Element shares so that it can set PropertyIsCrawler in it.
+const DeviceDataKey = "device"
+
+// PropertyIsCrawler is the Device Detection Property the Element sets to true
+// for a request that carries a Web Bot Auth signature, verified or not.
+const PropertyIsCrawler = "IsCrawler"
 
 // DirectoryPath is the path a key directory is served from, relative to the
 // origin a Signature-Agent member of type directory names.

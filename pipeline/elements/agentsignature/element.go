@@ -92,6 +92,11 @@ var coveredHeaderNames = []string{EvidenceSignatureName,
 	EvidenceSignatureInputName, EvidenceSignatureAgentName, "host", "protocol"}
 
 // Element is the Agent Signature Element. Build one with NewBuilder.
+//
+// A request that carries a Web Bot Auth signature, verified or not, also has
+// IsCrawler set to true in the device Element Data, so add the Element after
+// Device Detection and outside any parallel group. The Element shares that
+// Element Data, so an Engine with a cache is refused under the device key.
 // See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md
 type Element struct {
 	*core.BaseElement
@@ -176,6 +181,10 @@ func newElement(s settings, logger *slog.Logger) *Element {
 	return e
 }
 
+// SharedDataKeys gives the key of the device Element Data, in which the
+// Element sets IsCrawler.
+func (e *Element) SharedDataKeys() []string { return []string{DeviceDataKey} }
+
 // Close abandons the fetches still running. The Element does not close an
 // HTTP client the caller supplied.
 func (e *Element) Close() error {
@@ -232,7 +241,9 @@ func (e *Element) startReachabilityCheck() {
 	}()
 }
 
-// Process adds the Element Data. It never fails, whatever the headers hold.
+// Process adds the Element Data, and sets IsCrawler in the device Element
+// Data where the request carries a Web Bot Auth signature. It never fails,
+// whatever the headers hold.
 func (e *Element) Process(fd core.FlowData) error {
 	evidence := fd.Evidence()
 	src := e.findSource(evidence)
@@ -245,8 +256,28 @@ func (e *Element) Process(fd core.FlowData) error {
 		applyAbsent(data)
 		return nil
 	}
-	e.evaluate(evidence, src, signature, hasSignature, input, hasInput).apply(data)
+	result, webBotAuth := e.evaluate(evidence, src, signature, hasSignature, input, hasInput)
+	result.apply(data)
+	if webBotAuth {
+		setIsCrawler(fd)
+	}
 	return nil
+}
+
+// crawlerValue is the IsCrawler value the Element sets. Device Detection
+// gives IsCrawler as text, so the Element writes the same type.
+var crawlerValue = engines.NewAspectPropertyValue("true")
+
+// setIsCrawler sets IsCrawler to true in the device Element Data, and
+// changes nothing else there. Where the Pipeline has no Device Detection,
+// there is nothing to set, and that is not an error.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L270-L281
+func setIsCrawler(fd core.FlowData) {
+	device, err := fd.Get(DeviceDataKey)
+	if err != nil || device == nil {
+		return
+	}
+	device.Set(PropertyIsCrawler, crawlerValue)
 }
 
 // findSource gives the source a request's signature arrived under. Evidence
@@ -284,29 +315,30 @@ func evidenceText(evidence core.Evidence, key string) (string, bool) {
 }
 
 // evaluate decides the outcome of a request that carries at least one of the
-// two signature headers.
+// two signature headers, and whether it carries a Web Bot Auth signature.
 func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader string,
-	hasSignature bool, inputHeader string, hasInput bool) *outcome {
+	hasSignature bool, inputHeader string, hasInput bool) (*outcome, bool) {
 	o := &outcome{missing: noValueNotSent}
 	if !hasSignature || !hasInput {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
 	input, ok := parseDictionary(inputHeader)
 	if !ok {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
 	signature, ok := parseDictionary(signatureHeader)
 	if !ok {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
+	webBotAuth := carriesWebBotAuth(input, signature)
 	candidates, ok := buildCandidates(input, signature)
 	if !ok {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 	}
 	var agents []signatureAgent
 	if header, ok := evidenceText(evidence, src.agent); ok {
 		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
-			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
 		if len(agents) > 0 {
 			o.agent = agents[0].value
@@ -331,16 +363,16 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
 		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt)
 		if result.status == StatusVerified {
-			return result
+			return result, webBotAuth
 		}
 		if first == nil {
 			first = result
 		}
 	}
 	if first != nil {
-		return first
+		return first, webBotAuth
 	}
-	return o.fail(StatusInvalid, ReasonTagMismatch, noValueWrongTag)
+	return o.fail(StatusInvalid, ReasonTagMismatch, noValueWrongTag), webBotAuth
 }
 
 // evaluateCandidate takes one signature through the checks, from its
