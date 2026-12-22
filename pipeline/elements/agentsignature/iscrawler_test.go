@@ -481,8 +481,6 @@ func TestOnlyATaggedInnerListCounts(t *testing.T) {
 			"header.signature-input": good.input}, "true"},
 		{"an Inner List without the tag", map[string]any{
 			"header.signature-input": untagged.signRequest().input}, "false"},
-		{"a Signature member that is not a Byte Sequence", map[string]any{
-			"header.signature": `sig1="not bytes"`}, "true"},
 		{"an extra Signature member with no input", map[string]any{
 			"header.signature": good.signature + ", sig2=:YWJj:"}, "true"},
 		{"an extra Signature-Input member with no signature", map[string]any{
@@ -547,6 +545,35 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 			}
 			if got := statusOf(t, fd); got != StatusVerified {
 				t.Errorf("the request is %s, want Verified", got)
+			}
+		})
+	}
+}
+
+// "Its value is a Byte Sequence containing the signature value for the
+// message signature identified by the label." A Signature member of any
+// other form is no signature for its label, so a tagged Inner List counts
+// only where the Signature member of its label is a Byte Sequence.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-4.2
+func TestOnlyAByteSequenceIsASignature(t *testing.T) {
+	good := newSigner().signRequest()
+	for _, c := range []struct {
+		name, signature, isCrawler string
+	}{
+		{"a Byte Sequence", good.signature, "true"},
+		{"a Boolean", "sig1=?1", "false"},
+		{"a Token", "sig1=abc", "false"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCrawlerFixture(t, verified, fixtureOptions{})
+			fd := f.process(t, merged(signedRequest(newSigner()),
+				map[string]any{"header.signature": c.signature}))
+			if got := isCrawler(t, fd); got != c.isCrawler {
+				t.Errorf("IsCrawler is %s, want %s", got, c.isCrawler)
+			}
+			want := map[string]string{"true": "Low", "false": "High"}[c.isCrawler]
+			if got := humanConfidence(t, fd); got != want {
+				t.Errorf("HumanConfidence is %s, want %s", got, want)
 			}
 		})
 	}

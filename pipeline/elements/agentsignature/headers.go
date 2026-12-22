@@ -90,22 +90,28 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 // signature, as section 5.2 of draft-ietf-webbotauth-httpsig-protocol-01
 // has it, whether or not the signature can be checked or checks out. That is
 // a Signature-Input member whose value is an Inner List tagged web-bot-auth,
-// with a Signature member of the same label. RFC 9421 section 4.1 puts the
-// tag, as a signature parameter, on the Inner List of covered components, so
-// a member that is not an Inner List is no signature input, whatever
-// parameters it carries. One such member counts whatever other members the
+// with a Signature member of the same label whose value is a Byte Sequence.
+// RFC 9421 section 4.1 puts the tag, as a signature parameter, on the Inner
+// List of covered components, and section 4.2 makes the signature value a
+// Byte Sequence, so a member of any other form in either header is no
+// signature for its label. One such pair counts whatever other members the
 // two headers hold.
 // See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L273
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
+// and https://www.rfc-editor.org/rfc/rfc9421#section-4.2
 func carriesWebBotAuth(input, signature *sfDictionary) bool {
 	for _, label := range input.keys {
 		m := input.get(label)
 		if !m.isList {
 			continue
 		}
-		if tag, ok := stringParameter(m.parameters, "tag"); ok &&
-			tag == TagWebBotAuth && signature.get(label) != nil {
-			return true
+		if tag, ok := stringParameter(m.parameters, "tag"); !ok || tag != TagWebBotAuth {
+			continue
+		}
+		if s := signature.get(label); s != nil && !s.isList {
+			if _, ok := s.item.value.([]byte); ok {
+				return true
+			}
 		}
 	}
 	return false
