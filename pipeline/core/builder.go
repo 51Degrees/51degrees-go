@@ -211,6 +211,13 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 			if r, c := runsLastWithin(group); r != nil {
 				warnMisplaced(logger, r, c)
 			}
+			if s := sharerWithin(group); s != nil {
+				return nil, NewConfigurationError("parallel element '"+
+					e.DataKey()+"' has the member '"+s.DataKey()+"', which "+
+					"writes the Element Data of another Flow Element, and a "+
+					"member of a parallel group writes only its own Element "+
+					"Data. Add it after the group", nil)
+			}
 			seen := make(map[string]struct{})
 			for _, c := range group.Children() {
 				if _, dup := seen[c.DataKey()]; dup {
@@ -273,10 +280,32 @@ func runsLastWithin(group childLister) (RunsLast, FlowElement) {
 	return nil, nil
 }
 
+// sharerWithin gives the first member of group, at any depth, that writes
+// the Element Data of another Flow Element.
+func sharerWithin(group childLister) FlowElement {
+	for _, c := range group.Children() {
+		if _, ok := c.(ElementDataSharer); ok {
+			return c
+		}
+		if inner, ok := c.(childLister); ok {
+			if s := sharerWithin(inner); s != nil {
+				return s
+			}
+		}
+	}
+	return nil
+}
+
 // writtenKeys gives the keys, in lower case, of the Element Data e writes,
-// being its own and those of the members of a group.
+// being its own, those of other Flow Elements it shares, and those of the
+// members of a group.
 func writtenKeys(e FlowElement) []string {
 	keys := []string{lower(e.DataKey())}
+	if s, ok := e.(ElementDataSharer); ok {
+		for _, k := range s.SharedDataKeys() {
+			keys = append(keys, lower(k))
+		}
+	}
 	if group, ok := e.(childLister); ok {
 		for _, c := range group.Children() {
 			keys = append(keys, writtenKeys(c)...)

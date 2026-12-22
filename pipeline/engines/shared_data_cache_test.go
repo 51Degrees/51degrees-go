@@ -55,6 +55,23 @@ func (w *sharingWriter) Process(fd core.FlowData) error {
 	return nil
 }
 
+// keySharer has a key of its own and writes the Element Data a counting
+// engine adds, as a core.ElementDataSharer.
+type keySharer struct{ *core.BaseElement }
+
+func newKeySharer() *keySharer {
+	return &keySharer{core.NewBaseElement("sharer", nil, nil)}
+}
+
+func (k *keySharer) SharedDataKeys() []string { return []string{"counter"} }
+
+func (k *keySharer) Process(fd core.FlowData) error {
+	if d, err := fd.Get("counter"); err == nil {
+		d.Set("written", true)
+	}
+	return nil
+}
+
 // ownKeyElement is a Flow Element with a key of its own.
 type ownKeyElement struct{ *core.BaseElement }
 
@@ -81,6 +98,10 @@ func TestAnEngineWithACacheIsRefusedWhereItsDataIsShared(t *testing.T) {
 		{"before it", func(e *countingEngine) *core.PipelineBuilder {
 			return core.NewPipelineBuilder().AddFlowElement(newSharingWriter()).
 				AddFlowElement(e)
+		}},
+		{"writing it under a key of its own", func(e *countingEngine) *core.PipelineBuilder {
+			return core.NewPipelineBuilder().AddFlowElement(e).
+				AddFlowElement(newKeySharer())
 		}},
 		{"in a parallel group after it", func(e *countingEngine) *core.PipelineBuilder {
 			return core.NewPipelineBuilder().AddFlowElement(e).AddParallel(

@@ -68,6 +68,22 @@ type FlowElement interface {
 	Close() error
 }
 
+// ElementDataSharer is a Flow Element that writes named Properties of Element
+// Data another Flow Element provides, as its own specification says, such as
+// the Agent Signature Element, which writes IsCrawler into the Element Data
+// of Device Detection. The Pipeline opens that Element Data for writing while
+// the Flow Element processes, as it does the Flow Element's own. Such a Flow
+// Element runs after the one that provides the Element Data and outside any
+// parallel group, because a member of a group writes only its own Element
+// Data, so Build refuses one in a group. An Engine with a cache is refused in
+// a Pipeline where such a Flow Element writes its Element Data.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/features/thread-safety.md?plain=1#L145-L155
+type ElementDataSharer interface {
+	// SharedDataKeys gives the keys of the Element Data of other Flow
+	// Elements that this Flow Element writes.
+	SharedDataKeys() []string
+}
+
 // BaseElement supplies the boilerplate behavior shared by all Flow Elements:
 // the data key, evidence filter, property metadata, logger, and Pipeline
 // tracking. Concrete elements embed it by pointer and implement Process.
