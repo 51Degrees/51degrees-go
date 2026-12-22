@@ -39,8 +39,8 @@ import (
 // Detection, then one for IP Intelligence, then the Element, then the
 // Derived Property Element running the built-in Human Confidence script, and
 // every request sends a desktop Chrome User-Agent.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L224-L303
-// and https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/automated-testing.md?plain=1#L367-L389
+// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L220-L306
+// and https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/automated-testing.md?plain=1#L367-L401
 
 // desktopChrome is a User-Agent Device Detection reads as no crawler's.
 const desktopChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
@@ -497,6 +497,56 @@ func TestOnlyATaggedInnerListCounts(t *testing.T) {
 			want := map[string]string{"true": "Low", "false": "High"}[c.isCrawler]
 			if got := humanConfidence(t, fd); got != want {
 				t.Errorf("HumanConfidence is %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// "Where Device Detection comes after the Element, the Element SHOULD write
+// one warning when the Pipeline is built, saying so. The Pipeline is still
+// built, and the Element still gives its own Properties."
+// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L299-L306
+func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		after    bool
+		warnings int
+	}{
+		{"Device Detection before", false, 0},
+		{"Device Detection after", true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := &strings.Builder{}
+			e, err := NewBuilder().SetLogger(logTo(log)).SetHTTPClient(&http.Client{
+				Transport: newFakeTransport().with(testDirectoryURL,
+					directoryResponse(testDirectory("")))}).
+				setClock(func() time.Time { return testNow }).Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			device := newStandIn(DeviceDataKey, deviceValues())
+			b := core.NewPipelineBuilder().SetLogger(logTo(log))
+			if c.after {
+				b.AddFlowElement(e).AddFlowElement(device)
+			} else {
+				b.AddFlowElement(device).AddFlowElement(e)
+			}
+			p, err := b.Build()
+			if err != nil {
+				t.Fatalf("the Pipeline was not built: %v", err)
+			}
+			defer p.Close()
+			if got := strings.Count(log.String(), "added before Device Detection"); got != c.warnings {
+				t.Errorf("%d warnings, want %d. The log is:\n%s", got, c.warnings, log)
+			}
+			fd := p.CreateFlowData()
+			defer fd.Close()
+			fd.AddEvidenceMap(signedRequest(newSigner()))
+			if err := fd.Process(); err != nil {
+				t.Fatal(err)
+			}
+			if got := statusOf(t, fd); got != StatusVerified {
+				t.Errorf("the request is %s, want Verified", got)
 			}
 		})
 	}
