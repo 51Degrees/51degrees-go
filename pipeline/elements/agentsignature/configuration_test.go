@@ -33,7 +33,7 @@ import (
 // "Every option except the HTTP client MUST also be settable from a Pipeline
 // configuration file, so that the Element can be added by name without
 // writing code."
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L768-L771
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L796-L799
 func TestEveryOptionCanBeSetFromAConfiguration(t *testing.T) {
 	registry := core.NewBuilderRegistry()
 	registry.Register(BuilderName, NewFromConfiguration)
