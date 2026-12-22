@@ -549,47 +549,93 @@ func signedWithInputOf(t *testing.T, length int) map[string]any {
 	return evidence
 }
 
-// A signature header of a megabyte is read and answered within a second,
-// both where it verifies and where it is a megabyte of parameters, each name
-// new, which would take tens of seconds if each parameter were compared with
-// every earlier one.
-func TestALargeSignatureHeaderIsAnsweredQuickly(t *testing.T) {
-	h := withTestKey(t)
-	started := time.Now()
-	wantOutcome(t, h.process(t, signedWithInputOf(t, 1<<20)), StatusVerified, ReasonVerified)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Errorf("a signed Signature-Input of a megabyte took %v", elapsed)
+// The sizes the growth tests compare. The larger is eight times the
+// smaller, so work in proportion to the size takes about eight times as long
+// and work in proportion to its square about sixty-four times.
+const (
+	smallHeaderBytes = 128 * 1024
+	largeHeaderBytes = 8 * smallHeaderBytes
+	// maximumGrowth is the most the larger may take, as a multiple of the
+	// smaller, which is three times what linear work gives, to leave room
+	// for the noise of a shared runner, and a third of what quadratic
+	// work gives.
+	maximumGrowth = 24
+	// growthRuns is how many times each size is timed, the fastest counting,
+	// so that a pause for garbage collection in one run is not counted.
+	growthRuns = 3
+)
+
+// fastest gives the shortest time f takes over growthRuns runs.
+func fastest(f func()) time.Duration {
+	var best time.Duration
+	for i := 0; i < growthRuns; i++ {
+		started := time.Now()
+		f()
+		if elapsed := time.Since(started); i == 0 || elapsed < best {
+			best = elapsed
+		}
 	}
-	huge := newSigner().signRequest().evidence("header")
-	var b strings.Builder
-	b.WriteString(huge["header.signature-input"].(string))
-	for i := 0; b.Len() < 1<<20; i++ {
-		fmt.Fprintf(&b, ";p%d", i)
-	}
-	huge["header.signature-input"] = b.String()
-	started = time.Now()
-	wantOutcome(t, h.process(t, huge), StatusInvalid, ReasonSignatureMismatch)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Errorf("a Signature-Input of a megabyte of parameters took %v", elapsed)
+	return best
+}
+
+// wantLinearGrowth fails t unless run takes at most maximumGrowth times as
+// long for largeHeaderBytes as for smallHeaderBytes, and logs both times.
+func wantLinearGrowth(t *testing.T, run func(size int)) {
+	t.Helper()
+	small := fastest(func() { run(smallHeaderBytes) })
+	large := fastest(func() { run(largeHeaderBytes) })
+	growth := float64(large) / float64(small)
+	t.Logf("%d bytes took %v and %d bytes took %v, %.1f times as long",
+		smallHeaderBytes, small, largeHeaderBytes, large, growth)
+	if growth > maximumGrowth {
+		t.Errorf("eight times the header took %.1f times as long, more than %d",
+			growth, maximumGrowth)
 	}
 }
 
-// Parameters are read in time in proportion to their number, so a megabyte
-// of parameters is read quickly.
-func TestParametersAreReadInLinearTime(t *testing.T) {
+// parameterHeader gives a Signature-Input of at least size bytes, being the
+// test signature's input followed by parameters each with a new name.
+func parameterHeader(size int) string {
 	var b strings.Builder
-	b.WriteString(`sig1=("@authority")`)
-	for i := 0; b.Len() < 1<<20; i++ {
+	b.WriteString(newSigner().signRequest().input)
+	for i := 0; b.Len() < size; i++ {
 		fmt.Fprintf(&b, ";p%d", i)
 	}
-	started := time.Now()
-	d, ok := parseDictionary(b.String())
+	return b.String()
+}
+
+// A long signature header is answered in time in proportion to its length,
+// both where it verifies and where it is made of parameters, each name new,
+// which would take time in proportion to the square of its length if each
+// parameter were compared with every earlier one.
+func TestALargeSignatureHeaderIsAnsweredInLinearTime(t *testing.T) {
+	h := withTestKey(t)
+	wantOutcome(t, h.process(t, signedWithInputOf(t, largeHeaderBytes)),
+		StatusVerified, ReasonVerified)
+	wantLinearGrowth(t, func(size int) {
+		h.process(t, signedWithInputOf(t, size))
+	})
+	evidence := newSigner().signRequest().evidence("header")
+	evidence["header.signature-input"] = parameterHeader(largeHeaderBytes)
+	wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonSignatureMismatch)
+	wantLinearGrowth(t, func(size int) {
+		evidence["header.signature-input"] = parameterHeader(size)
+		h.process(t, evidence)
+	})
+}
+
+// Parameters are read in time in proportion to their number.
+func TestParametersAreReadInLinearTime(t *testing.T) {
+	d, ok := parseDictionary(parameterHeader(largeHeaderBytes))
 	if !ok || len(d.get("sig1").parameters) < 100_000 {
 		t.Fatal("the header was not read")
 	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Errorf("reading a megabyte of parameters took %v", elapsed)
-	}
+	wantLinearGrowth(t, func(size int) {
+		header := parameterHeader(size)
+		if _, ok := parseDictionary(header); !ok {
+			t.Fatal("the header was not read")
+		}
+	})
 }
 
 // The Element's own client has a transport of its own, which reads at most
