@@ -34,6 +34,16 @@ import (
 	"strings"
 )
 
+// maximumRSAModulusBits is the largest RSA key the Element verifies with.
+// The key is chosen by whoever holds the key directory, and the time a check
+// takes grows with the key, so a larger key counts as one that cannot be
+// read. The Rust package's verifier accepts RSA keys up to the same size.
+const maximumRSAModulusBits = 8192
+
+// verifyPSS checks an RSA-PSS signature. The tests replace it to see whether
+// a key reached the check at all.
+var verifyPSS = rsa.VerifyPSS
+
 // keyCoordinateBytes is the length of an Ed25519 public key, and of each
 // P-256 coordinate and each half of a P-256 signature.
 const keyCoordinateBytes = 32
@@ -158,9 +168,13 @@ func verifyRSAPSS(k *jsonWebKey, message, signature []byte) bool {
 	if !exponent.IsInt64() || exponent.Int64() < 2 {
 		return false
 	}
-	public := &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(exponent.Int64())}
+	modulus := new(big.Int).SetBytes(n)
+	if modulus.BitLen() > maximumRSAModulusBits {
+		return false
+	}
+	public := &rsa.PublicKey{N: modulus, E: int(exponent.Int64())}
 	digest := sha512.Sum512(message)
-	return rsa.VerifyPSS(public, crypto.SHA512, digest[:], signature,
+	return verifyPSS(public, crypto.SHA512, digest[:], signature,
 		&rsa.PSSOptions{SaltLength: sha512.Size, Hash: crypto.SHA512}) == nil
 }
 
