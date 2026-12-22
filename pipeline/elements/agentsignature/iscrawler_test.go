@@ -1,0 +1,441 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+package agentsignature
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/derivedproperty"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+)
+
+// "Where the request carries a Web Bot Auth signature, the Element sets
+// IsCrawler to true, with a value, in the device Element Data, whatever
+// Device Detection set it to." The Pipeline is a stand-in for Device
+// Detection, then one for IP Intelligence, then the Element, then the
+// Derived Property Element running the built-in Human Confidence script, and
+// every request sends a desktop Chrome User-Agent.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L224-L303
+// and https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/automated-testing.md?plain=1#L367-L389
+
+// desktopChrome is a User-Agent Device Detection reads as no crawler's.
+const desktopChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+
+// deviceValues are what the Device Detection stand-in gives, in the form the
+// Device Detection engines give them, with every check of the Human
+// Confidence script passing, so a request is High unless it is a crawler's.
+func deviceValues() map[string]any {
+	text := engines.NewAspectPropertyValue[string]
+	return map[string]any{
+		"IsCrawler":          text("false"),
+		"HasWebDriver":       text("false"),
+		"IsHeadless":         text("false"),
+		"IsVisible":          text("true"),
+		"BrowserReleaseYear": text("2026"),
+		"BrowserReleaseAge":  text("1"),
+		"BrowserPreviewYear": text("2026"),
+		"BrowserPreviewAge":  text("2"),
+	}
+}
+
+// standIn adds Aspect Data under its key holding fixed values, in place of
+// an engine that needs a data file.
+type standIn struct {
+	*core.BaseElement
+	values map[string]any
+}
+
+func newStandIn(key string, values map[string]any) *standIn {
+	s := &standIn{BaseElement: core.NewBaseElement(key, nil, nil), values: values}
+	var props []core.PropertyMetadata
+	for name := range values {
+		props = append(props, core.PropertyMetadata{Name: name, Element: s, Available: true})
+	}
+	s.SetProperties(props)
+	return s
+}
+
+func (s *standIn) Process(fd core.FlowData) error {
+	d := fd.GetOrAdd(s.DataKey(), func(core.FlowData) core.ElementData {
+		return engines.NewBaseAspectData()
+	})
+	for name, value := range s.values {
+		d.Set(name, value)
+	}
+	return nil
+}
+
+// crawlerFixture is the Pipeline of the tests, with the directory of the test
+// key served as the outcome under test needs it.
+type crawlerFixture struct {
+	pipeline core.Pipeline
+	hold     chan struct{}
+}
+
+type outcomeUnderTest string
+
+const (
+	invalid    outcomeUnderTest = StatusInvalid
+	unverified outcomeUnderTest = StatusUnverified
+	timedOut   outcomeUnderTest = StatusTimeout
+	verified   outcomeUnderTest = StatusVerified
+)
+
+type fixtureOptions struct {
+	withoutElement bool
+	withoutSources bool
+	trustForwarded bool
+}
+
+func newCrawlerFixture(t *testing.T, outcome outcomeUnderTest, o fixtureOptions) *crawlerFixture {
+	t.Helper()
+	f := &crawlerFixture{}
+	transport := newFakeTransport()
+	switch outcome {
+	case unverified:
+		transport.with(testDirectoryURL, &fakeResponse{status: http.StatusInternalServerError})
+	case timedOut:
+		f.hold = make(chan struct{})
+		r := directoryResponse(testDirectory(""))
+		r.hold = f.hold
+		transport.with(testDirectoryURL, r)
+		t.Cleanup(func() { close(f.hold) })
+	default:
+		transport.with(testDirectoryURL, directoryResponse(testDirectory("")))
+	}
+	b := core.NewPipelineBuilder().SetLogger(logTo(&strings.Builder{}))
+	if !o.withoutSources {
+		b.AddFlowElement(newStandIn(DeviceDataKey, deviceValues())).
+			AddFlowElement(newStandIn("ip", map[string]any{
+				"HumanProbability": engines.NewAspectPropertyValue("9"),
+				"ConnectionType":   engines.NewAspectPropertyValue("Broadband"),
+			}))
+	}
+	if !o.withoutElement {
+		budget := 5 * time.Second
+		if outcome == timedOut {
+			budget = 200 * time.Millisecond
+		}
+		e, err := NewBuilder().SetHTTPClient(&http.Client{Transport: transport}).
+			setClock(func() time.Time { return testNow }).SetWaitBudget(budget).
+			SetTrustForwardedEvidence(o.trustForwarded).
+			SetLogger(logTo(&strings.Builder{})).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.AddFlowElement(e)
+	}
+	if !o.withoutSources {
+		d, err := derivedproperty.NewBuilder().
+			AddBuiltInScript(derivedproperty.HumanConfidence).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.AddFlowElement(d)
+	}
+	p, err := b.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	f.pipeline = p
+	return f
+}
+
+func (f *crawlerFixture) process(t *testing.T, evidence map[string]any) core.FlowData {
+	t.Helper()
+	fd := f.pipeline.CreateFlowData()
+	t.Cleanup(func() { fd.Close() })
+	fd.AddEvidenceMap(evidence)
+	if err := fd.Process(); err != nil {
+		t.Fatal(err)
+	}
+	return fd
+}
+
+// plain is the Evidence of a desktop Chrome request with no signature.
+func plain() map[string]any {
+	return map[string]any{"header.user-agent": desktopChrome,
+		"header.host": "example.com", "header.protocol": "https"}
+}
+
+// signedRequest is plain with the signature s makes.
+func signedRequest(s *signer) map[string]any {
+	return merged(plain(), s.signRequest().evidence("header"))
+}
+
+// isCrawler gives the IsCrawler value in the device Element Data.
+func isCrawler(t *testing.T, fd core.FlowData) string {
+	t.Helper()
+	d, err := fd.Get(DeviceDataKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := d.Get(PropertyIsCrawler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := raw.(engines.AspectPropertyValue[string])
+	if !ok {
+		t.Fatalf("IsCrawler is a %T, want the text Device Detection gives", raw)
+	}
+	text, err := v.Value()
+	if err != nil {
+		t.Fatalf("IsCrawler has no value: %v", err)
+	}
+	return text
+}
+
+// humanConfidence gives the HumanConfidence value.
+func humanConfidence(t *testing.T, fd core.FlowData) string {
+	t.Helper()
+	d, err := fd.Get(derivedproperty.DataKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := d.Get("HumanConfidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := raw.(engines.PropertyValueAccessor)
+	if !ok || !v.HasValue() {
+		t.Fatalf("HumanConfidence has no value: %v", raw)
+	}
+	return v.AsInterface().(string)
+}
+
+// statusOf gives the AgentSignature status.
+func statusOf(t *testing.T, fd core.FlowData) string {
+	t.Helper()
+	d, err := core.Get[*Data](fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, _ := outcomeOf(t, d)
+	return status
+}
+
+// A desktop Chrome request with a Web Bot Auth signature is a crawler's, and
+// Human Confidence gives Low, whatever the outcome of checking it.
+func TestASignedDesktopChromeIsACrawlerAndLow(t *testing.T) {
+	for _, outcome := range []outcomeUnderTest{invalid, unverified, timedOut, verified} {
+		t.Run(string(outcome), func(t *testing.T) {
+			f := newCrawlerFixture(t, outcome, fixtureOptions{})
+			s := newSigner()
+			if outcome == invalid {
+				s.expires = ptr[int64](testCreated + 10)
+			}
+			fd := f.process(t, signedRequest(s))
+			if got := statusOf(t, fd); got != string(outcome) {
+				t.Fatalf("the request reached %s, want %s", got, outcome)
+			}
+			if got := isCrawler(t, fd); got != "true" {
+				t.Errorf("IsCrawler is %s, want true", got)
+			}
+			if got := humanConfidence(t, fd); got != "Low" {
+				t.Errorf("HumanConfidence is %s, want Low", got)
+			}
+		})
+	}
+}
+
+// wantUnchanged fails t unless every device value is the one the stand-in
+// added.
+func wantUnchanged(t *testing.T, fd core.FlowData) {
+	t.Helper()
+	d, err := fd.Get(DeviceDataKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range deviceValues() {
+		if got, err := d.Get(name); err != nil || got != want {
+			t.Errorf("%s is %v (%v), want %v as Device Detection added it", name, got, err, want)
+		}
+	}
+}
+
+// A request with no signature is left as Device Detection found it, with the
+// Human Confidence a Pipeline without the Element gives.
+func TestAnUnsignedDesktopChromeIsUnchanged(t *testing.T) {
+	with := newCrawlerFixture(t, verified, fixtureOptions{})
+	without := newCrawlerFixture(t, verified, fixtureOptions{withoutElement: true})
+	fd := with.process(t, plain())
+	if got := statusOf(t, fd); got != StatusAbsent {
+		t.Errorf("the request is %s, want Absent", got)
+	}
+	wantUnchanged(t, fd)
+	reference := humanConfidence(t, without.process(t, plain()))
+	if reference != "High" {
+		t.Errorf("HumanConfidence without the Element is %s, want High", reference)
+	}
+	if got := humanConfidence(t, fd); got != reference {
+		t.Errorf("HumanConfidence is %s, want %s as without the Element", got, reference)
+	}
+}
+
+// Requests that do not carry a Web Bot Auth signature leave IsCrawler as
+// Device Detection found it.
+func TestARequestWithNoWebBotAuthSignatureIsUnchanged(t *testing.T) {
+	good := newSigner().signRequest()
+	for name, evidence := range map[string]func() map[string]any{
+		"Signature alone": func() map[string]any {
+			return merged(plain(), map[string]any{"header.signature": good.signature})
+		},
+		"Signature-Input alone": func() map[string]any {
+			return merged(plain(), map[string]any{"header.signature-input": good.input})
+		},
+		"Signature-Agent alone": func() map[string]any {
+			return merged(plain(), map[string]any{"header.signature-agent": good.agent})
+		},
+		"another tag": func() map[string]any {
+			s := newSigner()
+			s.tag = ptr("other")
+			return signedRequest(s)
+		},
+		"no tag": func() map[string]any {
+			s := newSigner()
+			s.tag = nil
+			return signedRequest(s)
+		},
+		"an unreadable Signature-Input": func() map[string]any {
+			return merged(signedRequest(newSigner()),
+				map[string]any{"header.signature-input": good.input + ",("})
+		},
+		"an unreadable Signature": func() map[string]any {
+			return merged(signedRequest(newSigner()),
+				map[string]any{"header.signature": good.signature + ",("})
+		},
+		"a tagged label not in Signature": func() map[string]any {
+			return merged(signedRequest(newSigner()), map[string]any{
+				"header.signature": strings.Replace(good.signature, "sig1=", "sig2=", 1)})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCrawlerFixture(t, verified, fixtureOptions{})
+			fd := f.process(t, evidence())
+			wantUnchanged(t, fd)
+			if got := humanConfidence(t, fd); got != "High" {
+				t.Errorf("HumanConfidence is %s, want High", got)
+			}
+		})
+	}
+}
+
+// A Web Bot Auth signature with a Signature-Agent header that cannot be read
+// is still a crawler's.
+func TestAnUnreadableSignatureAgentIsACrawler(t *testing.T) {
+	f := newCrawlerFixture(t, verified, fixtureOptions{})
+	fd := f.process(t, merged(signedRequest(newSigner()),
+		map[string]any{"header.signature-agent": "("}))
+	if got := statusOf(t, fd); got != StatusInvalid {
+		t.Errorf("the request is %s, want Invalid", got)
+	}
+	if got := isCrawler(t, fd); got != "true" {
+		t.Errorf("IsCrawler is %s, want true", got)
+	}
+	if got := humanConfidence(t, fd); got != "Low" {
+		t.Errorf("HumanConfidence is %s, want Low", got)
+	}
+}
+
+// Where forwarded Evidence is trusted, a signature under the query keys is a
+// crawler's.
+func TestAForwardedSignatureIsACrawler(t *testing.T) {
+	f := newCrawlerFixture(t, verified, fixtureOptions{trustForwarded: true})
+	fd := f.process(t, merged(map[string]any{"header.user-agent": desktopChrome},
+		newSigner().signRequest().evidence("query")))
+	if got := statusOf(t, fd); got != StatusVerified {
+		t.Errorf("the request is %s, want Verified", got)
+	}
+	if got := isCrawler(t, fd); got != "true" {
+		t.Errorf("IsCrawler is %s, want true", got)
+	}
+}
+
+// In a Pipeline with no Device Detection, the Element adds no error and
+// reports its own Properties as it does with one.
+func TestNoDeviceDetectionIsNoError(t *testing.T) {
+	f := newCrawlerFixture(t, verified, fixtureOptions{withoutSources: true})
+	fd := f.process(t, signedRequest(newSigner()))
+	if fd.HasErrors() {
+		t.Errorf("processing gave the errors %v", fd.Errors())
+	}
+	if _, err := fd.Get(DeviceDataKey); err == nil {
+		t.Error("the Flow Data holds device Element Data")
+	}
+	if got := statusOf(t, fd); got != StatusVerified {
+		t.Errorf("the request is %s, want Verified", got)
+	}
+}
+
+// The Element writes the device Element Data it shares while it processes,
+// as the Flow Element that provides it does, so no late write is logged.
+func TestTheDeviceDataIsWrittenWhileTheElementProcesses(t *testing.T) {
+	log := &strings.Builder{}
+	e, err := NewBuilder().SetHTTPClient(&http.Client{Transport: newFakeTransport().
+		with(testDirectoryURL, directoryResponse(testDirectory("")))}).
+		setClock(func() time.Time { return testNow }).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := core.NewPipelineBuilder().SetLogger(logTo(log)).
+		AddFlowElement(newStandIn(DeviceDataKey, deviceValues())).AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	defer fd.Close()
+	fd.AddEvidenceMap(signedRequest(newSigner()))
+	if err := fd.Process(); err != nil {
+		t.Fatal(err)
+	}
+	if got := isCrawler(t, fd); got != "true" {
+		t.Errorf("IsCrawler is %s, want true", got)
+	}
+	if strings.Contains(log.String(), "after the Flow Elements that write it finished") {
+		t.Errorf("a late write was logged:\n%s", log)
+	}
+}
+
+// The Element writes another Flow Element's Element Data, so a Pipeline that
+// puts it in a parallel group is refused.
+func TestTheElementIsRefusedInAParallelGroup(t *testing.T) {
+	e, err := NewBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	p, err := core.NewPipelineBuilder().SetLogger(logTo(&strings.Builder{})).
+		AddFlowElement(newStandIn(DeviceDataKey, deviceValues())).
+		AddParallel(e, newStandIn("ip", nil)).Build()
+	if err == nil {
+		p.Close()
+		t.Fatal("the Pipeline was built")
+	}
+}
