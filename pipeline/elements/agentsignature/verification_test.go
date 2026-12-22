@@ -549,22 +549,17 @@ func signedWithInputOf(t *testing.T, length int) map[string]any {
 	return evidence
 }
 
-// A signature header longer than MaximumHeaderBytes is unreadable, and is
-// refused without being read, and one at the limit is read.
-func TestASignatureHeaderOverTheLimitIsUnreadable(t *testing.T) {
+// A signature header of a megabyte is read and answered within a second,
+// both where it verifies and where it is a megabyte of parameters, each name
+// new, which would take tens of seconds if each parameter were compared with
+// every earlier one.
+func TestALargeSignatureHeaderIsAnsweredQuickly(t *testing.T) {
 	h := withTestKey(t)
-	wantOutcome(t, h.process(t, signedWithInputOf(t, MaximumHeaderBytes)),
-		StatusVerified, ReasonVerified)
-	wantOutcome(t, h.process(t, signedWithInputOf(t, MaximumHeaderBytes+1)),
-		StatusInvalid, ReasonMalformed)
-	agent := newSigner().signRequest().evidence("header")
-	// The extra member is a valid agent, so only its length makes the
-	// header unreadable.
-	agent["header.signature-agent"] = `agent1="` + testAgent + `", a="https://` +
-		strings.Repeat("x", MaximumHeaderBytes) + `.test"`
-	wantOutcome(t, h.process(t, agent), StatusInvalid, ReasonMalformed)
-	// A header of a megabyte of parameters, each name new, would take tens
-	// of seconds if each parameter were compared with every earlier one.
+	started := time.Now()
+	wantOutcome(t, h.process(t, signedWithInputOf(t, 1<<20)), StatusVerified, ReasonVerified)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("a signed Signature-Input of a megabyte took %v", elapsed)
+	}
 	huge := newSigner().signRequest().evidence("header")
 	var b strings.Builder
 	b.WriteString(huge["header.signature-input"].(string))
@@ -572,15 +567,15 @@ func TestASignatureHeaderOverTheLimitIsUnreadable(t *testing.T) {
 		fmt.Fprintf(&b, ";p%d", i)
 	}
 	huge["header.signature-input"] = b.String()
-	started := time.Now()
-	wantOutcome(t, h.process(t, huge), StatusInvalid, ReasonMalformed)
+	started = time.Now()
+	wantOutcome(t, h.process(t, huge), StatusInvalid, ReasonSignatureMismatch)
 	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Errorf("a header of a megabyte took %v to refuse", elapsed)
+		t.Errorf("a Signature-Input of a megabyte of parameters took %v", elapsed)
 	}
 }
 
-// Parameters are read in time in proportion to their number, so a header at
-// the limit made of parameters is read quickly.
+// Parameters are read in time in proportion to their number, so a megabyte
+// of parameters is read quickly.
 func TestParametersAreReadInLinearTime(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(`sig1=("@authority")`)

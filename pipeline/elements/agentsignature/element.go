@@ -372,8 +372,7 @@ func evidenceText(evidence core.Evidence, key string) (string, bool) {
 func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader string,
 	hasSignature bool, inputHeader string, hasInput bool) (*outcome, bool) {
 	o := &outcome{missing: noValueNotSent}
-	if !hasSignature || !hasInput || len(signatureHeader) > MaximumHeaderBytes ||
-		len(inputHeader) > MaximumHeaderBytes {
+	if !hasSignature || !hasInput {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
 	input, ok := parseDictionary(inputHeader)
@@ -391,9 +390,6 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 	}
 	var agents []signatureAgent
 	if header, ok := evidenceText(evidence, src.agent); ok {
-		if len(header) > MaximumHeaderBytes {
-			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
-		}
 		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
 			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
