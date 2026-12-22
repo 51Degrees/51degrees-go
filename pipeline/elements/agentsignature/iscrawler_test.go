@@ -507,11 +507,12 @@ func TestOnlyATaggedInnerListCounts(t *testing.T) {
 func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 	for _, c := range []struct {
 		name     string
-		after    bool
+		order    string
 		warnings int
 	}{
-		{"Device Detection before", false, 0},
-		{"Device Detection after", true, 1},
+		{"Device Detection before", "before", 0},
+		{"Device Detection after", "after", 1},
+		{"Device Detection in a parallel group after", "group after", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log := &strings.Builder{}
@@ -524,10 +525,13 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 			}
 			device := newStandIn(DeviceDataKey, deviceValues())
 			b := core.NewPipelineBuilder().SetLogger(logTo(log))
-			if c.after {
-				b.AddFlowElement(e).AddFlowElement(device)
-			} else {
+			switch c.order {
+			case "before":
 				b.AddFlowElement(device).AddFlowElement(e)
+			case "after":
+				b.AddFlowElement(e).AddFlowElement(device)
+			default:
+				b.AddFlowElement(e).AddParallel(device, newStandIn("ip", nil))
 			}
 			p, err := b.Build()
 			if err != nil {

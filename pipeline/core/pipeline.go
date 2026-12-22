@@ -63,7 +63,8 @@ type Pipeline interface {
 type pipeline struct {
 	elements []FlowElement
 	// writes gives, for each element, the keys in lower case of the Element
-	// Data it writes, being its own and those of a group's members.
+	// Data it writes, being its own, those of other elements it shares as an
+	// ElementDataSharer, and those of a group's members.
 	writes                    [][]string
 	logger                    *slog.Logger
 	concurrent                bool
