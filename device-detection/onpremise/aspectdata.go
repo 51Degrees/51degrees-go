@@ -143,7 +143,10 @@ func (d *DeviceData) Get(propertyName string) (any, error) {
 		return value, nil
 	}
 	if d.set {
-		if value, err := d.BaseAspectData.Get(propertyName); err == nil {
+		// The values Set stored are read directly, because the Aspect Data's
+		// own Get works out why a Property is missing, which a Property the
+		// native results hold never is.
+		if value, err := d.BaseAspectData.BaseElementData.Get(propertyName); err == nil {
 			return value, nil
 		}
 	}
