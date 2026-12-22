@@ -94,6 +94,9 @@ type DeviceData struct {
 	indexOf func(name string) int
 	kinds   map[string]propertyKind
 	read    map[string]any
+	// set is true once Set has stored a value, which Get then gives in
+	// place of the native results.
+	set bool
 }
 
 // ProcessData detects the device from the evidence, as Process does, and
@@ -123,10 +126,11 @@ func (e *Engine) newDeviceData(results deviceResults) *DeviceData {
 	}
 }
 
-// Get returns the value of a Property by its name, in any case. A Property of
-// the data file, or a match metric Property, is read from the native results
-// when it is requested, and kept. Any other name is looked up in the values
-// Set has stored, and gives an error when it is not there. A Property of the
+// Get returns the value of a Property by its name, in any case. A value Set
+// has stored is given first, whatever the native results hold. Otherwise a
+// Property of the data file, or a match metric Property, is read from the
+// native results when it is requested, and kept, and any other name gives an
+// error. A Property of the
 // engine read after Close or Free gives ErrDataFreed. Once the Flow Data that
 // held the DeviceData is closed, every read gives ErrDataFreed, including the
 // values already read and those Set stored.
@@ -137,6 +141,11 @@ func (d *DeviceData) Get(propertyName string) (any, error) {
 	key := strings.ToLower(propertyName)
 	if value, ok := d.read[key]; ok {
 		return value, nil
+	}
+	if d.set {
+		if value, err := d.BaseAspectData.Get(propertyName); err == nil {
+			return value, nil
+		}
 	}
 	index := d.indexOf(propertyName)
 	if index < 0 && !isMatchMetric(key) {
@@ -155,10 +164,24 @@ func (d *DeviceData) Get(propertyName string) (any, error) {
 	return value, nil
 }
 
+// Set stores a value for a Property, which Get and AsMap then give in place of
+// the value the native results hold, so that a Flow Element that writes a
+// named Property of the Device Detection Element Data after the engine, as
+// the Agent Signature Element writes IsCrawler, is read by every Flow
+// Element after it.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L270-L281
+func (d *DeviceData) Set(propertyName string, value any) {
+	d.BaseAspectData.Set(propertyName, value)
+	delete(d.read, strings.ToLower(propertyName))
+	d.set = true
+}
+
 // AsMap returns the values Set has stored with every Property of the data
 // file the engine was made with and every match metric Property, each under
 // its name in lower case as Get gives it, reading from the native results
-// any not yet read. After Close or Free, those not yet read are left out.
+// any not yet read. A value Set has stored is given in place of the value
+// the native results hold. After Close or Free, those not yet read are left
+// out.
 // Once the Flow Data that held the DeviceData is closed, it panics with an
 // error that wraps core.ErrElementDataClosed.
 func (d *DeviceData) AsMap() map[string]any {
