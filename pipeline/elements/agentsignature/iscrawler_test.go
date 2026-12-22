@@ -439,3 +439,48 @@ func TestTheElementIsRefusedInAParallelGroup(t *testing.T) {
 		t.Fatal("the Pipeline was built")
 	}
 }
+
+// "A signature is tagged web-bot-auth only when a member of Signature-Input
+// has a value that is an Inner List with the parameter tag="web-bot-auth"
+// among its parameters, and a member of Signature has the same label." So a
+// bare item with the tag doesn't count, and a tagged Inner List counts
+// whatever the Signature member under its label holds, and whatever other
+// members the headers hold.
+// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L273
+// and https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/automated-testing.md?plain=1#L383-L387
+// and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
+func TestOnlyATaggedInnerListCounts(t *testing.T) {
+	good := newSigner().signRequest()
+	untagged := newSigner()
+	untagged.tag = nil
+	for _, c := range []struct {
+		name      string
+		evidence  map[string]any
+		isCrawler string
+	}{
+		{"a bare item with the tag", map[string]any{
+			"header.signature-input": `sig1=?1;tag="web-bot-auth"`}, "false"},
+		{"an Inner List with the tag", map[string]any{
+			"header.signature-input": good.input}, "true"},
+		{"an Inner List without the tag", map[string]any{
+			"header.signature-input": untagged.signRequest().input}, "false"},
+		{"a Signature member that is not a Byte Sequence", map[string]any{
+			"header.signature": `sig1="not bytes"`}, "true"},
+		{"an extra Signature member with no input", map[string]any{
+			"header.signature": good.signature + ", sig2=:YWJj:"}, "true"},
+		{"an extra Signature-Input member with no signature", map[string]any{
+			"header.signature-input": good.input + `, sig2=("@authority")`}, "true"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCrawlerFixture(t, verified, fixtureOptions{})
+			fd := f.process(t, merged(signedRequest(newSigner()), c.evidence))
+			if got := isCrawler(t, fd); got != c.isCrawler {
+				t.Errorf("IsCrawler is %s, want %s", got, c.isCrawler)
+			}
+			want := map[string]string{"true": "Low", "false": "High"}[c.isCrawler]
+			if got := humanConfidence(t, fd); got != want {
+				t.Errorf("HumanConfidence is %s, want %s", got, want)
+			}
+		})
+	}
+}
