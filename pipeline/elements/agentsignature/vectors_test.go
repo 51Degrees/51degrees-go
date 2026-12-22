@@ -82,8 +82,8 @@ func TestTheRFC9421ExamplesVerify(t *testing.T) {
 			for _, c := range v.Components {
 				values[c.Identifier] = c.Value
 			}
-			base, ok := buildSignatureBase(candidates[0].covered, candidates[0].params, values)
-			if !ok || base != v.SignatureBase {
+			base, built := buildSignatureBase(candidates[0].covered, candidates[0].params, values)
+			if built != baseBuilt || base != v.SignatureBase {
 				t.Fatalf("the signature base is\n%s\nwant\n%s", base, v.SignatureBase)
 			}
 			key, ok := parseKey(v.Key)

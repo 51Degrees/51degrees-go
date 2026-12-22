@@ -33,43 +33,84 @@ type componentResolver interface {
 	resolve(name string, component sfItem) (string, bool)
 }
 
+// maximumSignatureBaseBytes is the longest signature base, in bytes, the
+// Element builds. Each covered component puts the value it names on a line
+// of its own, and identifiers made distinct by their parameters can name the
+// same header many times, so a base could otherwise grow with the square of
+// the header's length. A signature whose base would be longer is not checked.
+const maximumSignatureBaseBytes = 64 * 1024
+
+// baseStatus says whether a signature base was built.
+type baseStatus int
+
+const (
+	// baseBuilt is a base that was built.
+	baseBuilt baseStatus = iota
+	// baseUnavailable is a base with a component that is not a string, is
+	// listed twice, or cannot be rebuilt.
+	baseUnavailable
+	// baseTooLarge is a base longer than maximumSignatureBaseBytes.
+	baseTooLarge
+)
+
 // buildSignatureBase builds the signature base RFC 9421 section 2.5 sets
 // out, being one line for each covered component in the order the signer
-// listed them, then the @signature-params line. It gives false where a
-// component is not a string, is listed twice, or cannot be rebuilt.
-// See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.5
-func buildSignatureBase(components []sfItem, params string, r componentResolver) (string, bool) {
-	var b strings.Builder
+// listed them, then the @signature-params line. Every identifier is checked
+// first, so a component that is not a string or is listed twice stops the
+// signature before any value is read, as RFC 9421 section 2.1 says "each
+// component identifier MUST occur only once". The length of the base is then
+// added up as each value is read, and nothing is built where it would pass
+// maximumSignatureBaseBytes.
+// See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
+// and https://www.rfc-editor.org/rfc/rfc9421.html#section-2.5
+func buildSignatureBase(components []sfItem, params string, r componentResolver) (string, baseStatus) {
+	identifiers := make([]string, len(components))
 	seen := make(map[string]struct{}, len(components))
-	for _, component := range components {
+	for i, component := range components {
 		// RFC 9421 section 2.1 requires every component identifier to be a
 		// string.
-		name, ok := component.asString()
-		if !ok {
-			return "", false
+		if _, ok := component.asString(); !ok {
+			return "", baseUnavailable
 		}
 		// Each identifier is written in its strict serialization, which is
 		// how a compliant signer wrote it whatever spelling the header used.
-		identifier := serializeItem(component)
-		// A component listed twice makes the base ambiguous, which RFC 9421
-		// section 2.5 forbids. Comparing the serialized identifiers catches
-		// two spellings of one identifier as well as two identical ones.
-		if _, dup := seen[identifier]; dup {
-			return "", false
+		// Comparing the serialized identifiers catches two spellings of one
+		// identifier as well as two identical ones, while an identifier with
+		// different parameters is another identifier.
+		identifiers[i] = serializeItem(component)
+		if _, dup := seen[identifiers[i]]; dup {
+			return "", baseUnavailable
 		}
-		seen[identifier] = struct{}{}
+		seen[identifiers[i]] = struct{}{}
+	}
+	paramsLine := `"` + signatureParamsName + `": ` + params
+	size := len(paramsLine)
+	if size > maximumSignatureBaseBytes {
+		return "", baseTooLarge
+	}
+	values := make([]string, len(components))
+	for i, component := range components {
+		name, _ := component.asString()
 		value, ok := r.resolve(name, component)
 		if !ok {
-			return "", false
+			return "", baseUnavailable
 		}
-		b.WriteString(identifier)
+		size += len(identifiers[i]) + len(": ") + len(value) + len("\n")
+		if size > maximumSignatureBaseBytes {
+			return "", baseTooLarge
+		}
+		values[i] = value
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for i := range components {
+		b.WriteString(identifiers[i])
 		b.WriteString(": ")
-		b.WriteString(value)
+		b.WriteString(values[i])
 		b.WriteByte('\n')
 	}
-	b.WriteString(`"` + signatureParamsName + `": `)
-	b.WriteString(params)
-	return b.String(), true
+	b.WriteString(paramsLine)
+	return b.String(), baseBuilt
 }
 
 // buildAuthority gives the @authority value RFC 9421 section 2.2.3

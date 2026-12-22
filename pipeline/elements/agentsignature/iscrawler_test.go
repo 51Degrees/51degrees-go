@@ -23,6 +23,7 @@
 package agentsignature
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -581,5 +582,31 @@ func TestOnlyAByteSequenceIsASignature(t *testing.T) {
 				t.Errorf("HumanConfidence is %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// A signature whose base would pass maximumSignatureBaseBytes is not
+// checked, and reports Invalid with the reason Malformed, as a header that
+// can't be read does. Here each covered component names the whole
+// Signature-Input, made distinct by a parameter of its own, so the base
+// would grow with the square of the header. The request still carries a
+// Web Bot Auth signature, so IsCrawler is set.
+func TestASignatureBaseOverTheLimitIsNotCheckedAndStillCounts(t *testing.T) {
+	s := newSigner()
+	for i := 0; i < 400; i++ {
+		s.extra = append(s.extra, [2]string{fmt.Sprintf(`"signature-input";p%d`, i), "x"})
+	}
+	f := newCrawlerFixture(t, verified, fixtureOptions{})
+	fd := f.process(t, signedRequest(s))
+	d, err := core.Get[*Data](fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, d, StatusInvalid, ReasonMalformed)
+	if got := isCrawler(t, fd); got != "true" {
+		t.Errorf("IsCrawler is %s, want true", got)
+	}
+	if got := humanConfidence(t, fd); got != "Low" {
+		t.Errorf("HumanConfidence is %s, want Low", got)
 	}
 }

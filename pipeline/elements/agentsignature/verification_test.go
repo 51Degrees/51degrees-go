@@ -605,19 +605,24 @@ func parameterHeader(size int) string {
 }
 
 // A long signature header is answered in time in proportion to its length,
-// both where it verifies and where it is made of parameters, each name new,
+// both where it is signed and where it is made of parameters, each name new,
 // which would take time in proportion to the square of its length if each
-// parameter were compared with every earlier one.
+// parameter were compared with every earlier one. Headers this long make a
+// signature base over maximumSignatureBaseBytes, so they report Malformed
+// without a check, and a signed header that keeps its base under the limit
+// verifies.
 func TestALargeSignatureHeaderIsAnsweredInLinearTime(t *testing.T) {
 	h := withTestKey(t)
-	wantOutcome(t, h.process(t, signedWithInputOf(t, largeHeaderBytes)),
+	wantOutcome(t, h.process(t, signedWithInputOf(t, maximumSignatureBaseBytes/2)),
 		StatusVerified, ReasonVerified)
+	wantOutcome(t, h.process(t, signedWithInputOf(t, largeHeaderBytes)),
+		StatusInvalid, ReasonMalformed)
 	wantLinearGrowth(t, func(size int) {
 		h.process(t, signedWithInputOf(t, size))
 	})
 	evidence := newSigner().signRequest().evidence("header")
 	evidence["header.signature-input"] = parameterHeader(largeHeaderBytes)
-	wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonSignatureMismatch)
+	wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonMalformed)
 	wantLinearGrowth(t, func(size int) {
 		evidence["header.signature-input"] = parameterHeader(size)
 		h.process(t, evidence)
