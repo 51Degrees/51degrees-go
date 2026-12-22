@@ -375,6 +375,9 @@ func (p *sfParser) item() (sfItem, bool) {
 
 func (p *sfParser) parameters() ([]sfParameter, bool) {
 	var params []sfParameter
+	// index finds a repeated name in one lookup, so reading the parameters
+	// takes time in proportion to their number.
+	var index map[string]int
 	for p.peek() == ';' {
 		p.pos++
 		p.skipSpaces()
@@ -391,17 +394,15 @@ func (p *sfParser) parameters() ([]sfParameter, bool) {
 		}
 		// RFC 8941 section 4.2.3.2 step 7 overwrites a repeated parameter
 		// in its original position, so the last one written wins.
-		replaced := false
-		for i := range params {
-			if params[i].name == name {
-				params[i].value = value
-				replaced = true
-				break
-			}
+		if index == nil {
+			index = make(map[string]int)
 		}
-		if !replaced {
-			params = append(params, sfParameter{name: name, value: value})
+		if i, ok := index[name]; ok {
+			params[i].value = value
+			continue
 		}
+		index[name] = len(params)
+		params = append(params, sfParameter{name: name, value: value})
 	}
 	return params, true
 }

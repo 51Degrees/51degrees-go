@@ -29,6 +29,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"os"
@@ -527,5 +528,84 @@ func TestElementDataWrittenLate(t *testing.T) {
 	}
 	if !strings.Contains(h.log.String(), "after the Flow Elements that write it finished") {
 		t.Errorf("the late write was not logged. The log is:\n%s", h.log)
+	}
+}
+
+// signedWithInputOf gives a request whose Signature-Input is exactly length
+// bytes, padded with a nonce, signed so that it verifies.
+func signedWithInputOf(t *testing.T, length int) map[string]any {
+	t.Helper()
+	s := newSigner()
+	s.nonce = ptr("")
+	short := len(s.signRequest().input)
+	if length < short {
+		t.Fatalf("a Signature-Input can't be shorter than %d bytes", short)
+	}
+	s.nonce = ptr(strings.Repeat("n", length-short))
+	evidence := s.signRequest().evidence("header")
+	if got := len(evidence["header.signature-input"].(string)); got != length {
+		t.Fatalf("the Signature-Input is %d bytes, want %d", got, length)
+	}
+	return evidence
+}
+
+// A signature header of a megabyte is read and answered within a second,
+// both where it verifies and where it is a megabyte of parameters, each name
+// new, which would take tens of seconds if each parameter were compared with
+// every earlier one.
+func TestALargeSignatureHeaderIsAnsweredQuickly(t *testing.T) {
+	h := withTestKey(t)
+	started := time.Now()
+	wantOutcome(t, h.process(t, signedWithInputOf(t, 1<<20)), StatusVerified, ReasonVerified)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("a signed Signature-Input of a megabyte took %v", elapsed)
+	}
+	huge := newSigner().signRequest().evidence("header")
+	var b strings.Builder
+	b.WriteString(huge["header.signature-input"].(string))
+	for i := 0; b.Len() < 1<<20; i++ {
+		fmt.Fprintf(&b, ";p%d", i)
+	}
+	huge["header.signature-input"] = b.String()
+	started = time.Now()
+	wantOutcome(t, h.process(t, huge), StatusInvalid, ReasonSignatureMismatch)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("a Signature-Input of a megabyte of parameters took %v", elapsed)
+	}
+}
+
+// Parameters are read in time in proportion to their number, so a megabyte
+// of parameters is read quickly.
+func TestParametersAreReadInLinearTime(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`sig1=("@authority")`)
+	for i := 0; b.Len() < 1<<20; i++ {
+		fmt.Fprintf(&b, ";p%d", i)
+	}
+	started := time.Now()
+	d, ok := parseDictionary(b.String())
+	if !ok || len(d.get("sig1").parameters) < 100_000 {
+		t.Fatal("the header was not read")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("reading a megabyte of parameters took %v", elapsed)
+	}
+}
+
+// The Element's own client has a transport of its own, which reads at most
+// 64 KB of response headers.
+func TestTheOwnClientHasItsOwnTransport(t *testing.T) {
+	e, err := NewBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	transport, ok := e.client.Transport.(*http.Transport)
+	if !ok || transport == http.DefaultTransport {
+		t.Fatalf("the client's transport is %T, the default one %v", e.client.Transport, ok)
+	}
+	if transport.MaxResponseHeaderBytes != 64*1024 {
+		t.Errorf("the transport reads %d bytes of response headers, want 65536",
+			transport.MaxResponseHeaderBytes)
 	}
 }

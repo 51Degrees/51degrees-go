@@ -234,6 +234,15 @@ const MaximumPeriod = 365 * 24 * time.Hour
 // cannot start reports DirectoryUnavailable, and a later request tries again.
 const maximumFetchesRunning = 64
 
+// maximumResponseHeaderBytes is the most the Element's own client reads of
+// the headers of a response, which is the .NET HttpClientHandler default of
+// 64 KB, so a key directory cannot hold a fetch with megabytes of headers.
+const maximumResponseHeaderBytes = 64 * 1024
+
+// idleConnectionTimeout is how long the Element's own client keeps an idle
+// connection to a key directory, as Go's default transport does.
+const idleConnectionTimeout = 90 * time.Second
+
 // maximumSignaturesChecked is the number of signatures tagged web-bot-auth
 // one request has checked. The protocol draft's reverse proxy case sends two,
 // and each can cost a directory wait.
