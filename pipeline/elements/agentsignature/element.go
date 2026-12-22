@@ -195,6 +195,49 @@ func newElement(s settings, logger *slog.Logger) *Element {
 // Element sets IsCrawler.
 func (e *Element) SharedDataKeys() []string { return []string{DeviceDataKey} }
 
+// OnPipelineAdded writes one warning where Device Detection comes after the
+// Element in the Pipeline, because Device Detection would then replace the
+// IsCrawler the Element sets. The Pipeline is still built.
+// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L299-L306
+func (e *Element) OnPipelineAdded(p core.Pipeline) error {
+	if deviceDetectionAfter(p.FlowElements(), e) {
+		e.Logger().Warn(logDeviceDetectionAfter)
+	}
+	return e.BaseElement.OnPipelineAdded(p)
+}
+
+// deviceDetectionAfter reports whether a Flow Element with the device key,
+// or a group holding one at any depth, comes after e in elements.
+func deviceDetectionAfter(elements []core.FlowElement, e *Element) bool {
+	seen := false
+	for _, element := range elements {
+		if element == core.FlowElement(e) {
+			seen = true
+			continue
+		}
+		if seen && writesDevice(element) {
+			return true
+		}
+	}
+	return false
+}
+
+// writesDevice reports whether element has the device key, or is a group
+// holding one at any depth.
+func writesDevice(element core.FlowElement) bool {
+	if strings.EqualFold(element.DataKey(), DeviceDataKey) {
+		return true
+	}
+	if group, ok := element.(interface{ Children() []core.FlowElement }); ok {
+		for _, child := range group.Children() {
+			if writesDevice(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Close abandons the fetches still running. The Element does not close an
 // HTTP client the caller supplied.
 func (e *Element) Close() error {
