@@ -634,3 +634,46 @@ func TestAKeyNotValidWhenTheSignatureWasMadeIsKeyExpired(t *testing.T) {
 		})
 	}
 }
+
+// An RSA key larger than maximumRSAModulusBits is refused before any check,
+// because a check takes longer the larger the key, and the key is chosen by
+// whoever holds the directory. A key at the limit reaches the check.
+func TestAnRSAKeyOverTheLimitIsNotChecked(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		bits    int
+		checked bool
+	}{
+		{"at the limit", maximumRSAModulusBits, true},
+		{"one byte over the limit", maximumRSAModulusBits + 8, false},
+		{"a million bits", 1 << 20, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			modulus := make([]byte, c.bits/8)
+			modulus[0] = 0x80
+			modulus[len(modulus)-1] = 1
+			directory := `{"keys":[{"kty":"RSA","kid":"big","alg":"PS512","n":"` +
+				base64.RawURLEncoding.EncodeToString(modulus) + `","e":"AQAB"}]}`
+			h := newHarness(t, newFakeTransport().with(testDirectoryURL,
+				directoryResponse(directory)), func(b *Builder) *Builder {
+				return b.SetMaxResponseBytes(1 << 20)
+			})
+			checks := 0
+			original := verifyPSS
+			verifyPSS = func(pub *rsa.PublicKey, hash crypto.Hash, digest, sig []byte,
+				opts *rsa.PSSOptions) error {
+				checks++
+				return original(pub, hash, digest, sig, opts)
+			}
+			defer func() { verifyPSS = original }()
+			s := newSigner()
+			s.keyID = ptr("big")
+			s.algorithm = ptr(AlgorithmRSAPSSSHA512)
+			wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+				StatusInvalid, ReasonSignatureMismatch)
+			if got := checks > 0; got != c.checked {
+				t.Errorf("the key reached the check %d times, want checked %v", checks, c.checked)
+			}
+		})
+	}
+}
