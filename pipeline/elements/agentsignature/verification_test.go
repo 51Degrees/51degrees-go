@@ -1,0 +1,531 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+package agentsignature
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The checks of the process, step by step, with the outcome each gives.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L305-L395
+
+// A request with no signature headers reports Absent, and every other
+// Property has no value and says why.
+func TestNoSignatureIsAbsent(t *testing.T) {
+	h := withTestKey(t)
+	d := h.process(t, map[string]any{"header.host": "example.com"})
+	wantOutcome(t, d, StatusAbsent, ReasonNoSignature)
+	if d.AgentSignatureAgent().NoValueMessage() != noValueAbsent {
+		t.Errorf("AgentSignatureAgent says %q, want %q",
+			d.AgentSignatureAgent().NoValueMessage(), noValueAbsent)
+	}
+	if got := h.transport.count(testDirectoryURL); got != 0 {
+		t.Errorf("the directory was fetched %d times, want none", got)
+	}
+}
+
+// A request signed with the Ed25519 test key over the authority and the
+// agent, the protocol draft's own form, is Verified, with every detail.
+func TestAnEd25519SignatureIsVerified(t *testing.T) {
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL,
+		directoryResponse(testDirectory("search"))), nil)
+	s := newSigner()
+	s.nonce = ptr("abc")
+	d := h.process(t, s.signRequest().evidence("header"))
+	wantOutcome(t, d, StatusVerified, ReasonVerified)
+	for name, got := range map[string]string{
+		"AgentSignatureAgent":     d.AgentSignatureAgent().ValueOrDefault(""),
+		"AgentSignatureKeyId":     d.AgentSignatureKeyId().ValueOrDefault(""),
+		"AgentSignatureAlgorithm": d.AgentSignatureAlgorithm().ValueOrDefault(""),
+		"AgentSignatureNonce":     d.AgentSignatureNonce().ValueOrDefault(""),
+		"AgentSignaturePurpose":   d.AgentSignaturePurpose().ValueOrDefault(""),
+	} {
+		want := map[string]string{
+			"AgentSignatureAgent":     testAgent,
+			"AgentSignatureKeyId":     testThumbprint,
+			"AgentSignatureAlgorithm": AlgorithmEd25519,
+			"AgentSignatureNonce":     "abc",
+			"AgentSignaturePurpose":   "search",
+		}[name]
+		if got != want {
+			t.Errorf("%s is %q, want %q", name, got, want)
+		}
+	}
+	if got := d.AgentSignatureCreated().ValueOrDefault(time.Time{}); !got.Equal(time.Unix(testCreated, 0)) {
+		t.Errorf("AgentSignatureCreated is %v", got)
+	}
+	if got := d.AgentSignatureName().NoValueMessage(); got != noValueNoCard {
+		t.Errorf("AgentSignatureName says %q, want %q", got, noValueNoCard)
+	}
+	request := h.transport.requests[0]
+	if got := request.Header.Get("Accept"); got != DirectoryMediaType {
+		t.Errorf("the fetch asked for %q, want %q", got, DirectoryMediaType)
+	}
+	if got := request.Header.Get("User-Agent"); !strings.HasPrefix(got, userAgentProduct+"/") {
+		t.Errorf("the fetch's User-Agent is %q", got)
+	}
+}
+
+// The request line components are rebuilt from the Evidence, byte for byte,
+// and a request whose path differs from the one signed does not check out.
+func TestTheRequestLineIsRebuiltFromTheEvidence(t *testing.T) {
+	h := withTestKey(t)
+	s := newSigner()
+	s.extra = [][2]string{{`"@method"`, "GET"}, {`"@path"`, "/a%20b"},
+		{`"@query"`, "?x=1"}, {`"@target-uri"`, "https://example.com/a%20b?x=1"},
+		{`"@scheme"`, "https"}}
+	line := map[string]any{"server.request-method": "GET",
+		"server.request-path": "/a%20b", "server.request-query": "x=1"}
+	evidence := merged(s.signRequest().evidence("header"), line)
+	wantOutcome(t, h.process(t, evidence), StatusVerified, ReasonVerified)
+	evidence["server.request-path"] = "/other"
+	wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonSignatureMismatch)
+	delete(evidence, "server.request-path")
+	wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+}
+
+// A signature covering a header outside the accepted Evidence cannot be
+// rebuilt, even where the Evidence holds that header.
+func TestAHeaderOutsideTheAcceptedEvidenceIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	s := newSigner()
+	s.extra = [][2]string{{`"content-type"`, "text/html"}}
+	evidence := merged(s.signRequest().evidence("header"),
+		map[string]any{"header.content-type": "text/html"})
+	wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+}
+
+// Every failure of the signature itself is reported with its status and
+// reason, and none stops the Pipeline.
+func TestEachCheckGivesItsOutcome(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		change         func(*signer)
+		evidence       func(map[string]any)
+		status, reason string
+	}{
+		{name: "an expired signature", change: func(s *signer) {
+			s.expires = ptr[int64](testCreated + 10)
+		}, status: StatusInvalid, reason: ReasonExpired},
+		{name: "a signature made in the future", change: func(s *signer) {
+			s.created = ptr[int64](testCreated + 3600)
+		}, status: StatusInvalid, reason: ReasonNotYetValid},
+		{name: "no created", change: func(s *signer) { s.created = nil },
+			status: StatusInvalid, reason: ReasonMissingParameter},
+		{name: "no keyid", change: func(s *signer) { s.keyID = nil },
+			status: StatusInvalid, reason: ReasonMissingParameter},
+		{name: "a created no time can hold", change: func(s *signer) {
+			s.created = ptr[int64](999_999_999_999_999)
+		}, status: StatusInvalid, reason: ReasonMalformed},
+		{name: "another tag", change: func(s *signer) { s.tag = ptr("other") },
+			status: StatusInvalid, reason: ReasonTagMismatch},
+		{name: "no agent covered", change: func(s *signer) { s.agent = "" },
+			status: StatusUnverified, reason: ReasonNoAgent},
+		{name: "no authority covered", change: func(s *signer) { s.coverAuthority = false },
+			status: StatusInvalid, reason: ReasonUnboundSignature},
+		{name: "a key the directory does not hold", change: func(s *signer) {
+			s.keyID = ptr("another-key")
+		}, status: StatusInvalid, reason: ReasonUnknownKey},
+		{name: "an algorithm the key is not for", change: func(s *signer) {
+			s.algorithm = ptr("rsa-pss-sha512")
+		}, status: StatusUnverified, reason: ReasonUnsupportedAlgorithm},
+		{name: "a changed host", evidence: func(e map[string]any) {
+			e["header.host"] = "other.example"
+		}, status: StatusInvalid, reason: ReasonSignatureMismatch},
+		{name: "an unreadable Signature-Agent", evidence: func(e map[string]any) {
+			e["header.signature-agent"] = "("
+		}, status: StatusInvalid, reason: ReasonMalformed},
+		{name: "Signature alone", evidence: func(e map[string]any) {
+			delete(e, "header.signature-input")
+		}, status: StatusInvalid, reason: ReasonMalformed},
+		{name: "a Signature-Agent over plain HTTP", change: func(s *signer) {
+			s.agent = "http://signature-agent.test"
+		}, status: StatusInvalid, reason: ReasonMalformed},
+		{name: "an inline directory", change: func(s *signer) {
+			s.agent = "data:" + DirectoryMediaType + ";base64," +
+				base64.StdEncoding.EncodeToString([]byte(testDirectory("")))
+		}, status: StatusUnverified, reason: ReasonInlineDirectory},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := withTestKey(t)
+			s := newSigner()
+			if c.change != nil {
+				c.change(s)
+			}
+			evidence := s.signRequest().evidence("header")
+			if c.evidence != nil {
+				c.evidence(evidence)
+			}
+			wantOutcome(t, h.process(t, evidence), c.status, c.reason)
+		})
+	}
+}
+
+// A maximum lifetime, where one is set, makes a signature valid for longer
+// Expired.
+func TestAMaximumLifetimeIsApplied(t *testing.T) {
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL,
+		directoryResponse(testDirectory(""))), func(b *Builder) *Builder {
+		return b.SetMaxLifetime(24 * time.Hour)
+	})
+	wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
+		StatusInvalid, ReasonExpired)
+}
+
+// An inline directory is read where the operator has turned it on.
+func TestAnInlineDirectoryIsReadWhereAllowed(t *testing.T) {
+	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
+		return b.SetAllowInlineDirectory(true)
+	})
+	s := newSigner()
+	s.agent = "data:" + DirectoryMediaType + ";base64," +
+		base64.StdEncoding.EncodeToString([]byte(testDirectory("")))
+	wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+		StatusVerified, ReasonVerified)
+}
+
+// A directory that fails gives Unverified, with no evidence against the
+// agent, and is remembered so that the next request makes no fetch.
+func TestADirectoryThatFailsIsUnverified(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		response *fakeResponse
+	}{
+		{"a status of 500", &fakeResponse{status: http.StatusInternalServerError}},
+		{"the wrong media type", &fakeResponse{status: http.StatusOK,
+			contentType: "text/html", body: testDirectory("")}},
+		{"a document that is not a directory", directoryResponse(`{"keys":[]}`)},
+		{"a redirect", &fakeResponse{status: http.StatusOK, contentType: DirectoryMediaType,
+			body: testDirectory(""), finalURL: "https://elsewhere.test/keys"}},
+		{"a body over the limit", directoryResponse(testDirectory(strings.Repeat("x", 300_000)))},
+		{"no answer", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			transport := newFakeTransport()
+			if c.response != nil {
+				transport.with(testDirectoryURL, c.response)
+			}
+			h := newHarness(t, transport, nil)
+			evidence := newSigner().signRequest().evidence("header")
+			wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonDirectoryUnavailable)
+			wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonDirectoryUnavailable)
+			if got := transport.count(testDirectoryURL); got > 1 {
+				t.Errorf("the directory was fetched %d times, want once", got)
+			}
+		})
+	}
+}
+
+// A directory that is too slow gives Timeout, and the fetch carries on, so a
+// later request finds the keys. Requests that arrive while it runs share the
+// one fetch.
+func TestADirectoryThatIsTooSlowTimesOut(t *testing.T) {
+	hold := make(chan struct{})
+	response := directoryResponse(testDirectory(""))
+	response.hold = hold
+	transport := newFakeTransport().with(testDirectoryURL, response)
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetWaitBudget(50 * time.Millisecond)
+	})
+	evidence := newSigner().signRequest().evidence("header")
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fd := h.pipeline.CreateFlowData()
+			defer fd.Close()
+			fd.AddEvidenceMap(evidence)
+			fd.Process()
+		}()
+	}
+	wg.Wait()
+	wantOutcome(t, h.process(t, evidence), StatusTimeout, ReasonDirectoryPending)
+	if !strings.Contains(h.log.String(), "had not been fetched after 50ms") {
+		t.Errorf("the Timeout was not logged. The log is:\n%s", h.log)
+	}
+	close(hold)
+	deadline := time.Now().Add(5 * time.Second)
+	for h.element.cache.running.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	wantOutcome(t, h.process(t, evidence), StatusVerified, ReasonVerified)
+	if got := transport.count(testDirectoryURL); got != 1 {
+		t.Errorf("the directory was fetched %d times, want once", got)
+	}
+}
+
+// A fetch that outlasts the fetch timeout is abandoned, and the directory is
+// then unavailable.
+func TestAFetchIsAbandonedAtTheFetchTimeout(t *testing.T) {
+	response := directoryResponse(testDirectory(""))
+	response.hold = make(chan struct{})
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL, response),
+		func(b *Builder) *Builder {
+			return b.SetWaitBudget(2 * time.Second).SetFetchTimeout(50 * time.Millisecond)
+		})
+	wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
+		StatusUnverified, ReasonDirectoryUnavailable)
+}
+
+// Addresses a sender could use to make a server fetch its own internal
+// services are never fetched.
+func TestOnlySafeAddressesAreFetched(t *testing.T) {
+	for _, u := range []string{"https://agent.example/keys", "https://8.8.8.8/keys",
+		"https://[2001:4860:4860::8888]/keys"} {
+		if !isSafeURL(u) {
+			t.Errorf("%s is refused", u)
+		}
+	}
+	for _, u := range []string{"http://agent.example/keys", "https://user@agent.example/keys",
+		"https://127.0.0.1/keys", "https://127.1/keys", "https://2130706433/keys",
+		"https://0x7f.0.0.1/keys", "https://10.0.0.1/keys", "https://172.16.0.1/keys",
+		"https://192.168.1.1/keys", "https://169.254.169.254/keys", "https://100.64.0.1/keys",
+		"https://0.0.0.0/keys", "https://[::1]/keys", "https://[::]/keys",
+		"https://[fe80::1]/keys", "https://[fd00::1]/keys", "https://[::ffff:10.0.0.1]/keys",
+		"https://1.2.3.4.5/keys", "not an address"} {
+		if isSafeURL(u) {
+			t.Errorf("%s is allowed", u)
+		}
+	}
+}
+
+// A Signature-Agent member of type directory is a bare HTTPS origin, which
+// resolves to the well known path.
+func TestASignatureAgentResolvesToTheWellKnownPath(t *testing.T) {
+	agents, ok := parseSignatureAgents(`agent1="https://Signer.Example.com:443"`, true)
+	if !ok || agents[0].keyURL != "https://signer.example.com"+DirectoryPath {
+		t.Errorf("the member resolves to %+v", agents)
+	}
+	for _, header := range []string{`a="https://signer.example/keys"`,
+		`a="https://signer.example/?"`, `a="https://signer.example/#"`,
+		`a="https://user@signer.example"`, `a="http://signer.example"`,
+		`a="https://signer.example";type=other`, `a=("https://signer.example")`} {
+		if _, ok := parseSignatureAgents(header, true); ok {
+			t.Errorf("%s was read", header)
+		}
+	}
+	if _, ok := parseSignatureAgents(`"https://signer.example"`, false); ok {
+		t.Error("the older bare string form was read where it is not allowed")
+	}
+}
+
+// A request signed with the RSA-PSS test key of RFC 9421 Appendix B.1.2 is
+// Verified through a directory that names the key directly.
+func TestAnRSAPSSSignatureIsVerified(t *testing.T) {
+	raw, err := os.ReadFile("testdata/rsapss.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jwk map[string]string
+	if err := json.Unmarshal(raw, &jwk); err != nil {
+		t.Fatal(err)
+	}
+	number := func(name string) *big.Int {
+		b, err := base64.RawURLEncoding.DecodeString(jwk[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return new(big.Int).SetBytes(b)
+	}
+	key := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: number("n"), E: int(number("e").Int64())},
+		D: number("d"), Primes: []*big.Int{number("p"), number("q")}}
+	key.Precompute()
+	keysURL := "https://signature-agent.test/keys.json"
+	directory := `{"keys":[{"kty":"RSA","kid":"rsa","n":"` + jwk["n"] + `","e":"` + jwk["e"] + `"}]}`
+	h := newHarness(t, newFakeTransport().with(keysURL, &fakeResponse{
+		status: http.StatusOK, contentType: JSONMediaType, body: directory}), nil)
+	s := newSigner()
+	s.agent = keysURL
+	s.agentParams = ";type=jwks_uri"
+	s.keyID = ptr("rsa")
+	s.algorithm = ptr(AlgorithmRSAPSSSHA512)
+	s.sign = func(b []byte) []byte {
+		digest := sha512.Sum512(b)
+		out, err := rsa.SignPSS(rand.Reader, key, crypto.SHA512, digest[:],
+			&rsa.PSSOptions{SaltLength: sha512.Size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	wantOutcome(t, h.process(t, s.signRequest().evidence("header")), StatusVerified, ReasonVerified)
+}
+
+// A signature forwarded under the query prefix is read only where forwarded
+// Evidence is trusted, and then wholly from the query keys.
+func TestForwardedEvidenceIsReadOnlyWhereTrusted(t *testing.T) {
+	evidence := newSigner().signRequest().evidence("query")
+	wantOutcome(t, withTestKey(t).process(t, evidence), StatusAbsent, ReasonNoSignature)
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL,
+		directoryResponse(testDirectory(""))), func(b *Builder) *Builder {
+		return b.SetTrustForwardedEvidence(true)
+	})
+	wantOutcome(t, h.process(t, evidence), StatusVerified, ReasonVerified)
+	mixed := merged(evidence, map[string]any{"header.host": "example.com"})
+	delete(mixed, "query.host")
+	wantOutcome(t, h.process(t, mixed), StatusUnverified, ReasonComponentUnavailable)
+	if !h.element.EvidenceKeyFilter().Include("query.signature") ||
+		withTestKey(t).element.EvidenceKeyFilter().Include("query.signature") {
+		t.Error("query.signature is accepted other than only where forwarded Evidence is trusted")
+	}
+}
+
+// Of two signatures tagged web-bot-auth, the one that verifies answers, as
+// the protocol draft's reverse proxy case needs.
+func TestTheSignatureThatVerifiesAnswers(t *testing.T) {
+	h := withTestKey(t)
+	bad := newSigner()
+	bad.label = "proxy"
+	bad.keyID = ptr("unknown")
+	good := newSigner().signRequest()
+	other := bad.signRequest()
+	evidence := good.evidence("header")
+	evidence["header.signature"] = other.signature + ", " + good.signature
+	evidence["header.signature-input"] = other.input + ", " + good.input
+	wantOutcome(t, h.process(t, evidence), StatusVerified, ReasonVerified)
+}
+
+// The builder refuses a period out of range and a size below one.
+func TestTheBuilderRefusesSettingsOutOfRange(t *testing.T) {
+	for name, b := range map[string]*Builder{
+		"a negative wait budget":   NewBuilder().SetWaitBudget(-time.Millisecond),
+		"a lifetime over a year":   NewBuilder().SetCacheLifetime(MaximumPeriod + time.Second),
+		"a cache size of zero":     NewBuilder().SetCacheSize(0),
+		"a response limit of zero": NewBuilder().SetMaxResponseBytes(0),
+	} {
+		if _, err := b.Build(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+// testCard is an agent card fetched from cardURL that names keysURL.
+func testCard(cardURL, keysURL string) string {
+	return `{"client_id":"` + cardURL + `","client_name":"Test Agent",` +
+		`"jwks_uri":"` + keysURL + `","web_bot_auth":{"rfc9309-product-token":"TestBot",` +
+		`"purpose":"search"}}`
+}
+
+// wantCard fails t unless the card Properties are those of testCard.
+func wantCard(t *testing.T, d *Data, cardURL string) {
+	t.Helper()
+	for name, got := range map[string]string{
+		"AgentSignatureName":         d.AgentSignatureName().ValueOrDefault(""),
+		"AgentSignatureProductToken": d.AgentSignatureProductToken().ValueOrDefault(""),
+		"AgentSignatureCardUrl":      d.AgentSignatureCardUrl().ValueOrDefault(""),
+		"AgentSignaturePurpose":      d.AgentSignaturePurpose().ValueOrDefault(""),
+	} {
+		want := map[string]string{"AgentSignatureName": "Test Agent",
+			"AgentSignatureProductToken": "TestBot", "AgentSignatureCardUrl": cardURL,
+			"AgentSignaturePurpose": "search"}[name]
+		if got != want {
+			t.Errorf("%s is %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A Signature-Agent member of type cimd names an agent card, whose keys
+// verify the signature and whose details are reported.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L622-L656
+func TestAnAgentCardGivesTheKeysAndTheDetails(t *testing.T) {
+	cardURL := testAgent + "/card.json"
+	keysURL := testAgent + "/keys.json"
+	h := newHarness(t, newFakeTransport().
+		with(cardURL, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testCard(cardURL, keysURL)}).
+		with(keysURL, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testDirectory("")}), nil)
+	s := newSigner()
+	s.agent = cardURL
+	s.agentParams = ";type=cimd"
+	d := h.process(t, s.signRequest().evidence("header"))
+	wantOutcome(t, d, StatusVerified, ReasonVerified)
+	wantCard(t, d, cardURL)
+}
+
+// A card that names another address than the one it was fetched from is
+// refused, and the directory is then unavailable.
+func TestACardFromAnotherAddressIsRefused(t *testing.T) {
+	cardURL := testAgent + "/card.json"
+	h := newHarness(t, newFakeTransport().with(cardURL, &fakeResponse{
+		status: http.StatusOK, contentType: JSONMediaType,
+		body: testCard(testAgent+"/other.json", testAgent+"/keys.json")}), nil)
+	s := newSigner()
+	s.agent = cardURL
+	s.agentParams = ";type=cimd"
+	wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+		StatusUnverified, ReasonDirectoryUnavailable)
+}
+
+// The cards a configured registry lists are matched to a directory by their
+// jwks_uri, and a card never changes the status.
+func TestARegistryCardIsMatchedToTheDirectory(t *testing.T) {
+	cardURL := "https://cards.test/agent.json"
+	registryURL := "https://cards.test/registry.txt"
+	h := newHarness(t, newFakeTransport().
+		with(testDirectoryURL, directoryResponse(testDirectory(""))).
+		with(registryURL, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType,
+			body: "# cards\n" + cardURL + "\nhttp://cards.test/plain.json\n"}).
+		with(cardURL, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testCard(cardURL, testDirectoryURL)}), func(b *Builder) *Builder {
+		return b.SetRegistry(registryURL)
+	})
+	d := h.process(t, newSigner().signRequest().evidence("header"))
+	wantOutcome(t, d, StatusVerified, ReasonVerified)
+	wantCard(t, d, cardURL)
+	if got := h.transport.count(registryURL); got != 1 {
+		t.Errorf("the registry was read %d times, want once", got)
+	}
+	h.process(t, newSigner().signRequest().evidence("header"))
+	if got := h.transport.count(registryURL); got != 1 {
+		t.Errorf("the registry was read %d times, want once for the life of the Element", got)
+	}
+}
+
+// A write to the Element Data once the Element has finished is a late
+// write, which is logged as a warning and stored.
+// See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L156-L158
+func TestElementDataWrittenLate(t *testing.T) {
+	h := withTestKey(t)
+	d := h.process(t, map[string]any{"header.host": "example.com"})
+	d.Set("written-after-processing", true)
+	if v, err := d.Get("written-after-processing"); err != nil || v != true {
+		t.Errorf("the value written after processing is %v (%v), want it stored", v, err)
+	}
+	if !strings.Contains(h.log.String(), "after the Flow Elements that write it finished") {
+		t.Errorf("the late write was not logged. The log is:\n%s", h.log)
+	}
+}
