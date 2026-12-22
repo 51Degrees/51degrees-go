@@ -40,7 +40,7 @@ import (
 )
 
 // The checks of the process, step by step, with the outcome each gives.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L305-L395
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L333-L423
 
 // A request with no signature headers reports Absent, and every other
 // Property has no value and says why.
@@ -460,7 +460,7 @@ func wantCard(t *testing.T, d *Data, cardURL string) {
 
 // A Signature-Agent member of type cimd names an agent card, whose keys
 // verify the signature and whose details are reported.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L622-L656
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L650-L684
 func TestAnAgentCardGivesTheKeysAndTheDetails(t *testing.T) {
 	cardURL := testAgent + "/card.json"
 	keysURL := testAgent + "/keys.json"
@@ -612,7 +612,7 @@ func TestTheOwnClientHasItsOwnTransport(t *testing.T) {
 
 // A key whose nbf or exp excludes the moment the signature was created
 // gives Invalid with the reason KeyExpired, and a key valid then verifies.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L383-L384
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L411-L412
 func TestAKeyNotValidWhenTheSignatureWasMadeIsKeyExpired(t *testing.T) {
 	directory := func(times string) string {
 		return fmt.Sprintf(`{"keys":[{"kty":"OKP","crv":"Ed25519",`+

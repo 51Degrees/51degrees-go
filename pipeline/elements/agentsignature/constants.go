@@ -42,9 +42,10 @@
 // the device Element Data for such a request, whatever Device Detection
 // found from the User-Agent, and Human Confidence after it gives Low. A
 // request carries a Web Bot Auth signature when it has both the Signature
-// and Signature-Input headers and a Signature-Input member tagged
-// web-bot-auth whose label is also a member of Signature. Add the Element
-// after Device Detection and outside any parallel group.
+// and Signature-Input headers, a Signature-Input member whose value is an
+// Inner List tagged web-bot-auth, and a Signature member of the same label
+// whose value is a Byte Sequence. Add the Element after Device Detection and
+// outside any parallel group.
 //
 // The first request from an agent starts one fetch of the agent's key
 // directory and waits for at most the wait budget, 350 milliseconds by
@@ -57,7 +58,7 @@
 // read is not tried again until the Element is built again, and only the
 // card Properties are affected.
 //
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md
 package agentsignature
 
 import "time"

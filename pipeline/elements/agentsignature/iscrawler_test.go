@@ -39,8 +39,8 @@ import (
 // Detection, then one for IP Intelligence, then the Element, then the
 // Derived Property Element running the built-in Human Confidence script, and
 // every request sends a desktop Chrome User-Agent.
-// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L220-L306
-// and https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/automated-testing.md?plain=1#L367-L401
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L220-L315
+// and https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/automated-testing.md?plain=1#L367-L405
 
 // desktopChrome is a User-Agent Device Detection reads as no crawler's.
 const desktopChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
@@ -459,12 +459,12 @@ func TestTheElementIsRefusedInAParallelGroup(t *testing.T) {
 
 // "A signature is tagged web-bot-auth only when a member of Signature-Input
 // has a value that is an Inner List with the parameter tag="web-bot-auth"
-// among its parameters, and a member of Signature has the same label." So a
-// bare item with the tag doesn't count, and a tagged Inner List counts
-// whatever the Signature member under its label holds, and whatever other
-// members the headers hold.
-// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L273
-// and https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/automated-testing.md?plain=1#L383-L387
+// among its parameters, and a member of Signature with the same label has a
+// value that is a Byte Sequence." So a bare item with the tag doesn't count,
+// and a tagged Inner List with a Byte Sequence under its label counts
+// whatever other members the headers hold.
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
+// and https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/automated-testing.md?plain=1#L383-L387
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
 func TestOnlyATaggedInnerListCounts(t *testing.T) {
 	good := newSigner().signRequest()
@@ -503,7 +503,7 @@ func TestOnlyATaggedInnerListCounts(t *testing.T) {
 // "Where Device Detection comes after the Element, the Element SHOULD write
 // one warning when the Pipeline is built, saying so. The Pipeline is still
 // built, and the Element still gives its own Properties."
-// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L299-L306
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L308-L315
 func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -555,6 +555,7 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 // other form is no signature for its label, so a tagged Inner List counts
 // only where the Signature member of its label is a Byte Sequence.
 // See https://www.rfc-editor.org/rfc/rfc9421#section-4.2
+// and https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
 func TestOnlyAByteSequenceIsASignature(t *testing.T) {
 	good := newSigner().signRequest()
 	for _, c := range []struct {

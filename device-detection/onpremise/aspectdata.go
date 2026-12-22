@@ -172,7 +172,7 @@ func (d *DeviceData) Get(propertyName string) (any, error) {
 // named Property of the Device Detection Element Data after the engine, as
 // the Agent Signature Element writes IsCrawler, is read by every Flow
 // Element after it.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L270-L281
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L284-L295
 func (d *DeviceData) Set(propertyName string, value any) {
 	d.BaseAspectData.Set(propertyName, value)
 	delete(d.read, strings.ToLower(propertyName))

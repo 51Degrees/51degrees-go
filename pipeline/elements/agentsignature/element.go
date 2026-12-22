@@ -93,11 +93,13 @@ var coveredHeaderNames = []string{EvidenceSignatureName,
 
 // Element is the Agent Signature Element. Build one with NewBuilder.
 //
-// A request that carries a Web Bot Auth signature, verified or not, also has
-// IsCrawler set to true in the device Element Data, so add the Element after
-// Device Detection and outside any parallel group. The Element shares that
+// A request that carries a Web Bot Auth signature, being a tagged Inner List
+// in Signature-Input with a Byte Sequence of the same label in Signature,
+// verified or not, also has IsCrawler set to true in the device Element
+// Data, so add the Element after Device Detection and outside any parallel
+// group. The Element shares that
 // Element Data, so an Engine with a cache is refused under the device key.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md
 type Element struct {
 	*core.BaseElement
 	settings settings
@@ -198,7 +200,7 @@ func (e *Element) SharedDataKeys() []string { return []string{DeviceDataKey} }
 // OnPipelineAdded writes one warning where Device Detection comes after the
 // Element in the Pipeline, because Device Detection would then replace the
 // IsCrawler the Element sets. The Pipeline is still built.
-// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L299-L306
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L308-L315
 func (e *Element) OnPipelineAdded(p core.Pipeline) error {
 	if deviceDetectionAfter(p.FlowElements(), e) {
 		e.Logger().Warn(logDeviceDetectionAfter)
@@ -324,7 +326,7 @@ var crawlerValue = engines.NewAspectPropertyValue("true")
 // setIsCrawler sets IsCrawler to true in the device Element Data, and
 // changes nothing else there. Where the Pipeline has no Device Detection,
 // there is nothing to set, and that is not an error.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L270-L281
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L284-L295
 func setIsCrawler(fd core.FlowData) {
 	device, err := fd.Get(DeviceDataKey)
 	if err != nil || device == nil {
@@ -339,7 +341,7 @@ func setIsCrawler(fd core.FlowData) {
 // under that prefix, and a visitor could otherwise put a captured signature,
 // a host and a path in the address bar and have those checked in place of
 // the request that arrived.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L128-L160
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L124-L156
 func (e *Element) findSource(evidence core.Evidence) *source {
 	if e.settings.trustForwardedEvidence {
 		if _, ok := evidenceText(evidence, querySource.signature); ok {
@@ -430,7 +432,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 
 // evaluateCandidate takes one signature through the checks, from its
 // parameters to the check against the key the agent publishes.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L305-L395
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L333-L423
 func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	c *signatureCandidate, agents []signatureAgent, o *outcome) *outcome {
 	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
@@ -645,7 +647,7 @@ func coversTheRequest(c *signatureCandidate) bool {
 // findAgent gives the Signature-Agent member the signature covers. A member
 // the signature does not cover says nothing about the agent, because anyone
 // can add a header to a request.
-// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L430-L443
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L458-L471
 func findAgent(c *signatureCandidate, agents []signatureAgent) *signatureAgent {
 	if len(agents) == 0 {
 		return nil

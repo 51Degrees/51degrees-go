@@ -96,7 +96,7 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 // Byte Sequence, so a member of any other form in either header is no
 // signature for its label. One such pair counts whatever other members the
 // two headers hold.
-// See https://github.com/51Degrees/specifications/blob/cebc6b6/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L273
+// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.2
 func carriesWebBotAuth(input, signature *sfDictionary) bool {
