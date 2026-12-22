@@ -609,3 +609,28 @@ func TestTheOwnClientHasItsOwnTransport(t *testing.T) {
 			transport.MaxResponseHeaderBytes)
 	}
 }
+
+// A key whose nbf or exp excludes the moment the signature was created
+// gives Invalid with the reason KeyExpired, and a key valid then verifies.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L383-L384
+func TestAKeyNotValidWhenTheSignatureWasMadeIsKeyExpired(t *testing.T) {
+	directory := func(times string) string {
+		return fmt.Sprintf(`{"keys":[{"kty":"OKP","crv":"Ed25519",`+
+			`"kid":"test-key-ed25519","x":%q%s}]}`, testX, times)
+	}
+	for _, c := range []struct {
+		name, times, status, reason string
+	}{
+		{"expired before", fmt.Sprintf(`,"exp":%d`, testCreated-1), StatusInvalid, ReasonKeyExpired},
+		{"not valid until after", fmt.Sprintf(`,"nbf":%d`, testCreated+1), StatusInvalid, ReasonKeyExpired},
+		{"expired in milliseconds", fmt.Sprintf(`,"exp":%d`, (testCreated-1)*1000), StatusInvalid, ReasonKeyExpired},
+		{"valid then", fmt.Sprintf(`,"nbf":%d,"exp":%d`, testCreated, testCreated), StatusVerified, ReasonVerified},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, newFakeTransport().with(testDirectoryURL,
+				directoryResponse(directory(c.times))), nil)
+			wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
+				c.status, c.reason)
+		})
+	}
+}

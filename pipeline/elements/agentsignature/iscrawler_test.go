@@ -95,6 +95,8 @@ func (s *standIn) Process(fd core.FlowData) error {
 type crawlerFixture struct {
 	pipeline core.Pipeline
 	hold     chan struct{}
+	// log holds what the Pipeline and the Element logged.
+	log *strings.Builder
 }
 
 type outcomeUnderTest string
@@ -114,7 +116,7 @@ type fixtureOptions struct {
 
 func newCrawlerFixture(t *testing.T, outcome outcomeUnderTest, o fixtureOptions) *crawlerFixture {
 	t.Helper()
-	f := &crawlerFixture{}
+	f := &crawlerFixture{log: &strings.Builder{}}
 	transport := newFakeTransport()
 	switch outcome {
 	case unverified:
@@ -128,7 +130,7 @@ func newCrawlerFixture(t *testing.T, outcome outcomeUnderTest, o fixtureOptions)
 	default:
 		transport.with(testDirectoryURL, directoryResponse(testDirectory("")))
 	}
-	b := core.NewPipelineBuilder().SetLogger(logTo(&strings.Builder{}))
+	b := core.NewPipelineBuilder().SetLogger(logTo(f.log))
 	if !o.withoutSources {
 		b.AddFlowElement(newStandIn(DeviceDataKey, deviceValues())).
 			AddFlowElement(newStandIn("ip", map[string]any{
@@ -144,7 +146,7 @@ func newCrawlerFixture(t *testing.T, outcome outcomeUnderTest, o fixtureOptions)
 		e, err := NewBuilder().SetHTTPClient(&http.Client{Transport: transport}).
 			setClock(func() time.Time { return testNow }).SetWaitBudget(budget).
 			SetTrustForwardedEvidence(o.trustForwarded).
-			SetLogger(logTo(&strings.Builder{})).Build()
+			SetLogger(logTo(f.log)).Build()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,6 +392,21 @@ func TestNoDeviceDetectionIsNoError(t *testing.T) {
 	}
 	if got := statusOf(t, fd); got != StatusVerified {
 		t.Errorf("the request is %s, want Verified", got)
+	}
+	without, _ := core.Get[*Data](fd)
+	with, _ := core.Get[*Data](newCrawlerFixture(t, verified, fixtureOptions{}).
+		process(t, signedRequest(newSigner())))
+	withValues := with.AsMap()
+	for name, value := range without.AsMap() {
+		if withValues[name] != value {
+			t.Errorf("%s is %v, want %v as with Device Detection", name, value, withValues[name])
+		}
+	}
+	if len(withValues) != len(without.AsMap()) {
+		t.Errorf("%d Properties, want %d as with Device Detection", len(without.AsMap()), len(withValues))
+	}
+	if strings.Contains(f.log.String(), "level=WARN") || strings.Contains(f.log.String(), "level=ERROR") {
+		t.Errorf("a warning or an error was logged:\n%s", f.log)
 	}
 }
 
