@@ -1,0 +1,820 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+package agentsignature
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+)
+
+// source is where one request's signature arrived, and so where every other
+// part of the request is read from.
+type source struct {
+	prefix    string
+	signature string
+	input     string
+	agent     string
+	host      string
+	protocol  string
+	method    string
+	path      string
+	query     string
+}
+
+// keys gives the eight Evidence keys of the source.
+func (s *source) keys() []string {
+	return []string{s.signature, s.input, s.agent, s.host, s.protocol,
+		s.method, s.path, s.query}
+}
+
+// headerSource is a request that arrived directly.
+var headerSource = &source{
+	prefix:    core.PrefixHeader,
+	signature: EvidenceSignatureKey,
+	input:     EvidenceSignatureInputKey,
+	agent:     EvidenceSignatureAgentKey,
+	host:      EvidenceHostKey,
+	protocol:  EvidenceProtocolKey,
+	method:    core.EvidenceRequestMethod,
+	path:      core.EvidenceRequestPath,
+	query:     core.EvidenceRequestQuery,
+}
+
+// querySource is a request forwarded by a caller's own Pipeline, which takes
+// the prefix off every key it sends on.
+var querySource = &source{
+	prefix:    core.PrefixQuery,
+	signature: "query.signature",
+	input:     "query.signature-input",
+	agent:     "query.signature-agent",
+	host:      "query.host",
+	protocol:  "query.protocol",
+	method:    "query.request-method",
+	path:      "query.request-path",
+	query:     "query.request-query",
+}
+
+// coveredHeaderNames are the headers a signature may cover that the Element
+// reads, being those of its accepted Evidence. A header outside the accepted
+// Evidence is outside the cache keys, the ETag and the Vary header, so a
+// cached answer could otherwise be given to a request that differs only in
+// that header.
+var coveredHeaderNames = []string{EvidenceSignatureName,
+	EvidenceSignatureInputName, EvidenceSignatureAgentName, "host", "protocol"}
+
+// Element is the Agent Signature Element. Build one with NewBuilder.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md
+type Element struct {
+	*core.BaseElement
+	settings settings
+	client   *http.Client
+	fetcher  *fetcher
+	cache    *directoryCache
+
+	cardsOnce sync.Once
+	cards     *cardsPending
+
+	loggedMu            sync.Mutex
+	sharedSecretsLogged map[string]struct{}
+	pendingLogged       map[string]struct{}
+
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+// cardsPending is the read of the registries, which requests wait on for at
+// most the wait budget.
+type cardsPending struct {
+	done  chan struct{}
+	cards map[string]*agentCard
+}
+
+// propertyTypes are the types of the Properties' values.
+var (
+	textType = reflect.TypeOf(engines.AspectPropertyValue[string]{})
+	timeType = reflect.TypeOf(engines.AspectPropertyValue[time.Time]{})
+)
+
+func newElement(s settings, logger *slog.Logger) *Element {
+	filterKeys := headerSource.keys()
+	if s.trustForwardedEvidence {
+		filterKeys = append(filterKeys, querySource.keys()...)
+	}
+	e := &Element{
+		BaseElement:         core.NewBaseElement(DataKey, core.NewWhitelistFilter(filterKeys...), logger),
+		settings:            s,
+		sharedSecretsLogged: map[string]struct{}{},
+		pendingLogged:       map[string]struct{}{},
+		closed:              make(chan struct{}),
+	}
+	e.client = s.client
+	if e.client == nil {
+		// A client the Element makes for itself does not follow redirects,
+		// because the address fetched is chosen by whoever sent the request,
+		// and a redirect would move the fetch somewhere the checks made
+		// before the request never saw.
+		e.client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+	}
+	e.fetcher = &fetcher{
+		client:           e.client,
+		logger:           e.Logger(),
+		clock:            s.clock,
+		userAgent:        userAgentProduct + "/" + version(),
+		maxResponseBytes: s.maxResponseBytes,
+	}
+	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
+		lifetime:         s.cacheLifetime,
+		negativeLifetime: s.negativeCacheLifetime,
+		waitBudget:       s.waitBudget,
+		fetchTimeout:     s.fetchTimeout,
+	})
+	var props []core.PropertyMetadata
+	for _, name := range []string{PropertyStatus, PropertyReason, PropertyAgent,
+		PropertyKeyID, PropertyAlgorithm, PropertyCreated, PropertyExpires,
+		PropertyNonce, PropertyPurpose, PropertyName, PropertyProductToken,
+		PropertyCardURL} {
+		t := textType
+		if name == PropertyCreated || name == PropertyExpires {
+			t = timeType
+		}
+		props = append(props, core.PropertyMetadata{Name: name, Element: e,
+			Category: "Agent Signature", Type: t, Available: true})
+	}
+	e.SetProperties(props)
+	e.startReachabilityCheck()
+	return e
+}
+
+// Close abandons the fetches still running. The Element does not close an
+// HTTP client the caller supplied.
+func (e *Element) Close() error {
+	e.closeOnce.Do(func() {
+		close(e.closed)
+		e.cache.close()
+		if e.settings.client == nil {
+			e.client.CloseIdleConnections()
+		}
+	})
+	return nil
+}
+
+// isClosed reports whether Close has been called.
+func (e *Element) isClosed() bool {
+	select {
+	case <-e.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// startReachabilityCheck fetches the configured address once in the
+// background, where one is set, and says in the log whether this deployment
+// can reach an agent's keys at all. A deployment with no outbound access
+// answers every signed request Unverified, which otherwise looks like agents
+// behaving oddly. Nothing waits for the check and its outcome changes
+// nothing.
+func (e *Element) startReachabilityCheck() {
+	checkURL := e.settings.reachabilityCheckURL
+	if checkURL == "" {
+		return
+	}
+	go func() {
+		reason := "the check did not complete"
+		defer func() {
+			if r := recover(); r != nil && !e.isClosed() {
+				e.Logger().Error(fmt.Sprintf(logReachabilityBad, checkURL, reason))
+			}
+		}()
+		ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
+		defer cancel()
+		entry := e.fetcher.fetch(ctx, checkURL, AgentTypeDirectory)
+		if entry.succeeded() {
+			e.Logger().Info(fmt.Sprintf(logReachabilityGood, checkURL))
+			return
+		}
+		// An Element closed whilst the check ran is an ordinary shutdown,
+		// not a deployment that cannot reach the keys.
+		if !e.isClosed() {
+			e.Logger().Error(fmt.Sprintf(logReachabilityBad, checkURL, entry.failure))
+		}
+	}()
+}
+
+// Process adds the Element Data. It never fails, whatever the headers hold.
+func (e *Element) Process(fd core.FlowData) error {
+	evidence := fd.Evidence()
+	src := e.findSource(evidence)
+	signature, hasSignature := evidenceText(evidence, src.signature)
+	input, hasInput := evidenceText(evidence, src.input)
+	data := fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return newData() })
+	// Nearly every request has no signature at all, so that case is answered
+	// before anything is parsed, from values that never change.
+	if !hasSignature && !hasInput {
+		applyAbsent(data)
+		return nil
+	}
+	e.evaluate(evidence, src, signature, hasSignature, input, hasInput).apply(data)
+	return nil
+}
+
+// findSource gives the source a request's signature arrived under. Evidence
+// under the query prefix is used only where forwarded Evidence is trusted,
+// because a web integration turns query string parameters into Evidence
+// under that prefix, and a visitor could otherwise put a captured signature,
+// a host and a path in the address bar and have those checked in place of
+// the request that arrived.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L128-L160
+func (e *Element) findSource(evidence core.Evidence) *source {
+	if e.settings.trustForwardedEvidence {
+		if _, ok := evidenceText(evidence, querySource.signature); ok {
+			return querySource
+		}
+		if _, ok := evidenceText(evidence, querySource.input); ok {
+			return querySource
+		}
+	}
+	return headerSource
+}
+
+// evidenceText gives an Evidence value as text, and false where it is absent.
+func evidenceText(evidence core.Evidence, key string) (string, bool) {
+	raw, ok := evidence.Get(key)
+	if !ok || raw == nil {
+		return "", false
+	}
+	switch v := raw.(type) {
+	case string:
+		return v, true
+	case fmt.Stringer:
+		return v.String(), true
+	}
+	return fmt.Sprint(raw), true
+}
+
+// evaluate decides the outcome of a request that carries at least one of the
+// two signature headers.
+func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader string,
+	hasSignature bool, inputHeader string, hasInput bool) *outcome {
+	o := &outcome{missing: noValueNotSent}
+	if !hasSignature || !hasInput {
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+	}
+	input, ok := parseDictionary(inputHeader)
+	if !ok {
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+	}
+	signature, ok := parseDictionary(signatureHeader)
+	if !ok {
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+	}
+	candidates, ok := buildCandidates(input, signature)
+	if !ok {
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+	}
+	var agents []signatureAgent
+	if header, ok := evidenceText(evidence, src.agent); ok {
+		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
+			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		}
+		if len(agents) > 0 {
+			o.agent = agents[0].value
+		}
+	}
+	// Every signature carrying the Web Bot Auth tag is checked, because the
+	// protocol draft has a verifier check each one and its reverse proxy
+	// case sends two. The first that verifies answers the request, and where
+	// none does the first tagged signature's outcome is reported. The number
+	// checked is bounded, because each can cost a directory wait and the
+	// header is written by the sender.
+	var first *outcome
+	checked := 0
+	for i := range candidates {
+		if candidates[i].tag != TagWebBotAuth {
+			continue
+		}
+		if checked >= maximumSignaturesChecked {
+			break
+		}
+		checked++
+		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
+		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt)
+		if result.status == StatusVerified {
+			return result
+		}
+		if first == nil {
+			first = result
+		}
+	}
+	if first != nil {
+		return first
+	}
+	return o.fail(StatusInvalid, ReasonTagMismatch, noValueWrongTag)
+}
+
+// evaluateCandidate takes one signature through the checks, from its
+// parameters to the check against the key the agent publishes.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L305-L395
+func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
+	c *signatureCandidate, agents []signatureAgent, o *outcome) *outcome {
+	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
+	// A time outside the range the Element can hold is not a time at all.
+	// Carrying it forward as the nearest time that can be held would make a
+	// created far in the future read as one long ago, which would then pass
+	// the check below rather than fail it.
+	if c.created != nil {
+		t, ok := fromUnixSeconds(*c.created)
+		if !ok {
+			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		}
+		o.created = &t
+	}
+	if c.expires != nil {
+		t, ok := fromUnixSeconds(*c.expires)
+		if !ok {
+			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		}
+		o.expires = &t
+	}
+	if o.created == nil || o.expires == nil || c.keyID == "" {
+		return o.fail(StatusInvalid, ReasonMissingParameter, noValueNotSent)
+	}
+	if reason := e.checkTimes(*o.created, *o.expires); reason != "" {
+		return o.fail(StatusInvalid, reason, noValueNotSent)
+	}
+	agent := findAgent(c, agents)
+	if agent == nil {
+		return o.fail(StatusUnverified, ReasonNoAgent, noValueNoAgent)
+	}
+	o.agent = agent.value
+	// A key set carried in the header is chosen by whoever sent the request,
+	// so a signature that checks out against it shows only that the sender
+	// holds the matching private key.
+	if agent.inline != nil && !e.settings.allowInlineDirectory {
+		return o.fail(StatusUnverified, ReasonInlineDirectory, noValueInlineDirectory)
+	}
+	// A signature covering neither @authority nor @target-uri would check
+	// out just as well against a request to any other site, so one captured
+	// anywhere could be replayed here.
+	if !coversTheRequest(c) {
+		return o.fail(StatusInvalid, ReasonUnboundSignature, noValueUnbound)
+	}
+	base, ok := buildSignatureBase(c.covered, c.params, evidenceResolver{evidence: evidence, src: src})
+	if !ok {
+		return o.fail(StatusUnverified, ReasonComponentUnavailable, noValueNotSent)
+	}
+	entry := e.cache.lookup(agent)
+	if entry == nil {
+		e.logDirectoryPending(agent.keyURL)
+		return o.fail(StatusTimeout, ReasonDirectoryPending, noValueNotSent)
+	}
+	if !entry.succeeded() {
+		return o.fail(StatusUnverified, ReasonDirectoryUnavailable, noValueNotSent)
+	}
+	// Once the directory has been read, what the agent publishes about
+	// itself is reported whatever the later checks decide.
+	o.directoryRead = true
+	o.purpose = entry.directory.purpose
+	card := entry.card
+	if card == nil && agent.keyURL != "" {
+		card = e.registryCard(agent.keyURL)
+	}
+	if card != nil {
+		o.applyCard(card)
+	}
+	key := entry.directory.findKey(c.keyID)
+	if key == nil {
+		return o.fail(StatusInvalid, ReasonUnknownKey, noValueNotSent)
+	}
+	if !key.validAt(*c.created) {
+		return o.fail(StatusInvalid, ReasonKeyExpired, noValueNotSent)
+	}
+	algorithm := resolveAlgorithm(key, c.algorithm)
+	o.algorithm = algorithm.name
+	if !algorithm.supported {
+		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID)
+		return o.fail(StatusUnverified, ReasonUnsupportedAlgorithm, noValueNotSent)
+	}
+	if !verify(algorithm.name, key, asciiBytes(base), c.signature) {
+		return o.fail(StatusInvalid, ReasonSignatureMismatch, noValueNotSent)
+	}
+	o.status, o.reason = StatusVerified, ReasonVerified
+	return o
+}
+
+// checkTimes gives the reason a signature's times rule it out, or the empty
+// string where they do not.
+func (e *Element) checkTimes(created, expires time.Time) string {
+	now := e.settings.clock()
+	skew := e.settings.clockSkew
+	if created.Add(-skew).After(now) {
+		return ReasonNotYetValid
+	}
+	if expires.Add(skew).Before(now) {
+		return ReasonExpired
+	}
+	if e.settings.maxLifetime > 0 && expires.Sub(created) > e.settings.maxLifetime {
+		return ReasonExpired
+	}
+	return ""
+}
+
+// registryCard gives the card from the configured registries whose jwks_uri
+// is keyURL, or nil. The registries are read once, on a goroutine of its own,
+// the first time a request needs them. A request that arrives before the
+// read finishes waits for it for at most the wait budget and then gets no
+// card, because a card never changes whether a signature is valid.
+func (e *Element) registryCard(keyURL string) *agentCard {
+	if len(e.settings.registries) == 0 {
+		return nil
+	}
+	e.cardsOnce.Do(func() {
+		p := &cardsPending{done: make(chan struct{})}
+		e.cards = p
+		go func() {
+			defer close(p.done)
+			defer func() {
+				if r := recover(); r != nil {
+					e.fetcher.logRegistry(strings.Join(e.settings.registries, ", "),
+						"the read did not complete")
+					p.cards = nil
+				}
+			}()
+			p.cards = e.loadCards()
+		}()
+	})
+	timer := time.NewTimer(e.settings.waitBudget)
+	defer timer.Stop()
+	select {
+	case <-e.cards.done:
+		return e.cards.cards[keyURL]
+	case <-timer.C:
+		return nil
+	}
+}
+
+// loadCards reads every configured registry and the cards it lists, one after
+// another, all within one fetch timeout.
+func (e *Element) loadCards() map[string]*agentCard {
+	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
+	defer cancel()
+	cards := map[string]*agentCard{}
+	for _, registry := range e.settings.registries {
+		if ctx.Err() != nil {
+			break
+		}
+		for _, cardURL := range e.fetcher.fetchRegistry(ctx, registry) {
+			if ctx.Err() != nil {
+				break
+			}
+			if card := e.fetcher.fetchCard(ctx, cardURL); card != nil && card.jwksURI != "" {
+				cards[card.jwksURI] = card
+			}
+		}
+	}
+	return cards
+}
+
+// reportUnsupportedAlgorithm logs a shared secret arriving from an agent,
+// which points at a misconfigured agent, once for each key rather than on
+// every request. The key id is chosen by whoever holds the directory, so the
+// set remembered is bounded.
+func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
+	if algorithm != AlgorithmHMACSHA256 ||
+		!e.Logger().Enabled(context.Background(), slog.LevelWarn) ||
+		!e.rememberOnce(e.sharedSecretsLogged, keyID) {
+		return
+	}
+	e.Logger().Warn(fmt.Sprintf(logSharedSecretAlgorithm, algorithm, keyID))
+}
+
+// logDirectoryPending logs the first Timeout for each directory at warning
+// level, so a slow or unreachable directory shows in production logs, and
+// every later one at debug level, so a popular agent's slow directory does
+// not drown the log.
+func (e *Element) logDirectoryPending(keyURL string) {
+	message := fmt.Sprintf(logDirectoryPending, keyURL, e.settings.waitBudget.Milliseconds())
+	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
+		e.rememberOnce(e.pendingLogged, keyURL) {
+		e.Logger().Warn(message)
+		return
+	}
+	e.Logger().Debug(message)
+}
+
+// rememberOnce adds key to set, giving true the first time and false
+// afterwards, or once the set holds as many as it may.
+func (e *Element) rememberOnce(set map[string]struct{}, key string) bool {
+	e.loggedMu.Lock()
+	defer e.loggedMu.Unlock()
+	if _, seen := set[key]; seen || len(set) >= maximumLoggedKeys {
+		return false
+	}
+	set[key] = struct{}{}
+	return true
+}
+
+// coversTheRequest reports whether the signature covers something that ties
+// it to the request it arrived on.
+func coversTheRequest(c *signatureCandidate) bool {
+	for _, component := range c.covered {
+		if name, ok := component.asString(); ok && (name == "@authority" || name == "@target-uri") {
+			return true
+		}
+	}
+	return false
+}
+
+// findAgent gives the Signature-Agent member the signature covers. A member
+// the signature does not cover says nothing about the agent, because anyone
+// can add a header to a request.
+// See https://github.com/51Degrees/specifications/blob/a4484e8/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L430-L443
+func findAgent(c *signatureCandidate, agents []signatureAgent) *signatureAgent {
+	if len(agents) == 0 {
+		return nil
+	}
+	for _, component := range c.covered {
+		if name, ok := component.asString(); !ok || name != EvidenceSignatureAgentName {
+			continue
+		}
+		label, ok := stringParameter(component.parameters, "key")
+		if !ok {
+			// The whole header is covered, so it has to name one agent for
+			// there to be no doubt which one signed.
+			if len(agents) == 1 {
+				return &agents[0]
+			}
+			return nil
+		}
+		for i := range agents {
+			if agents[i].label == label {
+				return &agents[i]
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+// fromUnixSeconds gives a signature time, or false where it names a time
+// outside the years 1 to 9999.
+func fromUnixSeconds(seconds int64) (time.Time, bool) {
+	if seconds < earliestUnixSeconds || seconds > latestUnixSeconds {
+		return time.Time{}, false
+	}
+	return time.Unix(seconds, 0).UTC(), true
+}
+
+// evidenceResolver rebuilds the covered components of a request signature
+// from the Evidence, reading only the source the signature arrived under,
+// because a base built from two different requests is one no agent signed.
+type evidenceResolver struct {
+	evidence core.Evidence
+	src      *source
+}
+
+func (r evidenceResolver) get(key string) (string, bool) { return evidenceText(r.evidence, key) }
+
+func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	// A component of a related request, which only arises when signing a
+	// response.
+	if _, req := parameter(component.parameters, "req"); req {
+		return "", false
+	}
+	if name[0] == '@' {
+		return r.derived(name)
+	}
+	if !isCoveredHeader(name) {
+		return "", false
+	}
+	header, ok := r.get(r.src.prefix + "." + name)
+	if !ok {
+		return "", false
+	}
+	if label, ok := stringParameter(component.parameters, "key"); ok {
+		// RFC 9421 section 2.1.2 puts the strict serialization of the member
+		// value on the line, not the text the sender wrote.
+		d, ok := parseDictionary(header)
+		if !ok {
+			return "", false
+		}
+		m := d.get(label)
+		if m == nil {
+			return "", false
+		}
+		return serializeMember(m), true
+	}
+	// The strict and byte sequence forms need the header written again,
+	// which the Element does not do.
+	for _, flag := range []string{"sf", "bs", "tr"} {
+		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
+	return strings.TrimSpace(header), true
+}
+
+// isCoveredHeader reports whether the Element reads a covered header.
+func isCoveredHeader(name string) bool {
+	for _, accepted := range coveredHeaderNames {
+		if strings.EqualFold(accepted, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r evidenceResolver) scheme() (string, bool) {
+	protocol, ok := r.get(r.src.protocol)
+	return strings.ToLower(strings.TrimSpace(protocol)), ok
+}
+
+func (r evidenceResolver) derived(name string) (string, bool) {
+	switch name {
+	case "@authority":
+		host, ok := r.get(r.src.host)
+		if !ok {
+			return "", false
+		}
+		scheme, _ := r.scheme()
+		return buildAuthority(host, scheme)
+	case "@scheme":
+		return r.scheme()
+	case "@method":
+		// RFC 9421 section 2.2.1 takes the method as the request carried
+		// it, with no change to its case.
+		method, ok := r.get(r.src.method)
+		return method, ok && method != ""
+	case "@path":
+		// RFC 9421 section 2.2.6. An empty path is the single slash.
+		path, ok := r.get(r.src.path)
+		if ok && path == "" {
+			path = "/"
+		}
+		return path, ok
+	case "@query":
+		// RFC 9421 section 2.2.7. A request with no query still has the
+		// question mark on its own.
+		query, ok := r.get(r.src.query)
+		return "?" + query, ok
+	case "@target-uri":
+		return r.targetURI()
+	}
+	return "", false
+}
+
+// targetURI gives the whole address the request was made to, as RFC 9421
+// section 2.2.2 describes. Every part has to be there, because an address
+// missing its path or its query is a different address. The Evidence holds
+// the query without its '?', so a request with no query and one with an
+// empty query look the same, and the common case, no query at all, is what
+// is built.
+func (r evidenceResolver) targetURI() (string, bool) {
+	scheme, okScheme := r.scheme()
+	host, okHost := r.get(r.src.host)
+	path, okPath := r.get(r.src.path)
+	query, okQuery := r.get(r.src.query)
+	if !okScheme || !okHost || !okPath || !okQuery {
+		return "", false
+	}
+	authority, ok := buildAuthority(host, scheme)
+	if !ok {
+		return "", false
+	}
+	if path == "" {
+		path = "/"
+	}
+	if query != "" {
+		query = "?" + query
+	}
+	return scheme + "://" + authority + path + query, true
+}
+
+// outcome is what the Element worked out about one request, before it
+// becomes the Element Data.
+type outcome struct {
+	status, reason              string
+	agent, keyID, algorithm     string
+	nonce, purpose              string
+	name, productToken, cardURL string
+	created, expires            *time.Time
+	directoryRead               bool
+	// missing is the message a detail Property carries with no value.
+	missing string
+}
+
+func (o *outcome) fail(status, reason, missing string) *outcome {
+	o.status, o.reason, o.missing = status, reason, missing
+	return o
+}
+
+// applyCard fills the card Properties, and the purpose where the directory
+// does not give one.
+func (o *outcome) applyCard(c *agentCard) {
+	o.name, o.productToken, o.cardURL = c.clientName, c.productToken, c.clientID
+	if o.purpose == "" {
+		o.purpose = c.purpose
+	}
+}
+
+// apply writes the outcome into the Element Data.
+func (o *outcome) apply(d core.ElementData) {
+	text := func(v string) engines.AspectPropertyValue[string] {
+		if v == "" {
+			return engines.NoValue[string](o.missing)
+		}
+		return engines.NewAspectPropertyValue(v)
+	}
+	when := func(v *time.Time) engines.AspectPropertyValue[time.Time] {
+		if v == nil {
+			return engines.NoValue[time.Time](o.missing)
+		}
+		return engines.NewAspectPropertyValue(*v)
+	}
+	card := func(v string) engines.AspectPropertyValue[string] {
+		if v == "" {
+			return noCard
+		}
+		return engines.NewAspectPropertyValue(v)
+	}
+	purpose := engines.NewAspectPropertyValue(o.purpose)
+	if o.purpose == "" {
+		purpose = purposeNotRead
+		if o.directoryRead {
+			purpose = purposeNotStated
+		}
+	}
+	d.Set(PropertyStatus, engines.NewAspectPropertyValue(o.status))
+	d.Set(PropertyReason, engines.NewAspectPropertyValue(o.reason))
+	d.Set(PropertyAgent, text(o.agent))
+	d.Set(PropertyKeyID, text(o.keyID))
+	d.Set(PropertyAlgorithm, text(o.algorithm))
+	d.Set(PropertyCreated, when(o.created))
+	d.Set(PropertyExpires, when(o.expires))
+	d.Set(PropertyNonce, text(o.nonce))
+	d.Set(PropertyPurpose, purpose)
+	d.Set(PropertyName, card(o.name))
+	d.Set(PropertyProductToken, card(o.productToken))
+	d.Set(PropertyCardURL, card(o.cardURL))
+}
+
+// The values a request with no signature headers gets, which never change.
+var (
+	statusAbsent      = engines.NewAspectPropertyValue(StatusAbsent)
+	reasonNoSignature = engines.NewAspectPropertyValue(ReasonNoSignature)
+	absentText        = engines.NoValue[string](noValueAbsent)
+	absentTime        = engines.NoValue[time.Time](noValueAbsent)
+	purposeNotRead    = engines.NoValue[string](noValuePurposeNotRead)
+	purposeNotStated  = engines.NoValue[string](noValuePurposeNotStated)
+	noCard            = engines.NoValue[string](noValueNoCard)
+)
+
+// applyAbsent writes the values of a request with no signature headers.
+func applyAbsent(d core.ElementData) {
+	d.Set(PropertyStatus, statusAbsent)
+	d.Set(PropertyReason, reasonNoSignature)
+	d.Set(PropertyAgent, absentText)
+	d.Set(PropertyKeyID, absentText)
+	d.Set(PropertyAlgorithm, absentText)
+	d.Set(PropertyCreated, absentTime)
+	d.Set(PropertyExpires, absentTime)
+	d.Set(PropertyNonce, absentText)
+	d.Set(PropertyPurpose, purposeNotRead)
+	d.Set(PropertyName, noCard)
+	d.Set(PropertyProductToken, noCard)
+	d.Set(PropertyCardURL, noCard)
+}
