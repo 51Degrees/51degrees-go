@@ -60,7 +60,7 @@ type algorithmResolution struct {
 // to check with, so the algorithm is unsupported and the name reported is
 // the one the signature asked for. Where neither names one, the name
 // reported is whatever the key said about itself.
-// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L686-L721
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L709-L744
 func resolveAlgorithm(k *jsonWebKey, signatureAlgorithm string) algorithmResolution {
 	fromKey, keyNames := algorithmFromKey(k)
 	fromSignature := strings.ToLower(signatureAlgorithm)

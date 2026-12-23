@@ -278,7 +278,7 @@ func parseRegistry(text string) []string {
 // no user information, and a host written as an IP address must not be in a
 // range that only appears inside a network, because a sender-chosen address
 // in one is how a server is made to fetch its own internal services.
-// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L589-L613
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L612-L636
 func isSafeURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	// Anything before an '@' in the authority names a user rather than a

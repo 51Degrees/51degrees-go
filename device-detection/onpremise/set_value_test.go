@@ -58,7 +58,7 @@ func (w *valueWriter) Process(fd core.FlowData) error {
 // Device Detection set it to." A value written into the DeviceData after the
 // engine is the one every later read gives, for a Property the data file
 // holds, whether the native value was read before the write or not.
-// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L284-L295
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L284-L295
 func TestAValueSetReplacesTheDataFileValue(t *testing.T) {
 	for _, readFirst := range []bool{false, true} {
 		name := "not read before"

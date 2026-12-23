@@ -31,7 +31,7 @@ import (
 // Data key ... and a Flow Element whose specification says it writes named
 // Properties of another Flow Element's instance ... A Flow Element of the
 // second kind writes only the Properties its specification names."
-// See https://github.com/51Degrees/specifications/blob/7934146/pipeline-specification/features/thread-safety.md?plain=1#L145-L155
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/features/thread-safety.md?plain=1#L145-L155
 
 // newGuardedData gives Element Data that refuses a late write with a panic,
 // as Element Data that calls CheckWrite does.
