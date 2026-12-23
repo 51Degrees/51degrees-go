@@ -585,29 +585,45 @@ func TestOnlyAByteSequenceIsASignature(t *testing.T) {
 	}
 }
 
-// A signature whose base would pass maximumSignatureBaseBytes is not
-// checked, and reports Invalid with the reason Malformed, as a header that
-// can't be read does. Here each covered component names the whole
-// Signature-Input, made distinct by a parameter of its own, so the base
-// would grow with the square of the header. The request still carries a
-// Web Bot Auth signature, so IsCrawler is set.
+// A signature whose covered components are "host";x=1 to "host";x=3000,
+// all distinct, has a base over maximumSignatureBaseBytes. It is not
+// checked, and reports Unverified with the reason BaseTooLarge. The request
+// still carries a Web Bot Auth signature, so IsCrawler is set and
+// HumanConfidence is Low. The same signature with "host";x=1 to
+// "host";x=100 has a base under the limit and is checked as before.
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L511-L519
+// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/automated-testing.md?plain=1#L391-L396
 func TestASignatureBaseOverTheLimitIsNotCheckedAndStillCounts(t *testing.T) {
-	s := newSigner()
-	for i := 0; i < 400; i++ {
-		s.extra = append(s.extra, [2]string{fmt.Sprintf(`"signature-input";p%d`, i), "x"})
-	}
-	f := newCrawlerFixture(t, verified, fixtureOptions{})
-	fd := f.process(t, signedRequest(s))
-	d, err := core.Get[*Data](fd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantOutcome(t, d, StatusInvalid, ReasonMalformed)
-	if got := isCrawler(t, fd); got != "true" {
-		t.Errorf("IsCrawler is %s, want true", got)
-	}
-	if got := humanConfidence(t, fd); got != "Low" {
-		t.Errorf("HumanConfidence is %s, want Low", got)
+	for _, c := range []struct {
+		components     int
+		status, reason string
+	}{
+		{3000, StatusUnverified, ReasonBaseTooLarge},
+		{100, StatusVerified, ReasonVerified},
+	} {
+		t.Run(fmt.Sprintf("%d components", c.components), func(t *testing.T) {
+			s := newSigner()
+			for i := 1; i <= c.components; i++ {
+				s.extra = append(s.extra, [2]string{fmt.Sprintf(`"host";x=%d`, i), "example.com"})
+			}
+			if over := len(s.signRequest().base) > maximumSignatureBaseBytes; over != (c.status == StatusUnverified) {
+				t.Fatalf("the base is %d bytes, which is not what the case needs",
+					len(s.signRequest().base))
+			}
+			f := newCrawlerFixture(t, verified, fixtureOptions{})
+			fd := f.process(t, signedRequest(s))
+			d, err := core.Get[*Data](fd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOutcome(t, d, c.status, c.reason)
+			if got := isCrawler(t, fd); got != "true" {
+				t.Errorf("IsCrawler is %s, want true", got)
+			}
+			if got := humanConfidence(t, fd); got != "Low" {
+				t.Errorf("HumanConfidence is %s, want Low", got)
+			}
+		})
 	}
 }
 

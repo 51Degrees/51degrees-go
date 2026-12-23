@@ -122,9 +122,11 @@ func newSigner() *signer {
 	}
 }
 
-// signed holds the three headers of a signed request.
+// signed holds the three headers of a signed request, and the signature base
+// they were signed over.
 type signed struct {
 	signature, input, agent string
+	base                    string
 }
 
 // signRequest signs the request. The signature base is written out here line
@@ -180,6 +182,7 @@ func (s *signer) signRequest() signed {
 		signature: s.label + "=:" + base64.StdEncoding.EncodeToString(sign([]byte(base.String()))) + ":",
 		input:     s.label + "=" + params,
 		agent:     agentHeader,
+		base:      base.String(),
 	}
 }
 

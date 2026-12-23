@@ -660,25 +660,72 @@ func parameterHeader(size int) string {
 // both where it is signed and where it is made of parameters, each name new,
 // which would take time in proportion to the square of its length if each
 // parameter were compared with every earlier one. Headers this long make a
-// signature base over maximumSignatureBaseBytes, so they report Malformed
-// without a check, and a signed header that keeps its base under the limit
-// verifies.
+// signature base over maximumSignatureBaseBytes, so they report Unverified
+// with the reason BaseTooLarge without a check, and a signed header that
+// keeps its base under the limit verifies.
 func TestALargeSignatureHeaderIsAnsweredInLinearTime(t *testing.T) {
 	h := withTestKey(t)
 	wantOutcome(t, h.process(t, signedWithInputOf(t, maximumSignatureBaseBytes/2)),
 		StatusVerified, ReasonVerified)
 	wantOutcome(t, h.process(t, signedWithInputOf(t, largeHeaderBytes)),
-		StatusInvalid, ReasonMalformed)
+		StatusUnverified, ReasonBaseTooLarge)
 	wantLinearGrowth(t, func(size int) {
 		h.process(t, signedWithInputOf(t, size))
 	})
 	evidence := newSigner().signRequest().evidence("header")
 	evidence["header.signature-input"] = parameterHeader(largeHeaderBytes)
-	wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonMalformed)
+	wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonBaseTooLarge)
 	wantLinearGrowth(t, func(size int) {
 		evidence["header.signature-input"] = parameterHeader(size)
 		h.process(t, evidence)
 	})
+}
+
+// signedWithBaseOf gives a request whose signature base is exactly length
+// bytes, padded with a nonce, signed so that it verifies.
+func signedWithBaseOf(t *testing.T, length int) map[string]any {
+	t.Helper()
+	s := newSigner()
+	s.nonce = ptr("")
+	short := len(s.signRequest().base)
+	if length < short {
+		t.Fatalf("a signature base can't be shorter than %d bytes", short)
+	}
+	s.nonce = ptr(strings.Repeat("n", length-short))
+	r := s.signRequest()
+	if got := len(r.base); got != length {
+		t.Fatalf("the signature base is %d bytes, want %d", got, length)
+	}
+	return r.evidence("header")
+}
+
+// A signature base of exactly maximumSignatureBaseBytes, 65,536 bytes with
+// the @signature-params line, is built and verifies. One byte more is not
+// built, and reports Unverified with the reason BaseTooLarge, with the
+// details the signature carries kept.
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L404-L408
+// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L511-L519
+func TestASignatureBaseIsHeldTo64KB(t *testing.T) {
+	h := withTestKey(t)
+	wantOutcome(t, h.process(t, signedWithBaseOf(t, 65_536)),
+		StatusVerified, ReasonVerified)
+	d := h.process(t, signedWithBaseOf(t, 65_537))
+	wantOutcome(t, d, StatusUnverified, ReasonBaseTooLarge)
+	if got := d.AgentSignatureKeyId().ValueOrDefault(""); got != testThumbprint {
+		t.Errorf("AgentSignatureKeyId is %q, want %q", got, testThumbprint)
+	}
+	if got := d.AgentSignatureAgent().ValueOrDefault(""); got != testAgent {
+		t.Errorf("AgentSignatureAgent is %q, want %q", got, testAgent)
+	}
+	if got := d.AgentSignatureCreated().ValueOrDefault(time.Time{}); !got.Equal(time.Unix(testCreated, 0)) {
+		t.Errorf("AgentSignatureCreated is %v", got)
+	}
+	if got := d.AgentSignaturePurpose().NoValueMessage(); got != noValuePurposeNotRead {
+		t.Errorf("AgentSignaturePurpose says %q, want %q", got, noValuePurposeNotRead)
+	}
+	if got := h.transport.count(testDirectoryURL); got != 1 {
+		t.Errorf("the directory was fetched %d times, want once, for the base of 65,536 bytes", got)
+	}
 }
 
 // Parameters are read in time in proportion to their number.

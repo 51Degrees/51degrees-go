@@ -161,6 +161,9 @@ const (
 	ReasonKeyExpired = "KeyExpired"
 	// ReasonUnsupportedAlgorithm: the Element does not verify the algorithm.
 	ReasonUnsupportedAlgorithm = "UnsupportedAlgorithm"
+	// ReasonBaseTooLarge: the signature base would have held more than 64
+	// KB, so the signature was not checked.
+	ReasonBaseTooLarge = "BaseTooLarge"
 	// ReasonSignatureMismatch: the signature did not check out against the
 	// key the agent publishes.
 	ReasonSignatureMismatch = "SignatureMismatch"

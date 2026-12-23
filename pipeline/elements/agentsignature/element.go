@@ -489,9 +489,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	case baseUnavailable:
 		return o.fail(StatusUnverified, ReasonComponentUnavailable, noValueNotSent)
 	case baseTooLarge:
-		// A base past the limit is a signature that cannot be read, as a
-		// header that cannot be read is.
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+		return o.fail(StatusUnverified, ReasonBaseTooLarge, noValueNotSent)
 	}
 	entry := e.cache.lookup(agent)
 	if entry == nil {
