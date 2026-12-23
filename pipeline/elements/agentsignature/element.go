@@ -436,6 +436,12 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	c *signatureCandidate, agents []signatureAgent, o *outcome) *outcome {
 	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
+	// A list of covered components that names one identifier twice breaks
+	// RFC 9421 section 2.1, so it is refused before anything else about the
+	// signature is read.
+	if repeatsAnIdentifier(c.covered) {
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
+	}
 	// A time outside the range the Element can hold is not a time at all.
 	// Carrying it forward as the nearest time that can be held would make a
 	// created far in the future read as one long ago, which would then pass

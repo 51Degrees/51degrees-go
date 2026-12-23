@@ -194,6 +194,58 @@ func TestEachCheckGivesItsOutcome(t *testing.T) {
 	}
 }
 
+// A list of covered components that names one identifier twice reports
+// Invalid with the reason Malformed, before every later check. The cases
+// would otherwise give MissingParameter, NoAgent, UnboundSignature and
+// ComponentUnavailable. The key id, read with the signature's parameters,
+// keeps its value, no time is read, and no directory is fetched.
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L366-L374
+func TestARepeatedIdentifierIsMalformedBeforeAnyLaterCheck(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*signer)
+	}{
+		{"the authority twice", func(s *signer) {
+			s.extra = [][2]string{{`"@authority"`, "example.com"}}
+		}},
+		{"the agent member twice", func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";key="agent1"`, `"` + testAgent + `"`}}
+		}},
+		{"the authority twice with no created", func(s *signer) {
+			s.extra = [][2]string{{`"@authority"`, "example.com"}}
+			s.created = nil
+		}},
+		{"a header twice with no agent covered", func(s *signer) {
+			s.agent = ""
+			s.extra = [][2]string{{`"host"`, "example.com"}, {`"host"`, "example.com"}}
+		}},
+		{"a header twice with no authority covered", func(s *signer) {
+			s.coverAuthority = false
+			s.extra = [][2]string{{`"host"`, "example.com"}, {`"host"`, "example.com"}}
+		}},
+		{"a header outside the accepted Evidence twice", func(s *signer) {
+			s.extra = [][2]string{{`"content-type"`, "text/html"}, {`"content-type"`, "text/html"}}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := withTestKey(t)
+			s := newSigner()
+			c.change(s)
+			d := h.process(t, s.signRequest().evidence("header"))
+			wantOutcome(t, d, StatusInvalid, ReasonMalformed)
+			if got := d.AgentSignatureKeyId().ValueOrDefault(""); got != testThumbprint {
+				t.Errorf("AgentSignatureKeyId is %q, want %q", got, testThumbprint)
+			}
+			if got := d.AgentSignatureExpires().NoValueMessage(); got != noValueMalformed {
+				t.Errorf("AgentSignatureExpires says %q, want %q", got, noValueMalformed)
+			}
+			if got := h.transport.count(testDirectoryURL); got != 0 {
+				t.Errorf("the directory was fetched %d times, want none", got)
+			}
+		})
+	}
+}
+
 // A maximum lifetime, where one is set, makes a signature valid for longer
 // Expired.
 func TestAMaximumLifetimeIsApplied(t *testing.T) {

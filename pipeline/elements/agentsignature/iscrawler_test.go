@@ -610,3 +610,26 @@ func TestASignatureBaseOverTheLimitIsNotCheckedAndStillCounts(t *testing.T) {
 		t.Errorf("HumanConfidence is %s, want Low", got)
 	}
 }
+
+// A signature whose covered components name "@authority" twice reports
+// Invalid with the reason Malformed. The request still carries a Web Bot
+// Auth signature, so IsCrawler is set and HumanConfidence is Low.
+// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L366-L374
+// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/automated-testing.md?plain=1#L388-L390
+func TestARepeatedIdentifierIsMalformedAndStillCounts(t *testing.T) {
+	s := newSigner()
+	s.extra = [][2]string{{`"@authority"`, "example.com"}}
+	f := newCrawlerFixture(t, verified, fixtureOptions{})
+	fd := f.process(t, signedRequest(s))
+	d, err := core.Get[*Data](fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, d, StatusInvalid, ReasonMalformed)
+	if got := isCrawler(t, fd); got != "true" {
+		t.Errorf("IsCrawler is %s, want true", got)
+	}
+	if got := humanConfidence(t, fd); got != "Low" {
+		t.Errorf("HumanConfidence is %s, want Low", got)
+	}
+}

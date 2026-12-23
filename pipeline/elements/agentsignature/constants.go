@@ -123,7 +123,8 @@ const (
 	// ReasonNoSignature: neither Signature nor Signature-Input was present.
 	ReasonNoSignature = "NoSignature"
 	// ReasonMalformed: one of the two headers was present without the
-	// other, or one of the three headers could not be read.
+	// other, one of the three headers could not be read, or a signature
+	// named one component identifier more than once.
 	ReasonMalformed = "Malformed"
 	// ReasonTagMismatch: no signature carried the web-bot-auth tag.
 	ReasonTagMismatch = "TagMismatch"

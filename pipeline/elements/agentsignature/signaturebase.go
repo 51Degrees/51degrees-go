@@ -53,6 +53,29 @@ const (
 	baseTooLarge
 )
 
+// repeatsAnIdentifier reports whether a list of covered components names one
+// component identifier more than once, which RFC 9421 section 2.1 forbids,
+// saying "each component identifier MUST occur only once". Identifiers are
+// compared in their strict serialization, so two spellings of one identifier
+// are the same identifier, and identifiers whose parameters differ are not.
+// A component that is not a string is not an identifier, so it is left for
+// buildSignatureBase to refuse.
+// See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
+func repeatsAnIdentifier(components []sfItem) bool {
+	seen := make(map[string]struct{}, len(components))
+	for _, component := range components {
+		if _, ok := component.asString(); !ok {
+			continue
+		}
+		identifier := serializeItem(component)
+		if _, dup := seen[identifier]; dup {
+			return true
+		}
+		seen[identifier] = struct{}{}
+	}
+	return false
+}
+
 // buildSignatureBase builds the signature base RFC 9421 section 2.5 sets
 // out, being one line for each covered component in the order the signer
 // listed them, then the @signature-params line. Every identifier is checked
