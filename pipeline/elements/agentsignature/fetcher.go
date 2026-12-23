@@ -219,7 +219,11 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", f.userAgent)
-	return f.client.Do(request)
+	response, err := f.client.Do(request)
+	if errors.Is(err, errRefusedAddress) {
+		return nil, errRefusedAddress
+	}
+	return response, err
 }
 
 // readBody gives the body, or false where it is longer than the limit,

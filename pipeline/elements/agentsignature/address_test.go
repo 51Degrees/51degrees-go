@@ -23,10 +23,19 @@
 package agentsignature
 
 import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
 // refusedLog is what the Element logs for a key directory at an address it
@@ -118,6 +127,169 @@ func TestADirectoryWrittenAsAGloballyReachableAddressIsFetched(t *testing.T) {
 				t.Errorf("%s was fetched %d times, want once", origin, got)
 			}
 		})
+	}
+}
+
+// fakeNetwork resolves names from a table and records every lookup and
+// every connection the Element's own client makes. connect, where it is set,
+// makes the connection.
+type fakeNetwork struct {
+	mu      sync.Mutex
+	names   map[string][]netip.Addr
+	lookups []string
+	dials   []string
+	connect func(ctx context.Context) (net.Conn, error)
+}
+
+func (n *fakeNetwork) lookup(_ context.Context, _, host string) ([]netip.Addr, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.lookups = append(n.lookups, host)
+	addrs, ok := n.names[host]
+	if !ok {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	return addrs, nil
+}
+
+func (n *fakeNetwork) dial(ctx context.Context, _, address string) (net.Conn, error) {
+	n.mu.Lock()
+	n.dials = append(n.dials, address)
+	n.mu.Unlock()
+	if n.connect == nil {
+		return nil, errors.New("the fake network makes no connection")
+	}
+	return n.connect(ctx)
+}
+
+func (n *fakeNetwork) recorded() (lookups, dials []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.lookups...), append([]string(nil), n.dials...)
+}
+
+func addrs(values ...string) []netip.Addr {
+	out := make([]netip.Addr, len(values))
+	for i, v := range values {
+		out[i] = netip.MustParseAddr(v)
+	}
+	return out
+}
+
+// newOwnClientHarness builds the harness with the Element's own client,
+// resolving and connecting through network.
+func newOwnClientHarness(t *testing.T, network *fakeNetwork, roots *x509.CertPool) *harness {
+	t.Helper()
+	log := &strings.Builder{}
+	b := NewBuilder().setClock(func() time.Time { return testNow }).
+		SetLogger(logTo(log)).SetWaitBudget(2*time.Second).
+		setDialing(network.lookup, network.dial, roots)
+	e, err := b.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := core.NewPipelineBuilder().SetLogger(logTo(log)).AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return &harness{pipeline: p, element: e, log: log}
+}
+
+// A key directory at a name that resolves only to addresses the Element
+// does not connect to is not fetched, and no connection is made. The
+// request reports Unverified with the reason DirectoryUnavailable, and the
+// log says the address may not be fetched.
+func TestADirectoryAtANameResolvingToARefusedAddressIsNotFetched(t *testing.T) {
+	for name, resolved := range map[string][]netip.Addr{
+		"loopback":              addrs("127.0.0.1"),
+		"private":               addrs("10.0.0.1"),
+		"loopback in both":      addrs("::1", "127.0.0.1"),
+		"link local":            addrs("169.254.169.254"),
+		"unique local":          addrs("fd12:3456::1"),
+		"mapped loopback":       addrs("::ffff:127.0.0.1"),
+		"NAT64 private":         addrs("64:ff9b::c0a8:101"),
+		"6to4 private":          addrs("2002:a00:1::1"),
+		"benchmarking":          addrs("198.18.0.1"),
+		"this network":          addrs("0.0.0.1"),
+		"multicast":             addrs("239.1.2.3", "ff05::2"),
+		"IPv4-compatible":       addrs("::a00:1"),
+		"documentation in both": addrs("192.0.2.10", "2001:db8::10"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			network := &fakeNetwork{names: map[string][]netip.Addr{"signature-agent.test": resolved}}
+			h := newOwnClientHarness(t, network, nil)
+			d := h.process(t, newSigner().signRequest().evidence("header"))
+			wantOutcome(t, d, StatusUnverified, ReasonDirectoryUnavailable)
+			lookups, dials := network.recorded()
+			if len(lookups) != 1 || lookups[0] != "signature-agent.test" {
+				t.Errorf("the lookups were %v, want signature-agent.test once", lookups)
+			}
+			if len(dials) != 0 {
+				t.Errorf("the client connected to %v", dials)
+			}
+			if !strings.Contains(h.log.String(), refusedLog) {
+				t.Errorf("the log does not say the address may not be fetched:\n%s", h.log)
+			}
+		})
+	}
+}
+
+// A key directory at a name that resolves to a globally reachable address is
+// fetched over a connection to the address that was checked, with the name
+// resolved once, and verifies. An address that fails the check is skipped.
+func TestADirectoryAtAGloballyReachableNameIsFetchedFromTheCheckedAddress(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != DirectoryPath || r.Host != "example.com" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", DirectoryMediaType)
+		_, _ = w.Write([]byte(testDirectory("")))
+	}))
+	defer server.Close()
+	network := &fakeNetwork{
+		names: map[string][]netip.Addr{"example.com": addrs("127.0.0.1", "8.8.8.8")},
+		connect: func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		},
+	}
+	h := newOwnClientHarness(t, network, server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	s := newSigner()
+	s.agent = "https://example.com"
+	wantOutcome(t, h.process(t, s.signRequest().evidence("header")), StatusVerified, ReasonVerified)
+	lookups, dials := network.recorded()
+	if len(lookups) != 1 || lookups[0] != "example.com" {
+		t.Errorf("the lookups were %v, want example.com once", lookups)
+	}
+	if len(dials) != 1 || dials[0] != "8.8.8.8:443" {
+		t.Errorf("the client connected to %v, want 8.8.8.8:443 only", dials)
+	}
+}
+
+// The dialer tries each address that passes the check in the order the
+// resolver gave them, and connects to nothing else. Where none passes it
+// gives errRefusedAddress.
+func TestTheDialerConnectsOnlyToCheckedAddresses(t *testing.T) {
+	network := &fakeNetwork{names: map[string][]netip.Addr{
+		"mixed.test":   addrs("10.0.0.1", "2606:4700::1", "fe80::1", "8.8.8.8"),
+		"private.test": addrs("192.168.0.1", "fc00::1"),
+	}}
+	d := newCheckedDialer(network.lookup, network.dial)
+	if _, err := d.DialContext(context.Background(), "tcp", "mixed.test:443"); err == nil ||
+		errors.Is(err, errRefusedAddress) {
+		t.Errorf("mixed.test gave %v, want the fake network's error", err)
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", "private.test:443"); !errors.Is(err, errRefusedAddress) {
+		t.Errorf("private.test gave %v, want errRefusedAddress", err)
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", "[::ffff:127.0.0.1]:443"); !errors.Is(err, errRefusedAddress) {
+		t.Errorf("an IPv4-mapped loopback address gave %v, want errRefusedAddress", err)
+	}
+	_, dials := network.recorded()
+	want := []string{"[2606:4700::1]:443", "8.8.8.8:443"}
+	if strings.Join(dials, " ") != strings.Join(want, " ") {
+		t.Errorf("the client connected to %v, want %v", dials, want)
 	}
 }
 

@@ -23,6 +23,7 @@
 package agentsignature
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -72,6 +73,11 @@ type settings struct {
 	allowInlineDirectory      bool
 	maxResponseBytes          int
 	clock                     func() time.Time
+	// lookup, dial and rootCAs replace the resolver, the connection and the
+	// trusted roots of the Element's own client, for the tests.
+	lookup  lookupFunc
+	dial    dialFunc
+	rootCAs *x509.CertPool
 }
 
 // Builder builds an Element. Every setting has the default the
@@ -108,8 +114,19 @@ func (b *Builder) SetLogger(logger *slog.Logger) *Builder { b.logger = logger; r
 // registries are fetched with. The Element uses it exactly as it is given,
 // so the caller decides whether it follows redirects, and the Element does
 // not close it. Without one, the Element makes a client that follows no
-// redirects. The Element refuses a document from any address other than
-// the one it asked for, whichever client fetched it.
+// redirects, and that resolves each host itself and connects only to an
+// address that is neither multicast nor marked as not globally reachable in
+// the IANA IPv4 and IPv6 Special-Purpose Address Registries. An IPv6
+// address that carries an IPv4 address is held to the rule for that IPv4
+// address as well.
+//
+// Whichever client fetches, the Element refuses an address written as an IP
+// address that fails that rule, and refuses a document from any address
+// other than the one it asked for. A host name is resolved by the client,
+// so a client supplied here must apply the same rule when it connects. Its
+// transport resolves the name once, checks every address it gets, and
+// connects only to an address it checked, or it sends the fetches through a
+// proxy that does so.
 func (b *Builder) SetHTTPClient(client *http.Client) *Builder {
 	b.settings.client = client
 	return b
@@ -235,6 +252,13 @@ func (b *Builder) SetMaxResponseBytes(bytes int) *Builder {
 // setClock sets the clock the Element reads the time from, for the tests.
 func (b *Builder) setClock(clock func() time.Time) *Builder {
 	b.settings.clock = clock
+	return b
+}
+
+// setDialing replaces the resolver, the connection and the trusted roots of
+// the Element's own client, for the tests.
+func (b *Builder) setDialing(lookup lookupFunc, dial dialFunc, rootCAs *x509.CertPool) *Builder {
+	b.settings.lookup, b.settings.dial, b.settings.rootCAs = lookup, dial, rootCAs
 	return b
 }
 

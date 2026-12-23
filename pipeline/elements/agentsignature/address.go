@@ -23,7 +23,9 @@
 package agentsignature
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
 )
 
@@ -157,4 +159,75 @@ func carriedIPv4(a netip.Addr) (netip.Addr, bool) {
 		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
 	}
 	return netip.Addr{}, false
+}
+
+// lookupFunc resolves a host name to its addresses.
+type lookupFunc func(ctx context.Context, network, host string) ([]netip.Addr, error)
+
+// dialFunc connects to an address written as an IP address and a port.
+type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+// checkedDialer connects the Element's own client. It resolves the host
+// itself, checks every address it gets, and connects only to an address that
+// passed, so the address connected to is always one that was checked.
+type checkedDialer struct {
+	lookup lookupFunc
+	dial   dialFunc
+}
+
+func newCheckedDialer(lookup lookupFunc, dial dialFunc) *checkedDialer {
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	return &checkedDialer{lookup: lookup, dial: dial}
+}
+
+// DialContext connects to the first address of the host that passes the
+// checks and answers. It gives errRefusedAddress where none passes.
+func (d *checkedDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		candidates = []netip.Addr{a}
+	} else {
+		resolved, err := d.lookup(ctx, lookupNetwork(network), host)
+		if err != nil {
+			return nil, err
+		}
+		// The resolver can give an IPv4 address in its IPv4-mapped form, as
+		// it does for one read from the hosts file, so each is checked and
+		// dialed as the IPv4 address it is.
+		for _, a := range resolved {
+			candidates = append(candidates, a.Unmap())
+		}
+	}
+	failure := errRefusedAddress
+	for _, a := range candidates {
+		if refusedAddress(a) {
+			continue
+		}
+		conn, err := d.dial(ctx, network, net.JoinHostPort(a.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		failure = err
+	}
+	return nil, failure
+}
+
+// lookupNetwork gives the network to resolve a name in for a dial network.
+func lookupNetwork(network string) string {
+	switch network {
+	case "tcp4", "udp4":
+		return "ip4"
+	case "tcp6", "udp6":
+		return "ip6"
+	}
+	return "ip"
 }

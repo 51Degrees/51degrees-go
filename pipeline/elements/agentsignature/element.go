@@ -24,6 +24,7 @@ package agentsignature
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -152,11 +153,17 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		// It has a transport of its own, so that closing the Element closes
 		// only its own connections, and so that a key directory cannot hold a
 		// fetch with megabytes of response headers.
+		// The transport resolves each host itself and connects only to an
+		// address it checked. It connects directly rather than through a
+		// proxy, so the address it connects to is the one it checked.
 		transport := &http.Transport{
-			Proxy:                  http.ProxyFromEnvironment,
+			DialContext:            newCheckedDialer(s.lookup, s.dial).DialContext,
 			ForceAttemptHTTP2:      true,
 			IdleConnTimeout:        idleConnectionTimeout,
 			MaxResponseHeaderBytes: maximumResponseHeaderBytes,
+		}
+		if s.rootCAs != nil {
+			transport.TLSClientConfig = &tls.Config{RootCAs: s.rootCAs}
 		}
 		e.client = &http.Client{Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
