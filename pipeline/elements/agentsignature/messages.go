@@ -62,8 +62,8 @@ const (
 		"read because %s. The signature status is unaffected."
 	logRegistryIgnored = "The agent card registry at '%s' is ignored. The " +
 		"element reads a registry only at an HTTPS address that carries no " +
-		"user information and is not written as a private address. The " +
-		"signature status is unaffected."
+		"user information and is not written as an IP address the element " +
+		"does not connect to. The signature status is unaffected."
 	logMillisecondKeyTimes = "The key directory at '%s' carried key times in " +
 		"milliseconds where the standard uses seconds, so the times were " +
 		"divided by 1,000."

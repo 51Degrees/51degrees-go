@@ -30,8 +30,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -75,7 +75,7 @@ type fetcher struct {
 // gives a failed entry for anything that goes wrong.
 func (f *fetcher) fetch(ctx context.Context, rawURL, agentType string) *directoryEntry {
 	if !isSafeURL(rawURL) {
-		return f.failed(rawURL, "the address may not be fetched")
+		return f.failed(rawURL, errRefusedAddress.Error())
 	}
 	if agentType == AgentTypeCIMD {
 		return f.fetchCardAndKeys(ctx, rawURL)
@@ -128,7 +128,7 @@ func (f *fetcher) fetchCard(ctx context.Context, cardURL string) *agentCard {
 // addresses it lists that pass the address checks.
 func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []string {
 	if !isSafeURL(registryURL) {
-		f.logRegistry(registryURL, "the address may not be fetched")
+		f.logRegistry(registryURL, errRefusedAddress.Error())
 		return nil
 	}
 	response, err := f.send(ctx, registryURL, RegistryMediaType)
@@ -275,9 +275,8 @@ func parseRegistry(text string) []string {
 }
 
 // isSafeURL reports whether an address may be fetched. It must be HTTPS with
-// no user information, and a host written as an IP address must not be in a
-// range that only appears inside a network, because a sender-chosen address
-// in one is how a server is made to fetch its own internal services.
+// no user information, and a host written as an IP address must be one
+// refusedAddress allows. A host name is checked when the connection is made.
 // See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L612-L636
 func isSafeURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
@@ -293,11 +292,11 @@ func isSafeURL(rawURL string) bool {
 		return false
 	}
 	if strings.HasPrefix(u.Host, "[") {
-		ip := net.ParseIP(host)
-		return ip != nil && !isPrivate(ip)
+		ip, err := netip.ParseAddr(host)
+		return err == nil && !refusedAddress(ip)
 	}
 	if ip, numeric, ok := parseIPv4Host(host); numeric {
-		return ok && !isPrivate(ip)
+		return ok && !refusedAddress(ip)
 	}
 	return true
 }
@@ -306,36 +305,36 @@ func isSafeURL(rawURL string) bool {
 // is a number, so that 127.1, 2130706433 and 0x7f.0.0.1 are all read as the
 // loopback address they connect to. numeric is false for a host name, and ok
 // is false for a numeric host that is no IPv4 address, which is not fetched.
-func parseIPv4Host(host string) (ip net.IP, numeric, ok bool) {
+func parseIPv4Host(host string) (ip netip.Addr, numeric, ok bool) {
 	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
 	if !isNumber(labels[len(labels)-1]) {
-		return nil, false, false
+		return netip.Addr{}, false, false
 	}
 	if len(labels) > 4 {
-		return nil, true, false
+		return netip.Addr{}, true, false
 	}
 	parts := make([]uint64, len(labels))
 	for i, label := range labels {
 		n, ok := parseIPv4Number(label)
 		if !ok {
-			return nil, true, false
+			return netip.Addr{}, true, false
 		}
 		parts[i] = n
 	}
 	for _, n := range parts[:len(parts)-1] {
 		if n > 255 {
-			return nil, true, false
+			return netip.Addr{}, true, false
 		}
 	}
 	last := parts[len(parts)-1]
 	if last >= 1<<(8*(5-len(parts))) {
-		return nil, true, false
+		return netip.Addr{}, true, false
 	}
 	value := last
 	for i, n := range parts[:len(parts)-1] {
 		value |= n << (8 * (3 - i))
 	}
-	return net.IPv4(byte(value>>24), byte(value>>16), byte(value>>8), byte(value)), true, true
+	return netip.AddrFrom4([4]byte{byte(value >> 24), byte(value >> 16), byte(value >> 8), byte(value)}), true, true
 }
 
 // isNumber reports whether a label is written as a number, in decimal, in
@@ -361,25 +360,6 @@ func parseIPv4Number(label string) (uint64, bool) {
 	}
 	n, err := strconv.ParseUint(label, base, 64)
 	return n, err == nil
-}
-
-// isPrivate reports loopback, private, link local, site local, carrier
-// grade, unique local and the unspecified address, and an IPv4 address
-// mapped into IPv6, which is checked as the IPv4 address it carries.
-func isPrivate(ip net.IP) bool {
-	if v4 := ip.To4(); v4 != nil {
-		return v4.IsUnspecified() || v4[0] == 10 || v4[0] == 127 ||
-			(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
-			(v4[0] == 192 && v4[1] == 168) ||
-			(v4[0] == 169 && v4[1] == 254) ||
-			(v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127)
-	}
-	return ip.IsLoopback() || ip.IsUnspecified() ||
-		// fe80::/10 is link local, fec0::/10 is site local and fc00::/7 is
-		// held back for use inside one network.
-		(ip[0] == 0xfe && ip[1]&0xc0 == 0x80) ||
-		(ip[0] == 0xfe && ip[1]&0xc0 == 0xc0) ||
-		ip[0]&0xfe == 0xfc
 }
 
 // wasRedirected reports whether the response came from an address other than
