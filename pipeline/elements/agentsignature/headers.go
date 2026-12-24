@@ -56,36 +56,42 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 	}
 	out := make([]signatureCandidate, 0, len(input.keys))
 	for _, label := range input.keys {
-		member := input.get(label)
-		if !member.isList {
-			return nil, false
-		}
-		sig := signature.get(label)
-		if sig == nil || sig.isList {
-			return nil, false
-		}
-		bytes, ok := sig.item.value.([]byte)
+		c, ok := candidateOf(input.get(label), signature.get(label))
 		if !ok {
 			return nil, false
 		}
-		c := signatureCandidate{
-			covered:   member.items,
-			params:    serializeMember(member),
-			signature: bytes,
-		}
-		if v, ok := integerParameter(member.parameters, "created"); ok {
-			c.created = &v
-		}
-		if v, ok := integerParameter(member.parameters, "expires"); ok {
-			c.expires = &v
-		}
-		c.keyID, _ = stringParameter(member.parameters, "keyid")
-		c.tag, _ = stringParameter(member.parameters, "tag")
-		c.nonce, _ = stringParameter(member.parameters, "nonce")
-		c.algorithm, _ = stringParameter(member.parameters, "alg")
 		out = append(out, c)
 	}
 	return out, true
+}
+
+// candidateOf pairs a Signature-Input member with the Signature member of the
+// same label. The input must be an inner list and the signature a byte
+// sequence, or the pair can't be read.
+func candidateOf(member, sig *sfMember) (signatureCandidate, bool) {
+	if member == nil || !member.isList || sig == nil || sig.isList {
+		return signatureCandidate{}, false
+	}
+	bytes, ok := sig.item.value.([]byte)
+	if !ok {
+		return signatureCandidate{}, false
+	}
+	c := signatureCandidate{
+		covered:   member.items,
+		params:    serializeMember(member),
+		signature: bytes,
+	}
+	if v, ok := integerParameter(member.parameters, "created"); ok {
+		c.created = &v
+	}
+	if v, ok := integerParameter(member.parameters, "expires"); ok {
+		c.expires = &v
+	}
+	c.keyID, _ = stringParameter(member.parameters, "keyid")
+	c.tag, _ = stringParameter(member.parameters, "tag")
+	c.nonce, _ = stringParameter(member.parameters, "nonce")
+	c.algorithm, _ = stringParameter(member.parameters, "alg")
+	return c, true
 }
 
 // carriesWebBotAuth reports whether the two headers carry a Web Bot Auth

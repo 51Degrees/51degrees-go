@@ -23,6 +23,8 @@
 package agentsignature
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -217,6 +219,9 @@ func TestADirectoryTagWrittenAsATokenIsNotTheDirectoryTag(t *testing.T) {
 		for k, value := range v.Response.Headers {
 			header.Set(k, value)
 		}
+		// The body is changed, so the digest is left out and only the
+		// signature decides.
+		header.Del("Content-Digest")
 		header.Set("Signature-Input", strings.Replace(header.Get("Signature-Input"),
 			`tag="http-message-signatures-directory"`, c.tag, 1))
 		u, _ := url.Parse(v.Request.TargetURL)
@@ -230,11 +235,36 @@ func TestADirectoryTagWrittenAsATokenIsNotTheDirectoryTag(t *testing.T) {
 	}
 }
 
-// A response that carries no signature under the directory tag is accepted,
-// and its keys used, as one with neither header is. That covers one header
-// alone and headers that can't be read, over a body the published signature
-// doesn't sign.
-func TestAResponseWithNoReadableDirectorySignatureIsAccepted(t *testing.T) {
+// signDirectoryResponse signs a key directory response with the test key,
+// whose thumbprint the published directory holds, over the request's
+// authority alone, under the directory tag, and sets the two headers.
+func signDirectoryResponse(t *testing.T, targetURL string, r *http.Response) {
+	t.Helper()
+	input := "binding0=(\"@authority\";req);created=1735689600;keyid=\"" +
+		testThumbprint + "\";alg=\"ed25519\";expires=4889289600;" +
+		"tag=\"" + TagDirectory + "\""
+	parsed, ok := parseDictionary(input)
+	if !ok {
+		t.Fatal("the test Signature-Input could not be read")
+	}
+	member := parsed.get("binding0")
+	base, built := buildSignatureBase(member.items, serializeMember(member),
+		responseResolver{authority: requestAuthority(targetURL), response: r})
+	if built != baseBuilt {
+		t.Fatal("the test signature base could not be built")
+	}
+	signed := ed25519.Sign(ed25519.NewKeyFromSeed(testSeed), []byte(base))
+	r.Header.Set("Signature-Input", input)
+	r.Header.Set("Signature", "binding0=:"+base64.StdEncoding.EncodeToString(signed)+":")
+}
+
+// A key directory response is checked against its Content-Digest whenever it
+// carries one, and against its signature where a readable Signature-Input
+// has a member under the directory tag. A Signature-Input that can't be read
+// is no signature, so the response is accepted. Under the directory tag, a
+// Signature header or member that can't be read fails the response. A
+// Content-Digest that can't be read is not evidence against the response.
+func TestTheResponseSignatureAndDigestFollowTheirRules(t *testing.T) {
 	var vectors []struct {
 		Request struct {
 			TargetURL string `json:"target_url"`
@@ -251,25 +281,64 @@ func TestAResponseWithNoReadableDirectorySignatureIsAccepted(t *testing.T) {
 		t.Fatal("the directory could not be read")
 	}
 	changed := strings.Replace(v.Response.Body, "sig", "enc", 1)
-	for name, edit := range map[string]func(http.Header){
-		"Signature alone":         func(h http.Header) { h.Del("Signature-Input") },
-		"Signature-Input alone":   func(h http.Header) { h.Del("Signature") },
-		"an unreadable Signature": func(h http.Header) { h.Set("Signature", "(") },
-		"an unreadable Signature-Input": func(h http.Header) {
-			h.Set("Signature-Input", h.Get("Signature-Input")+",(")
-		},
+	for _, c := range []struct {
+		name     string
+		body     string
+		edit     func(r *http.Response)
+		accepted bool
+	}{
+		{"an unreadable Signature-Input", changed, func(r *http.Response) {
+			r.Header.Del("Content-Digest")
+			r.Header.Set("Signature-Input", r.Header.Get("Signature-Input")+",(")
+		}, true},
+		{"Signature alone", changed, func(r *http.Response) {
+			r.Header.Del("Content-Digest")
+			r.Header.Del("Signature-Input")
+		}, true},
+		{"a tagged Signature-Input alone", changed, func(r *http.Response) {
+			r.Header.Del("Content-Digest")
+			r.Header.Del("Signature")
+		}, false},
+		{"an unreadable Signature", changed, func(r *http.Response) {
+			r.Header.Del("Content-Digest")
+			r.Header.Set("Signature", "(")
+		}, false},
+		{"no Signature member for the tagged label", changed, func(r *http.Response) {
+			r.Header.Del("Content-Digest")
+			r.Header.Set("Signature", strings.Replace(r.Header.Get("Signature"),
+				"binding0=", "other=", 1))
+		}, false},
+		{"an unreadable Signature under another tag", changed, func(r *http.Response) {
+			r.Header.Del("Content-Digest")
+			r.Header.Set("Signature-Input", strings.Replace(r.Header.Get("Signature-Input"),
+				TagDirectory, "other", 1))
+			r.Header.Set("Signature", "(")
+		}, true},
+		{"an unreadable Content-Digest under a good signature", v.Response.Body, func(r *http.Response) {
+			r.Header.Set("Content-Digest", "(")
+			signDirectoryResponse(t, v.Request.TargetURL, r)
+		}, true},
+		{"a digest that differs with no signature", changed, func(r *http.Response) {
+			r.Header.Del("Signature")
+			r.Header.Del("Signature-Input")
+		}, false},
+		{"a digest that matches with no signature", v.Response.Body, func(r *http.Response) {
+			r.Header.Del("Signature")
+			r.Header.Del("Signature-Input")
+		}, true},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			header := http.Header{}
 			for k, value := range v.Response.Headers {
 				header.Set(k, value)
 			}
-			edit(header)
 			u, _ := url.Parse(v.Request.TargetURL)
 			r := &http.Response{StatusCode: http.StatusOK, Header: header,
-				Body: io.NopCloser(strings.NewReader(changed)), Request: &http.Request{URL: u}}
-			if reason := verifyResponseSignature(v.Request.TargetURL, r, []byte(changed), d); reason != "" {
-				t.Errorf("the response was refused because %s", reason)
+				Body: io.NopCloser(strings.NewReader(c.body)), Request: &http.Request{URL: u}}
+			c.edit(r)
+			reason := verifyResponseSignature(v.Request.TargetURL, r, []byte(c.body), d)
+			if got := reason == ""; got != c.accepted {
+				t.Errorf("accepted %v, want %v (%s)", got, c.accepted, reason)
 			}
 		})
 	}

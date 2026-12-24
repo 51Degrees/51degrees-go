@@ -428,44 +428,44 @@ func headerOf(response *http.Response, name string) string {
 	return strings.Join(response.Header.Values(name), ", ")
 }
 
-// verifyResponseSignature checks the signature a key directory response
-// carries under the directory tag, with the key in the body its keyid names,
-// and gives the reason it fails, or the empty string. Only a response that
-// carries a signature under the directory tag is checked. One with no
-// signature headers, with only one of the two, or with headers that can't be
-// read carries no such signature, so it's accepted as the directory draft
-// only recommends the signature, and one signed under another tag says
-// nothing about the directory. The directory tag is a String, so a tag
-// written as a Token is another tag.
+// verifyResponseSignature checks a key directory response's Content-Digest
+// and the signature it carries under the directory tag, and gives the reason
+// it fails, or the empty string. A readable sha-256 digest is checked
+// whenever the header is there. A signature is checked where a
+// Signature-Input member that can be read is an inner list under the
+// directory tag, so a response with no Signature-Input, one that can't be
+// read, or one signed only under another tag is accepted, as the directory
+// draft only recommends the signature. Under the directory tag, a Signature
+// header or member that can't be read is a signature that can't be checked,
+// so the response fails. The directory tag is a String, so a tag written as
+// a Token is another tag.
 func verifyResponseSignature(rawURL string, response *http.Response, body []byte, d *keyDirectory) string {
-	_, hasSignature := response.Header[http.CanonicalHeaderKey("signature")]
-	_, hasInput := response.Header[http.CanonicalHeaderKey("signature-input")]
-	if !hasSignature || !hasInput {
-		return ""
+	if _, ok := response.Header[http.CanonicalHeaderKey("content-digest")]; ok &&
+		digestDiffers(headerOf(response, "content-digest"), body) {
+		return "the content digest did not match the body"
 	}
-	input, okInput := parseDictionary(headerOf(response, "signature-input"))
-	signature, okSignature := parseDictionary(headerOf(response, "signature"))
-	var candidates []signatureCandidate
-	ok := okInput && okSignature
-	if ok {
-		candidates, ok = buildCandidates(input, signature)
-	}
+	input, ok := parseDictionary(headerOf(response, "signature-input"))
 	if !ok {
 		return ""
 	}
-	var candidate *signatureCandidate
-	for i := range candidates {
-		if candidates[i].tag == TagDirectory {
-			candidate = &candidates[i]
+	label := ""
+	for _, l := range input.keys {
+		member := input.get(l)
+		if tag, _ := parameter(member.parameters, "tag"); member.isList && tag == TagDirectory {
+			label = l
 			break
 		}
 	}
-	if candidate == nil {
+	if label == "" {
 		return ""
 	}
-	if _, ok := response.Header[http.CanonicalHeaderKey("content-digest")]; ok &&
-		!digestMatches(headerOf(response, "content-digest"), body) {
-		return "the content digest did not match the body"
+	signature, ok := parseDictionary(headerOf(response, "signature"))
+	if !ok {
+		return "the response signature could not be read"
+	}
+	candidate, ok := candidateOf(input.get(label), signature.get(label))
+	if !ok {
+		return "the response signature could not be read"
 	}
 	base, built := buildSignatureBase(candidate.covered, candidate.params,
 		responseResolver{authority: requestAuthority(rawURL), response: response})
@@ -483,25 +483,26 @@ func verifyResponseSignature(rawURL string, response *http.Response, body []byte
 	return ""
 }
 
-// digestMatches reports whether a Content-Digest header's sha-256 member
-// matches the body. Only SHA-256 is checked, because that is what the
-// directory draft uses, and a digest of any other kind is not evidence
-// against the response.
-func digestMatches(header string, body []byte) bool {
+// digestDiffers reports whether a Content-Digest header's sha-256 member
+// differs from the digest of the body. Only SHA-256 is checked, because that
+// is what the directory draft uses. A header or a sha-256 member that can't
+// be read, or a digest of any other kind, is not evidence against the
+// response.
+func digestDiffers(header string, body []byte) bool {
 	d, ok := parseDictionary(header)
 	if !ok {
 		return false
 	}
 	m := d.get(digestSHA256)
 	if m == nil || m.isList {
-		return true
+		return false
 	}
 	expected, ok := m.item.value.([]byte)
 	if !ok {
-		return true
+		return false
 	}
 	actual := sha256.Sum256(body)
-	return subtle.ConstantTimeCompare(actual[:], expected) == 1
+	return subtle.ConstantTimeCompare(actual[:], expected) != 1
 }
 
 // requestAuthority gives the @authority of the request that fetched the
