@@ -118,6 +118,29 @@ func TestTheRequestLineIsRebuiltFromTheEvidence(t *testing.T) {
 	wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
 }
 
+// A key written as a Token on a covered Signature or Signature-Input
+// component names no member, so the component can't be rebuilt. The same
+// key as a String is rebuilt, and the base then differs from the one signed.
+func TestAKeyWrittenAsATokenOnAnotherHeaderIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, header := range []string{"signature", "signature-input"} {
+		for _, c := range []struct {
+			key, status, reason string
+		}{
+			{`key=sig1`, StatusUnverified, ReasonComponentUnavailable},
+			{`key="sig1"`, StatusInvalid, ReasonSignatureMismatch},
+		} {
+			evidence := newSigner().signRequest().evidence("header")
+			input := evidence["header.signature-input"].(string)
+			evidence["header.signature-input"] = strings.Replace(input, "(",
+				`("`+header+`";`+c.key+` `, 1)
+			t.Run(header+" "+c.key, func(t *testing.T) {
+				wantOutcome(t, h.process(t, evidence), c.status, c.reason)
+			})
+		}
+	}
+}
+
 // A signature covering a header outside the accepted Evidence cannot be
 // rebuilt, even where the Evidence holds that header.
 func TestAHeaderOutsideTheAcceptedEvidenceIsUnavailable(t *testing.T) {
