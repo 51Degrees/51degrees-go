@@ -29,6 +29,11 @@ func (c *testClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
+// otherKeyDirectory is a directory that holds another Ed25519 key and not the
+// test key, as a directory reads once the agent has withdrawn the test key.
+const otherKeyDirectory = `{"keys":[{"kty":"OKP","crv":"Ed25519",` +
+	`"kid":"other-key","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}`
+
 // clockHarness gives a harness whose clock the test moves.
 func clockHarness(t *testing.T, transport *fakeTransport, configure func(*Builder) *Builder) (*harness, *testClock) {
 	t.Helper()
@@ -116,6 +121,18 @@ func TestHeldKeysAnswerForOneFurtherLifetimeThenStop(t *testing.T) {
 	waitForFetches(t, h)
 	clock.advance(DefaultCacheLifetime / 2)
 	wantOutcome(t, h.process(t, signedEvidence()), StatusUnverified, ReasonDirectoryUnavailable)
+}
+
+// A directory older than two lifetimes doesn't answer the request that starts
+// its refresh, which gets the fresh copy instead.
+func TestADirectoryOlderThanTwoLifetimesWaitsForItsRefresh(t *testing.T) {
+	transport := newFakeTransport().with(testDirectoryURL, directoryResponse(testDirectory("")))
+	h, clock := clockHarness(t, transport, nil)
+	wantOutcome(t, h.process(t, signedEvidence()), StatusVerified, ReasonVerified)
+	waitForFetches(t, h)
+	transport.with(testDirectoryURL, directoryResponse(otherKeyDirectory))
+	clock.advance(10 * DefaultCacheLifetime)
+	wantOutcome(t, h.process(t, signedEvidence()), StatusInvalid, ReasonUnknownKey)
 }
 
 // A max-age shorter than the cache lifetime makes the directory stale sooner.

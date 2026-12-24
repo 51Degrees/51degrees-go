@@ -247,12 +247,8 @@ func (s *slot) resolve(c *directoryCache) *directoryEntry {
 		return s.answer(c, entry)
 	}
 	s.startRefresh(c, current)
-	if entry.succeeded() {
-		// Answer from what is already known whilst the fresh copy is
-		// fetched. A directory that fails to resolve must not throw away a
-		// key already held.
-		return entry
-	}
+	// Answer from keys already held, while they are less than two lifetimes
+	// old, as the fresh copy is fetched. Older keys wait for that copy.
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
