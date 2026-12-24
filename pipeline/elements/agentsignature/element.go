@@ -207,13 +207,25 @@ func (e *Element) SharedDataKeys() []string { return []string{DeviceDataKey} }
 
 // OnPipelineAdded writes one warning where Device Detection comes after the
 // Element in the Pipeline, because Device Detection would then replace the
-// IsCrawler the Element sets. The Pipeline is still built.
+// IsCrawler the Element sets. The Pipeline is still built. Where the Pipeline
+// has a parallel group, the order its Flow Elements run in can't be told from
+// the list it gives, so no warning is written.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L312-L319
 func (e *Element) OnPipelineAdded(p core.Pipeline) error {
-	if deviceDetectionAfter(p.FlowElements(), e) {
+	if !hasParallelGroup(p.FlowElements()) && deviceDetectionAfter(p.FlowElements(), e) {
 		e.Logger().Warn(logDeviceDetectionAfter)
 	}
 	return e.BaseElement.OnPipelineAdded(p)
+}
+
+// hasParallelGroup reports whether one of elements is a parallel group.
+func hasParallelGroup(elements []core.FlowElement) bool {
+	for _, element := range elements {
+		if _, ok := element.(interface{ Children() []core.FlowElement }); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // deviceDetectionAfter reports whether a Flow Element with the device key,

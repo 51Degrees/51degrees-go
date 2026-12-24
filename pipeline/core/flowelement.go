@@ -73,10 +73,10 @@ type FlowElement interface {
 // the Agent Signature Element, which writes IsCrawler into the Element Data
 // of Device Detection. The Pipeline opens that Element Data for writing while
 // the Flow Element processes, as it does the Flow Element's own. Such a Flow
-// Element runs after the one that provides the Element Data and outside any
-// parallel group, because a member of a group writes only its own Element
-// Data, so Build refuses one in a group. An Engine with a cache is refused in
-// a Pipeline where such a Flow Element writes its Element Data.
+// Element belongs after the one that provides the Element Data and outside
+// any parallel group, because a member of a group writes only its own
+// Element Data. An Engine with a cache is refused in a Pipeline where such a
+// Flow Element writes its Element Data.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/features/thread-safety.md?plain=1#L145-L155
 type ElementDataSharer interface {
 	// SharedDataKeys gives the keys of the Element Data of other Flow

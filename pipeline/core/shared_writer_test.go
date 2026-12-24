@@ -23,7 +23,6 @@
 package core
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -110,9 +109,9 @@ func TestTheSharedElementDataIsFinishedAfterTheSharer(t *testing.T) {
 	}
 }
 
-// A Flow Element that shares another's Element Data is refused as a member
-// of a parallel group, at any depth, because a member writes only its own.
-func TestASharerInAParallelGroupIsRefused(t *testing.T) {
+// A Pipeline with a Flow Element that shares another's Element Data as a
+// member of a parallel group, at any depth, is built.
+func TestASharerInAParallelGroupIsBuilt(t *testing.T) {
 	other := func(key string) FlowElement { return newFuncElement(key, nil, func(FlowData) error { return nil }) }
 	for _, c := range []struct {
 		name    string
@@ -127,15 +126,10 @@ func TestASharerInAParallelGroupIsRefused(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, err := c.builder.SetLogger(quietLogger()).Build()
-			if err == nil {
-				p.Close()
-				t.Fatal("the Pipeline was built")
+			if err != nil {
+				t.Fatalf("the Pipeline was not built: %v", err)
 			}
-			if !strings.Contains(err.Error(), "'sharer'") ||
-				!strings.Contains(err.Error(), "another Flow Element") {
-				t.Errorf("the error %q does not name the member that writes "+
-					"another Flow Element's Element Data", err)
-			}
+			p.Close()
 		})
 	}
 }

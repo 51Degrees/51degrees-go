@@ -446,20 +446,47 @@ func TestTheDeviceDataIsWrittenWhileTheElementProcesses(t *testing.T) {
 	}
 }
 
-// The Element writes another Flow Element's Element Data, so a Pipeline that
-// puts it in a parallel group is refused.
-func TestTheElementIsRefusedInAParallelGroup(t *testing.T) {
-	e, err := NewBuilder().Build()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close()
-	p, err := core.NewPipelineBuilder().SetLogger(logTo(&strings.Builder{})).
-		AddFlowElement(newStandIn(DeviceDataKey, deviceValues())).
-		AddParallel(e, newStandIn("ip", nil)).Build()
-	if err == nil {
-		p.Close()
-		t.Fatal("the Pipeline was built")
+// Where the Pipeline has a parallel group, the order its Flow Elements run in
+// can't be told from the list the Pipeline gives, so the Pipeline is built and
+// the Element writes no warning, whether Device Detection is in a group
+// before it, it is in a group before Device Detection, both are in one group,
+// or Device Detection is in a group after it.
+func TestWithAParallelGroupNoWarningIsWritten(t *testing.T) {
+	for _, layout := range []string{
+		"Device Detection in a group before the Element",
+		"the Element in a group before Device Detection",
+		"both in one group",
+		"Device Detection in a group after the Element",
+	} {
+		t.Run(layout, func(t *testing.T) {
+			log := &strings.Builder{}
+			e, err := NewBuilder().SetLogger(logTo(log)).Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			device := newStandIn(DeviceDataKey, deviceValues())
+			other := newStandIn("other", nil)
+			b := core.NewPipelineBuilder().SetLogger(logTo(log))
+			switch layout {
+			case "Device Detection in a group before the Element":
+				b.AddParallel(device, other).AddFlowElement(e)
+			case "the Element in a group before Device Detection":
+				b.AddParallel(e, other).AddFlowElement(device)
+			case "both in one group":
+				b.AddParallel(e, device)
+			default:
+				b.AddFlowElement(e).AddParallel(device, other)
+			}
+			p, err := b.Build()
+			if err != nil {
+				t.Fatalf("the Pipeline was not built: %v", err)
+			}
+			defer p.Close()
+			if got := strings.Count(log.String(), "added before Device Detection"); got != 0 {
+				t.Errorf("%d warnings, want 0. The log is:\n%s", got, log)
+			}
+		})
 	}
 }
 
@@ -518,7 +545,6 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 	}{
 		{"Device Detection before", "before", 0},
 		{"Device Detection after", "after", 1},
-		{"Device Detection in a parallel group after", "group after", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log := &strings.Builder{}
@@ -534,10 +560,8 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 			switch c.order {
 			case "before":
 				b.AddFlowElement(device).AddFlowElement(e)
-			case "after":
-				b.AddFlowElement(e).AddFlowElement(device)
 			default:
-				b.AddFlowElement(e).AddParallel(device, newStandIn("ip", nil))
+				b.AddFlowElement(e).AddFlowElement(device)
 			}
 			p, err := b.Build()
 			if err != nil {
