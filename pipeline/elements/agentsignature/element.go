@@ -467,14 +467,14 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
 		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt, waitEnd)
 		if result.status == StatusVerified {
-			return result, webBotAuth
+			return e.withRegistryCard(result, waitEnd), webBotAuth
 		}
 		if first == nil {
 			first = result
 		}
 	}
 	if first != nil {
-		return first, webBotAuth
+		return e.withRegistryCard(first, waitEnd), webBotAuth
 	}
 	return o.fail(StatusInvalid, ReasonTagMismatch, noValueWrongTag), webBotAuth
 }
@@ -552,12 +552,10 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	// itself is reported whatever the later checks decide.
 	o.directoryRead = true
 	o.purpose = entry.directory.purpose
-	card := entry.card
-	if card == nil && agent.keyURL != "" {
-		card = e.registryCard(agent.keyURL, waitEnd)
-	}
-	if card != nil {
-		o.applyCard(card)
+	if entry.card != nil {
+		o.applyCard(entry.card)
+	} else if agent.keyURL != "" {
+		o.cardKeyURL = agent.keyURL
 	}
 	key := entry.directory.findKey(c.keyID)
 	if key == nil {
@@ -594,6 +592,21 @@ func (e *Element) checkTimes(created, expires time.Time) string {
 		return ReasonExpired
 	}
 	return ""
+}
+
+// withRegistryCard fills the card Properties of the outcome the request
+// reports from the configured registries, once every signature's directory
+// has been waited for. It waits only for what is left of the wait budget,
+// and where that runs out the card Properties have no value. A card never
+// changes the outcome's status.
+func (e *Element) withRegistryCard(o *outcome, waitEnd time.Time) *outcome {
+	if o.cardKeyURL == "" {
+		return o
+	}
+	if card := e.registryCard(o.cardKeyURL, waitEnd); card != nil {
+		o.applyCard(card)
+	}
+	return o
 }
 
 // registryCard gives the card from the configured registries whose jwks_uri
@@ -910,6 +923,9 @@ type outcome struct {
 	name, productToken, cardURL string
 	created, expires            *time.Time
 	directoryRead               bool
+	// cardKeyURL is the key address whose card the registries may give,
+	// looked for once the request's outcome is decided.
+	cardKeyURL string
 	// missing is the message a detail Property carries with no value.
 	missing string
 }
