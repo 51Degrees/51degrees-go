@@ -26,6 +26,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -290,7 +291,11 @@ func (e *Element) startReachabilityCheck() {
 		}()
 		ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 		defer cancel()
-		entry := e.fetcher.fetch(ctx, checkURL, AgentTypeDirectory)
+		// The check logs its own outcome below, so the fetch logs nothing,
+		// as no request is involved.
+		quiet := *e.fetcher
+		quiet.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		entry := quiet.fetch(ctx, checkURL, AgentTypeDirectory)
 		if entry.succeeded() {
 			e.Logger().Info(fmt.Sprintf(logReachabilityGood, checkURL))
 			return

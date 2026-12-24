@@ -30,6 +30,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"os"
@@ -617,6 +618,48 @@ func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 		if !strings.Contains(h.log.String(), want) {
 			t.Errorf("the log has no %q. The log is:\n%s", want, h.log)
 		}
+	}
+}
+
+// The reachability check logs whether the address it fetches at start up
+// could be read, and logs nothing about a request.
+func TestTheReachabilityCheckLogsItsOutcomeOnly(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		serve bool
+		want  string
+	}{
+		{"reached", true, "reached the key directory at '" + testDirectoryURL + "' at start up"},
+		{"not reached", false, "could NOT reach the key directory at '" + testDirectoryURL + "'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			transport := newFakeTransport()
+			if c.serve {
+				transport.with(testDirectoryURL, directoryResponse(testDirectory("")))
+			}
+			// The check logs from a goroutine of its own, so the test reads
+			// the log under the writer's lock.
+			log := &lockedWriter{w: &strings.Builder{}}
+			read := func() string {
+				log.mu.Lock()
+				defer log.mu.Unlock()
+				return log.w.String()
+			}
+			newHarness(t, transport, func(b *Builder) *Builder {
+				return b.SetReachabilityCheckURL(testDirectoryURL).SetLogger(
+					slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			})
+			deadline := time.Now().Add(5 * time.Second)
+			for !strings.Contains(read(), c.want) && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if !strings.Contains(read(), c.want) {
+				t.Fatalf("the log has no %q. The log is:\n%s", c.want, read())
+			}
+			if strings.Contains(read(), "The request reports") {
+				t.Errorf("the check logged a line about a request. The log is:\n%s", read())
+			}
+		})
 	}
 }
 
