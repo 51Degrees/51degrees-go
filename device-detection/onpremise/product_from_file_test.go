@@ -43,6 +43,17 @@ const productNamesRules = "https://github.com/51Degrees/specifications/" +
 // look for in the module folder.
 const tacTestDataFile = "TAC-HashV41.hash"
 
+// liteTestDataFile is the Lite data file the build fetches, which the tests
+// look for in the module folder.
+const liteTestDataFile = "51Degrees-LiteV4.1.hash"
+
+// liteDataFile gives the path of the Lite data file, or skips the test with
+// a message saying where to put it, as testDataPath does.
+func liteDataFile(t *testing.T) string {
+	t.Helper()
+	return testDataPath(t, liteTestDataFile)
+}
+
 // testDataPath is the absolute path of the data file the build put in the
 // module folder under name. The test fails without it in CI, and is skipped
 // without it elsewhere.
