@@ -82,7 +82,7 @@ type settings struct {
 
 // Builder builds an Element. Every setting has the default the
 // specification gives, and a setting out of range is reported by Build.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L797-L823
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L810-L836
 type Builder struct {
 	settings settings
 	logger   *slog.Logger
@@ -323,7 +323,7 @@ const BuilderName = "AgentSignatureElementBuilder"
 // 00:00:00.350 or 1.00:00:00, or as a Go duration, such as 350ms. Registry
 // takes one address or a comma separated list. The HTTP client is set in
 // code only. Register it with core.BuilderRegistry under BuilderName.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L820-L823
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L833-L836
 func NewFromConfiguration(params map[string]any, logger *slog.Logger) (core.FlowElement, error) {
 	b := NewBuilder().SetLogger(logger)
 	periods := map[string]func(time.Duration) *Builder{

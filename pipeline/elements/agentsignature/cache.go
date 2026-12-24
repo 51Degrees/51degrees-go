@@ -100,7 +100,7 @@ type cacheTimes struct {
 // and keys already held answer for at most one further lifetime whilst
 // refreshes keep failing, because taking a directory offline is how an agent
 // withdraws a stolen key. No network call is made while a lock is held.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L564-L610
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L568-L614
 type directoryCache struct {
 	fetcher *fetcher
 	clock   func() time.Time

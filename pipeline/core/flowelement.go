@@ -77,7 +77,7 @@ type FlowElement interface {
 // parallel group, because a member of a group writes only its own Element
 // Data, so Build refuses one in a group. An Engine with a cache is refused in
 // a Pipeline where such a Flow Element writes its Element Data.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/features/thread-safety.md?plain=1#L145-L155
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/features/thread-safety.md?plain=1#L145-L155
 type ElementDataSharer interface {
 	// SharedDataKeys gives the keys of the Element Data of other Flow
 	// Elements that this Flow Element writes.

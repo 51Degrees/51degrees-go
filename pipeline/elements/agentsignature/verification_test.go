@@ -40,7 +40,7 @@ import (
 )
 
 // The checks of the process, step by step, with the outcome each gives.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L333-L434
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L337-L438
 
 // A request with no signature headers reports Absent, and every other
 // Property has no value and says why.
@@ -219,7 +219,7 @@ func TestEachCheckGivesItsOutcome(t *testing.T) {
 // would otherwise give MissingParameter, NoAgent, UnboundSignature and
 // ComponentUnavailable. The key id, read with the signature's parameters,
 // keeps its value, no time is read, and no directory is fetched.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L366-L374
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L370-L378
 func TestARepeatedIdentifierIsMalformedBeforeAnyLaterCheck(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -532,7 +532,7 @@ func wantCard(t *testing.T, d *Data, cardURL string) {
 
 // A Signature-Agent member of type cimd names an agent card, whose keys
 // verify the signature and whose details are reported.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L673-L707
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L686-L720
 func TestAnAgentCardGivesTheKeysAndTheDetails(t *testing.T) {
 	cardURL := testAgent + "/card.json"
 	keysURL := testAgent + "/keys.json"
@@ -755,8 +755,8 @@ func signedWithBaseOf(t *testing.T, length int) map[string]any {
 // the @signature-params line, is built and verifies. One byte more is not
 // built, and reports Unverified with the reason BaseTooLarge, with the
 // details the signature carries kept.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L404-L408
-// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L511-L519
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L408-L412
+// and https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L515-L523
 func TestASignatureBaseIsHeldTo64KB(t *testing.T) {
 	h := withTestKey(t)
 	wantOutcome(t, h.process(t, signedWithBaseOf(t, 65_536)),
@@ -814,7 +814,7 @@ func TestTheOwnClientHasItsOwnTransport(t *testing.T) {
 
 // A key whose nbf or exp excludes the moment the signature was created
 // gives Invalid with the reason KeyExpired, and a key valid then verifies.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L422-L423
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L426-L427
 func TestAKeyNotValidWhenTheSignatureWasMadeIsKeyExpired(t *testing.T) {
 	directory := func(times string) string {
 		return fmt.Sprintf(`{"keys":[{"kty":"OKP","crv":"Ed25519",`+

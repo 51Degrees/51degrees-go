@@ -40,8 +40,8 @@ import (
 // Detection, then one for IP Intelligence, then the Element, then the
 // Derived Property Element running the built-in Human Confidence script, and
 // every request sends a desktop Chrome User-Agent.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L220-L315
-// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/automated-testing.md?plain=1#L367-L414
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L220-L319
+// and https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/automated-testing.md?plain=1#L367-L414
 
 // desktopChrome is a User-Agent Device Detection reads as no crawler's.
 const desktopChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
@@ -469,8 +469,8 @@ func TestTheElementIsRefusedInAParallelGroup(t *testing.T) {
 // value that is a Byte Sequence." So a bare item with the tag doesn't count,
 // and a tagged Inner List with a Byte Sequence under its label counts
 // whatever other members the headers hold.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
-// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/automated-testing.md?plain=1#L383-L387
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L286
+// and https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/automated-testing.md?plain=1#L383-L387
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
 func TestOnlyATaggedInnerListCounts(t *testing.T) {
 	good := newSigner().signRequest()
@@ -509,7 +509,7 @@ func TestOnlyATaggedInnerListCounts(t *testing.T) {
 // "Where Device Detection comes after the Element, the Element SHOULD write
 // one warning when the Pipeline is built, saying so. The Pipeline is still
 // built, and the Element still gives its own Properties."
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L308-L315
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L312-L319
 func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -565,7 +565,7 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 // other form is no signature for its label, so a tagged Inner List counts
 // only where the Signature member of its label is a Byte Sequence.
 // See https://www.rfc-editor.org/rfc/rfc9421#section-4.2
-// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
+// and https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L286
 func TestOnlyAByteSequenceIsASignature(t *testing.T) {
 	good := newSigner().signRequest()
 	for _, c := range []struct {
@@ -596,8 +596,8 @@ func TestOnlyAByteSequenceIsASignature(t *testing.T) {
 // still carries a Web Bot Auth signature, so IsCrawler is set and
 // HumanConfidence is Low. The same signature with "host";x=1 to
 // "host";x=100 has a base under the limit and is checked as before.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L511-L519
-// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/automated-testing.md?plain=1#L391-L396
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L515-L523
+// and https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/automated-testing.md?plain=1#L391-L396
 func TestASignatureBaseOverTheLimitIsNotCheckedAndStillCounts(t *testing.T) {
 	for _, c := range []struct {
 		components     int
@@ -635,8 +635,8 @@ func TestASignatureBaseOverTheLimitIsNotCheckedAndStillCounts(t *testing.T) {
 // A signature whose covered components name "@authority" twice reports
 // Invalid with the reason Malformed. The request still carries a Web Bot
 // Auth signature, so IsCrawler is set and HumanConfidence is Low.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L366-L374
-// and https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/automated-testing.md?plain=1#L388-L390
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L370-L378
+// and https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/automated-testing.md?plain=1#L388-L390
 func TestARepeatedIdentifierIsMalformedAndStillCounts(t *testing.T) {
 	s := newSigner()
 	s.extra = [][2]string{{`"@authority"`, "example.com"}}

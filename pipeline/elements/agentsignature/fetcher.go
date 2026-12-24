@@ -281,7 +281,7 @@ func parseRegistry(text string) []string {
 // isSafeURL reports whether an address may be fetched. It must be HTTPS with
 // no user information, and a host written as an IP address must be one
 // refusedAddress allows. A host name is checked when the connection is made.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L612-L636
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L616-L647
 func isSafeURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	// Anything before an '@' in the authority names a user rather than a

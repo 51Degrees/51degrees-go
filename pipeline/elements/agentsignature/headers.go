@@ -100,7 +100,7 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 // signature for its label. Section 2.3 makes the tag a String, so a tag
 // written as a Token is not web-bot-auth. One such pair counts whatever other
 // members the two headers hold.
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L286
 // and https://www.rfc-editor.org/rfc/rfc9421#section-2.3
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.2

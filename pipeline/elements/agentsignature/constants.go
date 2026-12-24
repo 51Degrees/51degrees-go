@@ -58,7 +58,7 @@
 // read is not tried again until the Element is built again, and only the
 // card Properties are affected.
 //
-// See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md
 package agentsignature
 
 import "time"
