@@ -230,6 +230,51 @@ func TestADirectoryTagWrittenAsATokenIsNotTheDirectoryTag(t *testing.T) {
 	}
 }
 
+// A response that carries no signature under the directory tag is accepted,
+// and its keys used, as one with neither header is. That covers one header
+// alone and headers that can't be read, over a body the published signature
+// doesn't sign.
+func TestAResponseWithNoReadableDirectorySignatureIsAccepted(t *testing.T) {
+	var vectors []struct {
+		Request struct {
+			TargetURL string `json:"target_url"`
+		}
+		Response struct {
+			Headers map[string]string
+			Body    string
+		}
+	}
+	readFixture(t, "web_bot_auth_directory_response_v1.json", &vectors)
+	v := vectors[0]
+	d, ok := parseDirectoryText(v.Response.Body)
+	if !ok {
+		t.Fatal("the directory could not be read")
+	}
+	changed := strings.Replace(v.Response.Body, "sig", "enc", 1)
+	for name, edit := range map[string]func(http.Header){
+		"Signature alone":         func(h http.Header) { h.Del("Signature-Input") },
+		"Signature-Input alone":   func(h http.Header) { h.Del("Signature") },
+		"an unreadable Signature": func(h http.Header) { h.Set("Signature", "(") },
+		"an unreadable Signature-Input": func(h http.Header) {
+			h.Set("Signature-Input", h.Get("Signature-Input")+",(")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			header := http.Header{}
+			for k, value := range v.Response.Headers {
+				header.Set(k, value)
+			}
+			edit(header)
+			u, _ := url.Parse(v.Request.TargetURL)
+			r := &http.Response{StatusCode: http.StatusOK, Header: header,
+				Body: io.NopCloser(strings.NewReader(changed)), Request: &http.Request{URL: u}}
+			if reason := verifyResponseSignature(v.Request.TargetURL, r, []byte(changed), d); reason != "" {
+				t.Errorf("the response was refused because %s", reason)
+			}
+		})
+	}
+}
+
 // The Element serves the signed directory through a fetch, and a request
 // signed with the key in it is Verified.
 func TestASignedDirectoryIsFetched(t *testing.T) {

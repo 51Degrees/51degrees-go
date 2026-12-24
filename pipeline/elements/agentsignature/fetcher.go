@@ -430,18 +430,18 @@ func headerOf(response *http.Response, name string) string {
 
 // verifyResponseSignature checks the signature a key directory response
 // carries under the directory tag, with the key in the body its keyid names,
-// and gives the reason it fails, or the empty string. A response with no
-// signature headers is accepted, because the directory draft only recommends
-// them, and one signed under another tag says nothing about the directory.
-// The directory tag is a String, so a tag written as a Token is another tag.
+// and gives the reason it fails, or the empty string. Only a response that
+// carries a signature under the directory tag is checked. One with no
+// signature headers, with only one of the two, or with headers that can't be
+// read carries no such signature, so it's accepted as the directory draft
+// only recommends the signature, and one signed under another tag says
+// nothing about the directory. The directory tag is a String, so a tag
+// written as a Token is another tag.
 func verifyResponseSignature(rawURL string, response *http.Response, body []byte, d *keyDirectory) string {
 	_, hasSignature := response.Header[http.CanonicalHeaderKey("signature")]
 	_, hasInput := response.Header[http.CanonicalHeaderKey("signature-input")]
-	if !hasSignature && !hasInput {
-		return ""
-	}
 	if !hasSignature || !hasInput {
-		return "the response signature headers were incomplete"
+		return ""
 	}
 	input, okInput := parseDictionary(headerOf(response, "signature-input"))
 	signature, okSignature := parseDictionary(headerOf(response, "signature"))
@@ -451,7 +451,7 @@ func verifyResponseSignature(rawURL string, response *http.Response, body []byte
 		candidates, ok = buildCandidates(input, signature)
 	}
 	if !ok {
-		return "the response signature headers could not be read"
+		return ""
 	}
 	var candidate *signatureCandidate
 	for i := range candidates {
