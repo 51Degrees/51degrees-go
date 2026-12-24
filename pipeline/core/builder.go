@@ -223,15 +223,12 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		}
 	}
 
-	writes := make([][]string, len(elements))
-	for i, e := range elements {
-		writes[i] = writtenKeys(e)
-	}
+	recorded, writes := recordWrites(elements)
 
 	p := &pipeline{
 		elements:                  elements,
 		writes:                    writes,
-		recorded:                  recordWrites(elements),
+		recorded:                  recorded,
 		logger:                    logger,
 		concurrent:                concurrent,
 		suppressProcessExceptions: b.suppressProcessExceptions,
@@ -274,14 +271,15 @@ func runsLastWithin(group childLister) (RunsLast, FlowElement) {
 	return nil, nil
 }
 
-// writtenKeys gives the keys, in lower case, of the Element Data e writes,
-// being its own, those of other Flow Elements it shares, and those of the
-// members of a group.
-// recordWrites gives the keys each of elements writes itself, members of a
-// group at any depth included, for WriteRecorder.
-func recordWrites(elements []FlowElement) []recordedWrites {
+// recordWrites reads once the keys, in lower case, of the Element Data each
+// of elements writes itself, being its own and those of other Flow Elements
+// it shares, with the members of a group at any depth, for WriteRecorder. It
+// also gives, for each of elements, every key it writes, a group's members'
+// keys included, which the Pipeline opens for writing.
+func recordWrites(elements []FlowElement) ([]recordedWrites, [][]string) {
 	var out []recordedWrites
-	for _, e := range elements {
+	writes := make([][]string, len(elements))
+	for i, e := range elements {
 		keys := []string{lower(e.DataKey())}
 		if s, ok := e.(ElementDataSharer); ok {
 			for _, k := range s.SharedDataKeys() {
@@ -289,24 +287,15 @@ func recordWrites(elements []FlowElement) []recordedWrites {
 			}
 		}
 		out = append(out, recordedWrites{element: e, keys: keys})
+		all := append([]string(nil), keys...)
 		if group, ok := e.(childLister); ok {
-			out = append(out, recordWrites(group.Children())...)
+			inner, innerWrites := recordWrites(group.Children())
+			out = append(out, inner...)
+			for _, w := range innerWrites {
+				all = append(all, w...)
+			}
 		}
+		writes[i] = all
 	}
-	return out
-}
-
-func writtenKeys(e FlowElement) []string {
-	keys := []string{lower(e.DataKey())}
-	if s, ok := e.(ElementDataSharer); ok {
-		for _, k := range s.SharedDataKeys() {
-			keys = append(keys, lower(k))
-		}
-	}
-	if group, ok := e.(childLister); ok {
-		for _, c := range group.Children() {
-			keys = append(keys, writtenKeys(c)...)
-		}
-	}
-	return keys
+	return out, writes
 }

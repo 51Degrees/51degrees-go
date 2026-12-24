@@ -136,3 +136,41 @@ func TestASharerInAParallelGroupIsBuilt(t *testing.T) {
 
 // newBaseData gives new BaseElementData as ElementData.
 func newBaseData() ElementData { return NewBaseElementData() }
+
+// countingSharer shares the keys it's given and counts how often its shared
+// keys are read.
+type countingSharer struct {
+	*BaseElement
+	shared string
+	reads  int
+}
+
+func (s *countingSharer) SharedDataKeys() []string {
+	s.reads++
+	return []string{s.shared}
+}
+
+func (s *countingSharer) Process(FlowData) error { return nil }
+
+// Build reads each Flow Element's shared keys once, so the keys the Pipeline
+// opens for writing and the keys WriteRecorder gives come from one answer.
+func TestBuildReadsTheSharedKeysOnce(t *testing.T) {
+	for _, grouped := range []bool{false, true} {
+		s := &countingSharer{BaseElement: NewBaseElement("counting", nil, nil), shared: "device"}
+		builder := NewPipelineBuilder()
+		if grouped {
+			builder.AddParallel(s, provider("other", func() ElementData { return NewBaseElementData() }))
+		} else {
+			builder.AddFlowElement(s)
+		}
+		p, err := builder.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.reads != 1 {
+			t.Errorf("in a group %v, the shared keys were read %d times at build, want 1",
+				grouped, s.reads)
+		}
+		_ = p.Close()
+	}
+}
