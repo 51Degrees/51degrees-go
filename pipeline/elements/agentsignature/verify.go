@@ -39,6 +39,10 @@ import (
 // that cannot be read.
 const maximumRSAModulusBits = 8192
 
+// minimumRSAModulusBits is the smallest RSA key the Element verifies with. A
+// smaller key counts as one that cannot be read.
+const minimumRSAModulusBits = 2048
+
 // verifyPSS checks an RSA-PSS signature. The tests replace it to see whether
 // a key reached the check at all.
 var verifyPSS = rsa.VerifyPSS
@@ -168,7 +172,7 @@ func verifyRSAPSS(k *jsonWebKey, message, signature []byte) bool {
 		return false
 	}
 	modulus := new(big.Int).SetBytes(n)
-	if modulus.BitLen() > maximumRSAModulusBits {
+	if modulus.BitLen() < minimumRSAModulusBits || modulus.BitLen() > maximumRSAModulusBits {
 		return false
 	}
 	public := &rsa.PublicKey{N: modulus, E: int(exponent.Int64())}

@@ -926,6 +926,40 @@ func TestAKeyNotValidWhenTheSignatureWasMadeIsKeyExpired(t *testing.T) {
 	}
 }
 
+// An RSA key of fewer than minimumRSAModulusBits counts as a key that cannot
+// be read, so a signature made with it doesn't verify, while one at the
+// limit does.
+func TestAnRSAKeyUnderTheMinimumIsNotUsed(t *testing.T) {
+	message := []byte("the signature base")
+	digest := sha512.Sum512(message)
+	for _, c := range []struct {
+		bits int
+		used bool
+	}{
+		{1536, false},
+		{minimumRSAModulusBits, true},
+	} {
+		t.Run(fmt.Sprintf("%d bits", c.bits), func(t *testing.T) {
+			key, err := rsa.GenerateKey(rand.Reader, c.bits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signature, err := rsa.SignPSS(rand.Reader, key, crypto.SHA512, digest[:],
+				&rsa.PSSOptions{SaltLength: sha512.Size, Hash: crypto.SHA512})
+			if err != nil {
+				t.Fatal(err)
+			}
+			k := &jsonWebKey{
+				modulus:  base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+				exponent: base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+			}
+			if got := verifyRSAPSS(k, message, signature); got != c.used {
+				t.Errorf("a %d bit key verified %v, want %v", c.bits, got, c.used)
+			}
+		})
+	}
+}
+
 // An RSA key larger than maximumRSAModulusBits is refused before any check,
 // because a check takes longer the larger the key, and the key is chosen by
 // whoever holds the directory. A key at the limit reaches the check.
