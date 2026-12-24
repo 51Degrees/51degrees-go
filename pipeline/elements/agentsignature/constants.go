@@ -58,6 +58,13 @@
 // read is not tried again until the Element is built again, and only the
 // card Properties are affected.
 //
+// The Element's own client resolves each host itself, connects only to an
+// address that passes the fetch address rule, and uses no proxy, whatever
+// the environment's proxy settings say. A deployment whose outbound HTTPS
+// must go through a proxy sets its own client with Builder.SetHTTPClient,
+// which the Element uses exactly as given. That can be done in code only,
+// not from a configuration file.
+//
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md
 package agentsignature
 
