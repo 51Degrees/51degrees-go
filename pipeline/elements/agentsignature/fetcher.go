@@ -433,6 +433,7 @@ func headerOf(response *http.Response, name string) string {
 // and gives the reason it fails, or the empty string. A response with no
 // signature headers is accepted, because the directory draft only recommends
 // them, and one signed under another tag says nothing about the directory.
+// The directory tag is a String, so a tag written as a Token is another tag.
 func verifyResponseSignature(rawURL string, response *http.Response, body []byte, d *keyDirectory) string {
 	_, hasSignature := response.Header[http.CanonicalHeaderKey("signature")]
 	_, hasInput := response.Header[http.CanonicalHeaderKey("signature-input")]
@@ -454,7 +455,7 @@ func verifyResponseSignature(rawURL string, response *http.Response, body []byte
 	}
 	var candidate *signatureCandidate
 	for i := range candidates {
-		if candidates[i].tag == TagDirectory {
+		if candidates[i].tagIsString && candidates[i].tag == TagDirectory {
 			candidate = &candidates[i]
 			break
 		}

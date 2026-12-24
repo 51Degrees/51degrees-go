@@ -41,8 +41,11 @@ type signatureCandidate struct {
 	expires   *int64
 	keyID     string
 	tag       string
-	nonce     string
-	algorithm string
+	// tagIsString is whether the tag was written as a String, which the
+	// directory tag must be.
+	tagIsString bool
+	nonce       string
+	algorithm   string
 }
 
 // buildCandidates pairs the two headers. Every Signature-Input member must be
@@ -79,6 +82,8 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 		}
 		c.keyID, _ = stringParameter(member.parameters, "keyid")
 		c.tag, _ = stringParameter(member.parameters, "tag")
+		tagValue, _ := parameter(member.parameters, "tag")
+		_, c.tagIsString = tagValue.(string)
 		c.nonce, _ = stringParameter(member.parameters, "nonce")
 		c.algorithm, _ = stringParameter(member.parameters, "alg")
 		out = append(out, c)
