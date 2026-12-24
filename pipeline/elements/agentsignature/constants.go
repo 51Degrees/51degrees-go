@@ -240,10 +240,9 @@ const (
 const MaximumPeriod = 365 * 24 * time.Hour
 
 // maximumFetchesRunning is the most key directory fetches one Element runs at
-// once. The sender of a request chooses the address, so without a bound a
-// stream of requests naming new addresses that never answer would hold a
-// goroutine and a connection each for the whole fetch timeout. A fetch that
-// cannot start reports DirectoryUnavailable, and a later request tries again.
+// once, each with a goroutine and a connection for at most the fetch timeout.
+// A fetch that cannot start reports DirectoryUnavailable, and a later request
+// tries again.
 const maximumFetchesRunning = 64
 
 // maximumResponseHeaderBytes is the most the Element's own client reads of

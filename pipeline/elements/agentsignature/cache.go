@@ -87,8 +87,8 @@ type cacheTimes struct {
 // directoryCache holds the key directories, keyed on the member type and the
 // key address.
 //
-// The cache is bounded, because a sender chooses the Signature-Agent value
-// and could otherwise fill memory. Requests never queue behind a fetch. The
+// The cache holds at most its size, dropping the address used least
+// recently. Requests never queue behind a fetch. The
 // first request for a directory starts one fetch on a goroutine of its own,
 // every request that arrives while it runs waits on that same fetch for at
 // most the wait budget, and a request whose budget runs out reports Timeout

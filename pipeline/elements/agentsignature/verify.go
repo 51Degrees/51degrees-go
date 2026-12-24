@@ -35,9 +35,8 @@ import (
 )
 
 // maximumRSAModulusBits is the largest RSA key the Element verifies with.
-// The key is chosen by whoever holds the key directory, and the time a check
-// takes grows with the key, so a larger key counts as one that cannot be
-// read. The Rust package's verifier accepts RSA keys up to the same size.
+// The time a check takes grows with the key, so a larger key counts as one
+// that cannot be read.
 const maximumRSAModulusBits = 8192
 
 // verifyPSS checks an RSA-PSS signature. The tests replace it to see whether
