@@ -144,14 +144,14 @@ func newDirectoryCache(f *fetcher, clock func() time.Time, size int, times cache
 func (c *directoryCache) close() { c.stopFunc() }
 
 // lookup finds the directory for an agent, or gives nil where the fetch had
-// not finished when the wait budget ran out.
-func (c *directoryCache) lookup(agent *signatureAgent) *directoryEntry {
+// not finished by waitEnd, the end of the request's wait budget.
+func (c *directoryCache) lookup(agent *signatureAgent, waitEnd time.Time) *directoryEntry {
 	if agent.inline != nil {
 		// The agent carried the directory in the header itself, so there is
 		// nothing to fetch and nothing to cache.
 		return c.fetcher.readInline(agent.value, agent.inline)
 	}
-	return c.slot(agent.keyURL, agent.agentType).resolve(c)
+	return c.slot(agent.keyURL, agent.agentType).resolve(c, waitEnd)
 }
 
 // slot gives the slot for an address. The key carries the member type as
@@ -228,12 +228,12 @@ type slot struct {
 }
 
 // resolve gives the directory to answer with, or nil where the fetch had not
-// finished when the wait budget ran out.
-func (s *slot) resolve(c *directoryCache) *directoryEntry {
+// finished by waitEnd.
+func (s *slot) resolve(c *directoryCache, waitEnd time.Time) *directoryEntry {
 	current := s.currentOrStart(c)
 	entry := current.get()
 	if entry == nil {
-		return s.wait(c, current)
+		return s.wait(c, current, waitEnd)
 	}
 	s.remember(entry)
 	limit := c.times.negativeLifetime
@@ -252,16 +252,16 @@ func (s *slot) resolve(c *directoryCache) *directoryEntry {
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
-	return s.wait(c, s.currentOrStart(c))
+	return s.wait(c, s.currentOrStart(c), waitEnd)
 }
 
-func (s *slot) wait(c *directoryCache, p *pending) *directoryEntry {
+func (s *slot) wait(c *directoryCache, p *pending, waitEnd time.Time) *directoryEntry {
 	// Keys already held answer at once, which serves every request that
 	// arrives while a refresh of a stale directory runs.
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
-	entry := p.wait(c.times.waitBudget)
+	entry := p.wait(time.Until(waitEnd))
 	if entry == nil {
 		return nil
 	}

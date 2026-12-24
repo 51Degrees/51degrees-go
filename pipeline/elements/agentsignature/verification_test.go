@@ -638,6 +638,54 @@ func TestARegistryCardIsMatchedToTheDirectory(t *testing.T) {
 	}
 }
 
+// A request waits for one wait budget in all, across its signatures, their
+// directories and the registry cards. Three signatures, the first naming an
+// agent whose directory is read but whose card waits on a registry still
+// being read, and the other two naming agents whose directories don't answer,
+// give an answer within that one budget.
+func TestARequestWaitsOneBudgetAcrossItsSignatures(t *testing.T) {
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	registryURL := "https://cards.test/registry.txt"
+	transport := newFakeTransport().
+		with("https://agent1.test"+DirectoryPath, directoryResponse(testDirectory(""))).
+		with("https://agent2.test"+DirectoryPath, &fakeResponse{hold: hold}).
+		with("https://agent3.test"+DirectoryPath, &fakeResponse{hold: hold}).
+		with(registryURL, &fakeResponse{hold: hold})
+	const budget = 300 * time.Millisecond
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetWaitBudget(budget).SetRegistry(registryURL)
+	})
+	var signatures, inputs, agents []string
+	for i := 1; i <= 3; i++ {
+		s := newSigner()
+		s.label = fmt.Sprintf("sig%d", i)
+		s.agentLabel = fmt.Sprintf("agent%d", i)
+		s.agent = fmt.Sprintf("https://agent%d.test", i)
+		if i == 1 {
+			s.keyID = ptr("a-key-the-directory-lacks")
+		}
+		signed := s.signRequest()
+		signatures = append(signatures, signed.signature)
+		inputs = append(inputs, signed.input)
+		agents = append(agents, signed.agent)
+	}
+	evidence := map[string]any{
+		"header.signature":       strings.Join(signatures, ", "),
+		"header.signature-input": strings.Join(inputs, ", "),
+		"header.signature-agent": strings.Join(agents, ", "),
+		"header.host":            "example.com",
+		"header.protocol":        "https",
+	}
+	start := time.Now()
+	d := h.process(t, evidence)
+	elapsed := time.Since(start)
+	wantOutcome(t, d, StatusInvalid, ReasonUnknownKey)
+	if elapsed > budget+200*time.Millisecond {
+		t.Errorf("the request took %v, want no more than the one wait budget of %v", elapsed, budget)
+	}
+}
+
 // The registries share one fetch timeout, and the registries and cards left
 // unread when it runs out are logged.
 func TestRegistriesLeftUnreadAreLogged(t *testing.T) {

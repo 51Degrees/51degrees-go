@@ -451,6 +451,9 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 	// none does the first tagged signature's outcome is reported. The number
 	// checked is bounded, because each can cost a directory wait and the
 	// header is written by the sender.
+	// The request waits for one wait budget in all, across every signature,
+	// directory and card, counted from here.
+	waitEnd := time.Now().Add(e.settings.waitBudget)
 	var first *outcome
 	checked := 0
 	for i := range candidates {
@@ -462,7 +465,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		}
 		checked++
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
-		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt)
+		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt, waitEnd)
 		if result.status == StatusVerified {
 			return result, webBotAuth
 		}
@@ -480,7 +483,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 // parameters to the check against the key the agent publishes.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L337-L438
 func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
-	c *signatureCandidate, agents []signatureAgent, o *outcome) *outcome {
+	c *signatureCandidate, agents []signatureAgent, o *outcome, waitEnd time.Time) *outcome {
 	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
 	// A list of covered components that names one identifier twice breaks
 	// RFC 9421 section 2.1, so it is refused before anything else about the
@@ -537,7 +540,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	case baseTooLarge:
 		return o.fail(StatusUnverified, ReasonBaseTooLarge, noValueNotSent)
 	}
-	entry := e.cache.lookup(agent)
+	entry := e.cache.lookup(agent, waitEnd)
 	if entry == nil {
 		e.logDirectoryPending(agent.keyURL)
 		return o.fail(StatusTimeout, ReasonDirectoryPending, noValueNotSent)
@@ -551,7 +554,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	o.purpose = entry.directory.purpose
 	card := entry.card
 	if card == nil && agent.keyURL != "" {
-		card = e.registryCard(agent.keyURL)
+		card = e.registryCard(agent.keyURL, waitEnd)
 	}
 	if card != nil {
 		o.applyCard(card)
@@ -596,9 +599,10 @@ func (e *Element) checkTimes(created, expires time.Time) string {
 // registryCard gives the card from the configured registries whose jwks_uri
 // is keyURL, or nil. The registries are read once, on a goroutine of its own,
 // the first time a request needs them. A request that arrives before the
-// read finishes waits for it for at most the wait budget and then gets no
-// card, because a card never changes whether a signature is valid.
-func (e *Element) registryCard(keyURL string) *agentCard {
+// read finishes waits for it until waitEnd, the end of the request's wait
+// budget, and then gets no card, because a card never changes whether a
+// signature is valid.
+func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 	if len(e.settings.registries) == 0 {
 		return nil
 	}
@@ -617,7 +621,16 @@ func (e *Element) registryCard(keyURL string) *agentCard {
 			p.cards = e.loadCards()
 		}()
 	})
-	timer := time.NewTimer(e.settings.waitBudget)
+	select {
+	case <-e.cards.done:
+		return e.cards.cards[keyURL]
+	default:
+	}
+	left := time.Until(waitEnd)
+	if left <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(left)
 	defer timer.Stop()
 	select {
 	case <-e.cards.done:
