@@ -300,7 +300,7 @@ func (e *Element) startReachabilityCheck() {
 			e.Logger().Info(fmt.Sprintf(logReachabilityGood, checkURL))
 			return
 		}
-		// An Element closed whilst the check ran is an ordinary shutdown,
+		// An Element closed while the check ran is an ordinary shutdown,
 		// not a deployment that cannot reach the keys.
 		if !e.isClosed() {
 			e.Logger().Error(fmt.Sprintf(logReachabilityBad, checkURL, entry.failure))

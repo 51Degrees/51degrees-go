@@ -92,12 +92,12 @@ type cacheTimes struct {
 // first request for a directory starts one fetch on a goroutine of its own,
 // every request that arrives while it runs waits on that same fetch for at
 // most the wait budget, and a request whose budget runs out reports Timeout
-// whilst the fetch carries on for the next request.
+// while the fetch carries on for the next request.
 //
 // The cache ages entries itself rather than letting the least recently used
-// order drop them, so a stale directory keeps answering whilst a fresh copy
+// order drop them, so a stale directory keeps answering while a fresh copy
 // is fetched. A failed fetch is remembered for the shorter negative lifetime,
-// and keys already held answer for at most one further lifetime whilst
+// and keys already held answer for at most one further lifetime while
 // refreshes keep failing, because taking a directory offline is how an agent
 // withdraws a stolen key. No network call is made while a lock is held.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L568-L614
@@ -110,7 +110,7 @@ type directoryCache struct {
 	running atomic.Int64
 	// fetches counts the fetches started, for the tests.
 	fetches atomic.Int64
-	// stop is cancelled when the Element is closed, which abandons every
+	// stop is canceled when the Element is closed, which abandons every
 	// fetch still running.
 	stop     context.Context
 	stopFunc context.CancelFunc
@@ -223,7 +223,7 @@ type slot struct {
 	// request.
 	current *pending
 	// lastSuccess is the last fetch that read the directory, which answers
-	// whilst a refresh runs or keeps failing.
+	// while a refresh runs or keeps failing.
 	lastSuccess *directoryEntry
 }
 
@@ -257,7 +257,7 @@ func (s *slot) resolve(c *directoryCache) *directoryEntry {
 
 func (s *slot) wait(c *directoryCache, p *pending) *directoryEntry {
 	// Keys already held answer at once, which serves every request that
-	// arrives whilst a refresh of a stale directory runs.
+	// arrives while a refresh of a stale directory runs.
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
