@@ -36,8 +36,9 @@ var errRefusedAddress = errors.New("the address may not be fetched")
 // notGloballyReachable holds every block the IANA IPv4 and IPv6
 // Special-Purpose Address Registries mark False in the Globally Reachable
 // column, with the blocks marked N/A, or left blank, read as False too.
-// RFC 6890 section 2.2.2 defines the column. The versions used are the IPv4
-// registry updated 2026-12-08 and the IPv6 registry updated 2025-10-09.
+// RFC 6890 sections 2.2.2 and 2.2.3 hold the two registries' entries, and
+// RFC 8190 section 2.1 defines globally reachable. The versions used are the
+// IPv4 registry updated 2026-12-08 and the IPv6 registry updated 2025-10-09.
 // https://www.iana.org/assignments/iana-ipv4-special-registry/
 // https://www.iana.org/assignments/iana-ipv6-special-registry/
 var notGloballyReachable = prefixes(
