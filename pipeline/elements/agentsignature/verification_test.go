@@ -154,6 +154,24 @@ func TestEachCheckGivesItsOutcome(t *testing.T) {
 			status: StatusInvalid, reason: ReasonTagMismatch},
 		{name: "the tag as a Token", change: func(s *signer) { s.tagAsToken = true },
 			status: StatusInvalid, reason: ReasonTagMismatch},
+		{name: "a keyed component with sf", change: func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";key="agent1";sf`, `"` + testAgent + `"`}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
+		{name: "a keyed component with bs", change: func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";key="agent1";bs`, `"` + testAgent + `"`}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
+		{name: "a keyed component with tr", change: func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";key="agent1";tr`, `"` + testAgent + `"`}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
+		{name: "a component with sf", change: func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";sf`, `"` + testAgent + `"`}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
+		{name: "a component with bs", change: func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";bs`, `"` + testAgent + `"`}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
+		{name: "a component with tr", change: func(s *signer) {
+			s.extra = [][2]string{{`"signature-agent";tr`, `"` + testAgent + `"`}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
 		{name: "no agent covered", change: func(s *signer) { s.agent = "" },
 			status: StatusUnverified, reason: ReasonNoAgent},
 		{name: "no authority covered", change: func(s *signer) { s.coverAuthority = false },

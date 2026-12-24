@@ -732,6 +732,13 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	if !ok {
 		return "", false
 	}
+	// The strict, byte sequence and trailer forms need the header written
+	// again, which the Element does not do, with or without a key.
+	for _, flag := range []string{"sf", "bs", "tr"} {
+		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
 	if label, ok := stringParameter(component.parameters, "key"); ok {
 		// RFC 9421 section 2.1.2 puts the strict serialization of the member
 		// value on the line, not the text the sender wrote.
@@ -747,13 +754,6 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 			return "", false
 		}
 		return serializeMember(m), true
-	}
-	// The strict and byte sequence forms need the header written again,
-	// which the Element does not do.
-	for _, flag := range []string{"sf", "bs", "tr"} {
-		if _, ok := parameter(component.parameters, flag); ok {
-			return "", false
-		}
 	}
 	return strings.TrimSpace(header), true
 }
