@@ -156,3 +156,36 @@ func TestAnEngineWithACacheBuildsWhereItsDataIsItsOwn(t *testing.T) {
 	}
 	p.Close()
 }
+
+// laterSharer names the keys it is given, which the test changes after the
+// Pipeline is built.
+type laterSharer struct {
+	*core.BaseElement
+	keys []string
+}
+
+func (l *laterSharer) SharedDataKeys() []string { return l.keys }
+
+func (l *laterSharer) Process(core.FlowData) error { return nil }
+
+// The Pipeline fixes the Element Data each Flow Element writes when it is
+// built, so a cache added later is checked against what was fixed and not
+// against keys a Flow Element names afterwards.
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/features/caching.md?plain=1#L139-L142
+func TestALaterCacheIsCheckedAgainstTheKeysFixedAtBuild(t *testing.T) {
+	e := newCountingEngine()
+	sharer := &laterSharer{BaseElement: core.NewBaseElement("later", nil, nil)}
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).AddFlowElement(sharer).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	sharer.keys = []string{"counter"}
+	e.SetCache(cache.NewLRUCache(100, 4))
+	process(t, p, "agentA")
+	process(t, p, "agentA")
+	if got := e.computeCount.Load(); got != 1 {
+		t.Errorf("the engine computed %d times for the same Evidence twice, "+
+			"want once, from the cache", got)
+	}
+}

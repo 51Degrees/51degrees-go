@@ -238,6 +238,7 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 	p := &pipeline{
 		elements:                  elements,
 		writes:                    writes,
+		recorded:                  recordWrites(elements),
 		logger:                    logger,
 		concurrent:                concurrent,
 		suppressProcessExceptions: b.suppressProcessExceptions,
@@ -299,6 +300,25 @@ func sharerWithin(group childLister) FlowElement {
 // writtenKeys gives the keys, in lower case, of the Element Data e writes,
 // being its own, those of other Flow Elements it shares, and those of the
 // members of a group.
+// recordWrites gives the keys each of elements writes itself, members of a
+// group at any depth included, for WriteRecorder.
+func recordWrites(elements []FlowElement) []recordedWrites {
+	var out []recordedWrites
+	for _, e := range elements {
+		keys := []string{lower(e.DataKey())}
+		if s, ok := e.(ElementDataSharer); ok {
+			for _, k := range s.SharedDataKeys() {
+				keys = append(keys, lower(k))
+			}
+		}
+		out = append(out, recordedWrites{element: e, keys: keys})
+		if group, ok := e.(childLister); ok {
+			out = append(out, recordWrites(group.Children())...)
+		}
+	}
+	return out
+}
+
 func writtenKeys(e FlowElement) []string {
 	keys := []string{lower(e.DataKey())}
 	if s, ok := e.(ElementDataSharer); ok {

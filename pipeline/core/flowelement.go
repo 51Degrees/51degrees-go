@@ -84,6 +84,19 @@ type ElementDataSharer interface {
 	SharedDataKeys() []string
 }
 
+// WriteRecorder is implemented by a Pipeline that records, when it is built,
+// the keys of the Element Data each Flow Element writes, at any depth of
+// parallel groups. Those keys don't change once the Pipeline is built, so a
+// check made later reads them rather than asking the Flow Element again.
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/features/caching.md?plain=1#L139-L142
+type WriteRecorder interface {
+	// WrittenKeysOf gives the keys in lower case of the Element Data e
+	// writes itself, being its own and those it shares as an
+	// ElementDataSharer, and whether e is one of the Pipeline's Flow
+	// Elements.
+	WrittenKeysOf(e FlowElement) ([]string, bool)
+}
+
 // BaseElement supplies the boilerplate behavior shared by all Flow Elements:
 // the data key, evidence filter, property metadata, logger, and Pipeline
 // tracking. Concrete elements embed it by pointer and implement Process.
