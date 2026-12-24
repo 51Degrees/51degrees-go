@@ -195,7 +195,9 @@ func (b *Builder) SetMaxLifetime(lifetime time.Duration) *Builder {
 // SetRegistry adds the address of a registry of agent cards. The registries
 // are read once for the life of the Element, so a registry or card that
 // cannot be fetched then is not tried again until the Element is built
-// again. Only the card Properties are affected.
+// again. Every registry and the cards they list are read within one fetch
+// timeout between them, and each one left unread when it runs out is logged.
+// Only the card Properties are affected.
 func (b *Builder) SetRegistry(registryURL string) *Builder {
 	if registryURL != "" {
 		b.settings.registries = append(b.settings.registries, registryURL)

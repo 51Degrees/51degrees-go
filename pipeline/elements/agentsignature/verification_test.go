@@ -588,6 +588,38 @@ func TestARegistryCardIsMatchedToTheDirectory(t *testing.T) {
 	}
 }
 
+// The registries share one fetch timeout, and the registries and cards left
+// unread when it runs out are logged.
+func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
+	registryURL := "https://cards.test/registry.txt"
+	laterURL := "https://cards.test/later.txt"
+	hold := make(chan struct{})
+	defer close(hold)
+	h := newHarness(t, newFakeTransport().
+		with(testDirectoryURL, directoryResponse(testDirectory(""))).
+		with(registryURL, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType,
+			body: "https://cards.test/slow.json\nhttps://cards.test/next.json\n"}).
+		with("https://cards.test/slow.json", &fakeResponse{status: http.StatusOK,
+			contentType: JSONMediaType, hold: hold}), func(b *Builder) *Builder {
+		return b.SetRegistry(registryURL).SetRegistry(laterURL).
+			SetFetchTimeout(200 * time.Millisecond)
+	})
+	h.process(t, newSigner().signRequest().evidence("header"))
+	select {
+	case <-h.element.cards.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the registries were still being read after 5 seconds")
+	}
+	for _, want := range []string{
+		"'" + registryURL + "' could not be read because the fetch timeout ran out with 1 of its cards not read",
+		"'" + laterURL + "' could not be read because the fetch timeout ran out before it was read",
+	} {
+		if !strings.Contains(h.log.String(), want) {
+			t.Errorf("the log has no %q. The log is:\n%s", want, h.log)
+		}
+	}
+}
+
 // A write to the Element Data once the Element has finished is a late
 // write, which is logged as a warning and stored.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L156-L158

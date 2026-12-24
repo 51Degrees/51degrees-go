@@ -589,17 +589,22 @@ func (e *Element) registryCard(keyURL string) *agentCard {
 }
 
 // loadCards reads every configured registry and the cards it lists, one after
-// another, all within one fetch timeout.
+// another, all within one fetch timeout. Where the timeout runs out, each
+// registry and card left unread is logged.
 func (e *Element) loadCards() map[string]*agentCard {
 	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 	defer cancel()
 	cards := map[string]*agentCard{}
 	for _, registry := range e.settings.registries {
 		if ctx.Err() != nil {
-			break
+			e.fetcher.logRegistry(registry, "the fetch timeout ran out before it was read")
+			continue
 		}
-		for _, cardURL := range e.fetcher.fetchRegistry(ctx, registry) {
+		listed := e.fetcher.fetchRegistry(ctx, registry)
+		for i, cardURL := range listed {
 			if ctx.Err() != nil {
+				e.fetcher.logRegistry(registry, fmt.Sprintf(
+					"the fetch timeout ran out with %d of its cards not read", len(listed)-i))
 				break
 			}
 			if card := e.fetcher.fetchCard(ctx, cardURL); card != nil && card.jwksURI != "" {
