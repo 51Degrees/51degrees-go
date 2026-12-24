@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
@@ -42,6 +43,17 @@ type closingData struct {
 func (d *closingData) Close() error {
 	d.closed.Add(1)
 	return nil
+}
+
+// closedCount gives how many times d was closed, once it has been closed or
+// five seconds have passed. The middleware closes it when the handler
+// returns, which can be after the client has read the whole response.
+func (d *closingData) closedCount() int32 {
+	deadline := time.Now().Add(5 * time.Second)
+	for d.closed.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	return d.closed.Load()
 }
 
 // closingEngine adds a closingData to each Flow Data it processes and sends
@@ -91,7 +103,7 @@ func TestTheMiddlewareCleansUpElementDataThatNeedsIt(t *testing.T) {
 	for _, r := range requests {
 		fetch(t, srv, r.method, r.path, "")
 		data := <-engine.seen
-		if n := data.closed.Load(); n != 1 {
+		if n := data.closedCount(); n != 1 {
 			t.Errorf("after %s %s the Element Data was closed %d times, "+
 				"want once", r.method, r.path, n)
 		}
