@@ -219,6 +219,9 @@ func TestEachCheckGivesItsOutcome(t *testing.T) {
 		{name: "a component with tr", change: func(s *signer) {
 			s.extra = [][2]string{{`"signature-agent";tr`, `"` + testAgent + `"`}}
 		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
+		{name: "a component of a related request", change: func(s *signer) {
+			s.extra = [][2]string{{`"@authority";req`, strings.ToLower(s.host)}}
+		}, status: StatusUnverified, reason: ReasonComponentUnavailable},
 		{name: "no agent covered", change: func(s *signer) { s.agent = "" },
 			status: StatusUnverified, reason: ReasonNoAgent},
 		{name: "no authority covered", change: func(s *signer) { s.coverAuthority = false },
