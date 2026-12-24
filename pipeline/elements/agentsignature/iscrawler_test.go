@@ -320,6 +320,11 @@ func TestARequestWithNoWebBotAuthSignatureIsUnchanged(t *testing.T) {
 			s.tag = ptr("other")
 			return signedRequest(s)
 		},
+		"the tag as a Token": func() map[string]any {
+			s := newSigner()
+			s.tagAsToken = true
+			return signedRequest(s)
+		},
 		"no tag": func() map[string]any {
 			s := newSigner()
 			s.tag = nil

@@ -152,6 +152,8 @@ func TestEachCheckGivesItsOutcome(t *testing.T) {
 		}, status: StatusInvalid, reason: ReasonMalformed},
 		{name: "another tag", change: func(s *signer) { s.tag = ptr("other") },
 			status: StatusInvalid, reason: ReasonTagMismatch},
+		{name: "the tag as a Token", change: func(s *signer) { s.tagAsToken = true },
+			status: StatusInvalid, reason: ReasonTagMismatch},
 		{name: "no agent covered", change: func(s *signer) { s.agent = "" },
 			status: StatusUnverified, reason: ReasonNoAgent},
 		{name: "no authority covered", change: func(s *signer) { s.coverAuthority = false },

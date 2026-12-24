@@ -40,12 +40,11 @@ type signatureCandidate struct {
 	created   *int64
 	expires   *int64
 	keyID     string
+	// tag is the tag parameter where it is a String, which RFC 9421
+	// section 2.3 makes it, and empty otherwise.
 	tag       string
-	// tagIsString is whether the tag was written as a String, which the
-	// directory tag must be.
-	tagIsString bool
-	nonce       string
-	algorithm   string
+	nonce     string
+	algorithm string
 }
 
 // buildCandidates pairs the two headers. Every Signature-Input member must be
@@ -81,9 +80,8 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 			c.expires = &v
 		}
 		c.keyID, _ = stringParameter(member.parameters, "keyid")
-		c.tag, _ = stringParameter(member.parameters, "tag")
 		tagValue, _ := parameter(member.parameters, "tag")
-		_, c.tagIsString = tagValue.(string)
+		c.tag, _ = tagValue.(string)
 		c.nonce, _ = stringParameter(member.parameters, "nonce")
 		c.algorithm, _ = stringParameter(member.parameters, "alg")
 		out = append(out, c)
@@ -99,9 +97,11 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 // RFC 9421 section 4.1 puts the tag, as a signature parameter, on the Inner
 // List of covered components, and section 4.2 makes the signature value a
 // Byte Sequence, so a member of any other form in either header is no
-// signature for its label. One such pair counts whatever other members the
-// two headers hold.
+// signature for its label. Section 2.3 makes the tag a String, so a tag
+// written as a Token is not web-bot-auth. One such pair counts whatever other
+// members the two headers hold.
 // See https://github.com/51Degrees/specifications/blob/b44a483/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L282
+// and https://www.rfc-editor.org/rfc/rfc9421#section-2.3
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
 // and https://www.rfc-editor.org/rfc/rfc9421#section-4.2
 func carriesWebBotAuth(input, signature *sfDictionary) bool {
@@ -110,7 +110,7 @@ func carriesWebBotAuth(input, signature *sfDictionary) bool {
 		if !m.isList {
 			continue
 		}
-		if tag, ok := stringParameter(m.parameters, "tag"); !ok || tag != TagWebBotAuth {
+		if tag, _ := parameter(m.parameters, "tag"); tag != TagWebBotAuth {
 			continue
 		}
 		if s := signature.get(label); s != nil && !s.isList {

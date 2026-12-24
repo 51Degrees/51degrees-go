@@ -455,7 +455,7 @@ func verifyResponseSignature(rawURL string, response *http.Response, body []byte
 	}
 	var candidate *signatureCandidate
 	for i := range candidates {
-		if candidates[i].tagIsString && candidates[i].tag == TagDirectory {
+		if candidates[i].tag == TagDirectory {
 			candidate = &candidates[i]
 			break
 		}

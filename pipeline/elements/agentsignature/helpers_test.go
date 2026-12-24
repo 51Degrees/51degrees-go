@@ -99,6 +99,8 @@ type signer struct {
 	algorithm   *string
 	nonce       *string
 	tag         *string
+	// tagAsToken writes the tag as a Token rather than a String.
+	tagAsToken bool
 	// extra are more components, as their identifier and value.
 	extra [][2]string
 	// sign signs the base, with the test key where it is nil.
@@ -164,7 +166,9 @@ func (s *signer) signRequest() signed {
 		name  string
 		value *string
 	}{{"keyid", s.keyID}, {"alg", s.algorithm}, {"nonce", s.nonce}, {"tag", s.tag}} {
-		if p.value != nil {
+		if p.value != nil && p.name == "tag" && s.tagAsToken {
+			params += ";tag=" + *p.value
+		} else if p.value != nil {
 			params += fmt.Sprintf(";%s=%q", p.name, *p.value)
 		}
 	}
