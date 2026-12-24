@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 
 $cxx = Join-Path $RepoName cxx
+. $PSScriptRoot/submodules.ps1
 
 # Move cxx forward to the latest 51degrees-cxx release, and make the engines'
 # C sources from it. cxx moves only to a release that holds the commit it is
@@ -38,17 +39,19 @@ if ($release -and $release -ne $current) {
 
 # The JavaScript Builder Element keeps a committed copy of the templates,
 # because a Go module is built from git's archive of a tag, which leaves a
-# submodule empty. The submodule moves to the head of javascript-templates
-# first, so the copy and the commit it came from change in the same pull
-# request. ci/check-javascript-templates.ps1 fails when they differ.
-git -C $RepoName submodule update --init --remote javascript-templates
+# submodule empty. The submodule moves forward to the head of
+# javascript-templates first, so the copy and the commit it came from change
+# in the same pull request. ci/check-javascript-templates.ps1 fails when they
+# differ.
+Update-SubmoduleForward $RepoName javascript-templates
 Copy-Item -Path (Join-Path $RepoName 'javascript-templates/*.mustache') `
     -Destination (Join-Path $RepoName 'pipeline/elements/javascriptbuilder/javascript-templates') -Force
 
 # The Derived Property Element keeps a committed copy of the scripts it ships,
 # for the same reason, and the copy moves with the derived-properties
-# submodule. ci/check-derived-properties.ps1 fails when they differ.
-git -C $RepoName submodule update --init --remote derived-properties
+# submodule, which moves only forward. ci/check-derived-properties.ps1 fails
+# when they differ.
+Update-SubmoduleForward $RepoName derived-properties
 $scripts = Join-Path $RepoName 'pipeline/elements/derivedproperty/scripts'
 Remove-Item -Path (Join-Path $scripts '*') -Force
 Copy-Item -Path (Join-Path $RepoName 'derived-properties/scripts/*') -Destination $scripts -Force
