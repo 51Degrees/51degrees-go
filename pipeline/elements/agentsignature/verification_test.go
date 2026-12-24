@@ -129,6 +129,20 @@ func TestAHeaderOutsideTheAcceptedEvidenceIsUnavailable(t *testing.T) {
 	wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
 }
 
+// RFC 9421 section 2.3 makes the nonce a String, so a nonce written as a
+// Token is not reported.
+func TestANonceWrittenAsATokenIsNotReported(t *testing.T) {
+	h := withTestKey(t)
+	s := newSigner()
+	s.nonce = ptr("abc")
+	s.asToken = map[string]bool{"nonce": true}
+	d := h.process(t, s.signRequest().evidence("header"))
+	wantOutcome(t, d, StatusVerified, ReasonVerified)
+	if d.AgentSignatureNonce().HasValue() {
+		t.Errorf("AgentSignatureNonce is %q, want no value", d.AgentSignatureNonce().ValueOrDefault(""))
+	}
+}
+
 // Every failure of the signature itself is reported with its status and
 // reason, and none stops the Pipeline.
 func TestEachCheckGivesItsOutcome(t *testing.T) {
@@ -155,6 +169,15 @@ func TestEachCheckGivesItsOutcome(t *testing.T) {
 			status: StatusInvalid, reason: ReasonTagMismatch},
 		{name: "the tag as a Token", change: func(s *signer) { s.tagAsToken = true },
 			status: StatusInvalid, reason: ReasonTagMismatch},
+		{name: "the keyid as a Token", change: func(s *signer) {
+			s.asToken = map[string]bool{"keyid": true}
+		}, status: StatusInvalid, reason: ReasonMissingParameter},
+		{name: "an alg the key is not for, as a Token", change: func(s *signer) {
+			s.algorithm = ptr("rsa-pss-sha512")
+			s.asToken = map[string]bool{"alg": true}
+		}, status: StatusVerified, reason: ReasonVerified},
+		{name: "the agent's key as a Token", change: func(s *signer) { s.agentKeyAsToken = true },
+			status: StatusUnverified, reason: ReasonNoAgent},
 		{name: "a keyed component with sf", change: func(s *signer) {
 			s.extra = [][2]string{{`"signature-agent";key="agent1";sf`, `"` + testAgent + `"`}}
 		}, status: StatusUnverified, reason: ReasonComponentUnavailable},

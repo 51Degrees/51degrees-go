@@ -101,6 +101,11 @@ type signer struct {
 	tag         *string
 	// tagAsToken writes the tag as a Token rather than a String.
 	tagAsToken bool
+	// asToken names the parameters among keyid, alg and nonce written as a
+	// Token rather than a String.
+	asToken map[string]bool
+	// agentKeyAsToken writes the signature-agent component's key as a Token.
+	agentKeyAsToken bool
 	// extra are more components, as their identifier and value.
 	extra [][2]string
 	// sign signs the base, with the test key where it is nil.
@@ -144,7 +149,11 @@ func (s *signer) signRequest() signed {
 		member := `"` + s.agent + `"` + s.agentParams
 		if s.agentLabel != "" {
 			agentHeader = s.agentLabel + "=" + member
-			components = append(components, [2]string{`"signature-agent";key="` + s.agentLabel + `"`, member})
+			key := `"` + s.agentLabel + `"`
+			if s.agentKeyAsToken {
+				key = s.agentLabel
+			}
+			components = append(components, [2]string{`"signature-agent";key=` + key, member})
 		} else {
 			agentHeader = member
 			components = append(components, [2]string{`"signature-agent"`, member})
@@ -166,8 +175,8 @@ func (s *signer) signRequest() signed {
 		name  string
 		value *string
 	}{{"keyid", s.keyID}, {"alg", s.algorithm}, {"nonce", s.nonce}, {"tag", s.tag}} {
-		if p.value != nil && p.name == "tag" && s.tagAsToken {
-			params += ";tag=" + *p.value
+		if p.value != nil && ((p.name == "tag" && s.tagAsToken) || s.asToken[p.name]) {
+			params += ";" + p.name + "=" + *p.value
 		} else if p.value != nil {
 			params += fmt.Sprintf(";%s=%q", p.name, *p.value)
 		}

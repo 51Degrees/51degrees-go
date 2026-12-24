@@ -95,9 +95,21 @@ func parameter(parameters []sfParameter, name string) (any, bool) {
 	return nil, false
 }
 
-// stringParameter gives the named parameter as text, where it is a string or
-// a token.
+// stringParameter gives the named parameter where it is a String. RFC 9421
+// section 2.3 makes keyid, alg, nonce and tag String values, and section
+// 2.1.2 makes a component's key one, so a Token there is not read.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-2.3
+// and https://www.rfc-editor.org/rfc/rfc9421#section-2.1.2
 func stringParameter(parameters []sfParameter, name string) (string, bool) {
+	v, _ := parameter(parameters, name)
+	t, ok := v.(string)
+	return t, ok
+}
+
+// stringOrTokenParameter gives the named parameter as text, where it is a
+// String or a Token. The Signature-Agent member's type is read this way, as
+// the Web Bot Auth examples write it as a Token.
+func stringOrTokenParameter(parameters []sfParameter, name string) (string, bool) {
 	v, _ := parameter(parameters, name)
 	switch t := v.(type) {
 	case string:

@@ -683,6 +683,10 @@ func findAgent(c *signatureCandidate, agents []signatureAgent) *signatureAgent {
 			continue
 		}
 		label, ok := stringParameter(component.parameters, "key")
+		if _, keyed := parameter(component.parameters, "key"); keyed && !ok {
+			// A key that is not a String names no member.
+			return nil
+		}
 		if !ok {
 			// The whole header is covered, so it has to name one agent for
 			// there to be no doubt which one signed.
@@ -746,6 +750,12 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	// again, which the Element does not do, with or without a key.
 	for _, flag := range []string{"sf", "bs", "tr"} {
 		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
+	if _, keyed := parameter(component.parameters, "key"); keyed {
+		if _, ok := stringParameter(component.parameters, "key"); !ok {
+			// A key that is not a String names no member to rebuild.
 			return "", false
 		}
 	}

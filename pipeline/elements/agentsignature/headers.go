@@ -80,8 +80,7 @@ func buildCandidates(input, signature *sfDictionary) ([]signatureCandidate, bool
 			c.expires = &v
 		}
 		c.keyID, _ = stringParameter(member.parameters, "keyid")
-		tagValue, _ := parameter(member.parameters, "tag")
-		c.tag, _ = tagValue.(string)
+		c.tag, _ = stringParameter(member.parameters, "tag")
 		c.nonce, _ = stringParameter(member.parameters, "nonce")
 		c.algorithm, _ = stringParameter(member.parameters, "alg")
 		out = append(out, c)
@@ -190,7 +189,7 @@ func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	if !ok {
 		return signatureAgent{}, false
 	}
-	agentType, ok := stringParameter(item.parameters, "type")
+	agentType, ok := stringOrTokenParameter(item.parameters, "type")
 	if !ok {
 		agentType = AgentTypeDirectory
 	}
