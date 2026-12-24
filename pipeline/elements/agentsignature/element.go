@@ -207,38 +207,60 @@ func (e *Element) SharedDataKeys() []string { return []string{DeviceDataKey} }
 
 // OnPipelineAdded writes one warning where Device Detection comes after the
 // Element in the Pipeline, because Device Detection would then replace the
-// IsCrawler the Element sets. The Pipeline is still built. Where the Pipeline
-// has a parallel group, the order its Flow Elements run in can't be told from
-// the list it gives, so no warning is written.
+// IsCrawler the Element sets. The Pipeline gives its Flow Elements in the
+// order they run, with each parallel group at its place, so the order is read
+// with or without a group. Where the Element and Device Detection share a
+// group, the two write the device Element Data at the same time, and that
+// writes one warning too. The Pipeline is still built.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L312-L319
 func (e *Element) OnPipelineAdded(p core.Pipeline) error {
-	if !hasParallelGroup(p.FlowElements()) && deviceDetectionAfter(p.FlowElements(), e) {
+	switch placement(p.FlowElements(), e) {
+	case placedAfter:
 		e.Logger().Warn(logDeviceDetectionAfter)
+	case placedBeside:
+		e.Logger().Warn(logDeviceDetectionBeside)
 	}
 	return e.BaseElement.OnPipelineAdded(p)
 }
 
-// hasParallelGroup reports whether one of elements is a parallel group.
-func hasParallelGroup(elements []core.FlowElement) bool {
-	for _, element := range elements {
-		if _, ok := element.(interface{ Children() []core.FlowElement }); ok {
-			return true
-		}
-	}
-	return false
-}
+// Where Device Detection runs, as placement finds it.
+const (
+	placedBefore = iota
+	placedAfter
+	placedBeside
+)
 
-// deviceDetectionAfter reports whether a Flow Element with the device key,
-// or a group holding one at any depth, comes after e in elements.
-func deviceDetectionAfter(elements []core.FlowElement, e *Element) bool {
+// placement reports whether a Flow Element with the device key comes after e
+// in elements, which run in order, or shares a parallel group with it. A
+// group counts at its place in the order, whatever depth e or Device
+// Detection is at inside it.
+func placement(elements []core.FlowElement, e *Element) int {
 	seen := false
 	for _, element := range elements {
-		if element == core.FlowElement(e) {
+		if holds(element, e) {
+			if writesDevice(element) {
+				return placedBeside
+			}
 			seen = true
 			continue
 		}
 		if seen && writesDevice(element) {
-			return true
+			return placedAfter
+		}
+	}
+	return placedBefore
+}
+
+// holds reports whether element is e, or is a group holding e at any depth.
+func holds(element core.FlowElement, e *Element) bool {
+	if element == core.FlowElement(e) {
+		return true
+	}
+	if group, ok := element.(interface{ Children() []core.FlowElement }); ok {
+		for _, child := range group.Children() {
+			if holds(child, e) {
+				return true
+			}
 		}
 	}
 	return false

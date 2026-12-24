@@ -74,6 +74,10 @@ const (
 		"Device Detection, so Device Detection replaces the IsCrawler the " +
 		"element sets for a request with a Web Bot Auth signature. Add the " +
 		"element after Device Detection."
+	logDeviceDetectionBeside = "The Agent Signature Element is in a parallel " +
+		"group with Device Detection, so the two write the same data at the " +
+		"same time. Add the element after Device Detection and outside any " +
+		"parallel group."
 	logSharedSecretAlgorithm = "A request was signed with the shared secret " +
 		"algorithm '%s' using key id '%s'. The Web Bot Auth protocol forbids " +
 		"shared secrets, so the signature was not verified. This points at a " +
