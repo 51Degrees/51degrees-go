@@ -293,6 +293,39 @@ func TestTheDialerConnectsOnlyToCheckedAddresses(t *testing.T) {
 	}
 }
 
+// Each address gets a share of the time left, so an address that never
+// answers leaves time for the next one.
+func TestAnAddressThatNeverAnswersLeavesTimeForTheNext(t *testing.T) {
+	network := &fakeNetwork{names: map[string][]netip.Addr{
+		"dropped.test": addrs("2606:4700::1", "8.8.8.8"),
+	}}
+	dial := func(ctx context.Context, n, address string) (net.Conn, error) {
+		network.dial(ctx, n, address)
+		if strings.HasPrefix(address, "[") {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		// A dial whose time has run out fails, as a real one does.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+	d := newCheckedDialer(network.lookup, dial)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	conn, err := d.DialContext(ctx, "tcp", "dropped.test:443")
+	if err != nil {
+		t.Fatalf("the dial gave %v, want a connection to 8.8.8.8", err)
+	}
+	conn.Close()
+	if _, dials := network.recorded(); strings.Join(dials, " ") != "[2606:4700::1]:443 8.8.8.8:443" {
+		t.Errorf("the client dialed %v", dials)
+	}
+}
+
 // The IPv4 address an IPv6 address carries is read from where each form
 // puts it.
 func TestTheCarriedIPv4AddressIsRead(t *testing.T) {

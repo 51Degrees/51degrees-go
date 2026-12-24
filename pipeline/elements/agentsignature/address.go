@@ -27,6 +27,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"time"
 )
 
 // errRefusedAddress is the error of a fetch whose address the Element does
@@ -208,18 +209,34 @@ func (d *checkedDialer) DialContext(ctx context.Context, network, address string
 			candidates = append(candidates, a.Unmap())
 		}
 	}
-	failure := errRefusedAddress
+	var passed []netip.Addr
 	for _, a := range candidates {
-		if refusedAddress(a) {
-			continue
+		if !refusedAddress(a) {
+			passed = append(passed, a)
 		}
-		conn, err := d.dial(ctx, network, net.JoinHostPort(a.String(), port))
+	}
+	failure := errRefusedAddress
+	for i, a := range passed {
+		conn, err := d.dialShare(ctx, network, net.JoinHostPort(a.String(), port), len(passed)-i)
 		if err == nil {
 			return conn, nil
 		}
 		failure = err
 	}
 	return nil, failure
+}
+
+// dialShare dials one address with an equal share of the time left among the
+// addresses still to try, as Go's own dialer does, so an address that never
+// answers leaves time for the next.
+func (d *checkedDialer) dialShare(ctx context.Context, network, address string, remaining int) (net.Conn, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok || remaining <= 1 {
+		return d.dial(ctx, network, address)
+	}
+	share, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+	defer cancel()
+	return d.dial(share, network, address)
 }
 
 // lookupNetwork gives the network to resolve a name in for a dial network.
