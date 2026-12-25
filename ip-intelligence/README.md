@@ -4,7 +4,7 @@
 
 ## Introduction
 
-IP Intelligence and IP geolocation for Go. It finds an IP address's likely location (country, region, town, and coordinates), connection type, and network, by reading a data file on your server or using the 51Degrees cloud service. An alternative to MaxMind and IPinfo.
+IP Intelligence and IP geolocation for Go. It finds an IP address's likely location (country, region, town, and coordinates), connection type, and network, by reading a data file on your server or using the 51Degrees cloud service. An alternative to MaxMind, IP2Location, IPinfo, DB-IP and Digital Element.
 
 This repository contains a Go implementation of the IP Intelligence engine.
 This module allows you to call functions for determining to set up with an IP Intelligence engine and begin using it to process IP addresses.
@@ -62,8 +62,8 @@ go import "github.com/51Degrees/51degrees-go/ip-intelligence/v4/ipi_onpremise"
 element, which adds `ipi_onpremise.Data` to each Flow Data under the Data Key `ip`, in the form the IP Intelligence
 Cloud Engine gives its data in. The Data reads each Property from the data file's results only when it is requested, and
 holds those results in memory the Go garbage collector cannot see until it is released. Closing the Flow Data releases
-them at once, and the web middleware closes each request's Flow Data when the request ends, so call `Close` on the Flow
-Data when you have finished with it:
+them at once, and the web middleware releases them when each request ends, with `core.CloseResources`, so call `Close`
+on a Flow Data you make yourself when you have finished with it:
 
 ```go
 flowData := pipeline.CreateFlowData()
@@ -121,5 +121,5 @@ go doc -all
 
 ### Examples
 
-Examples can be found in the [examples/ip-intelligence](../examples/ip-intelligence) folder.
+Examples can be found in the [examples/ip-intelligence](https://github.com/51Degrees/51degrees-go/tree/main/examples/ip-intelligence) folder.
 Users can follow its [README.md](../examples/ip-intelligence/README.md) for details and comments in each examples for how to run them.

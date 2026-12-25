@@ -94,7 +94,7 @@ func TestGetEvidenceOrProperty(t *testing.T) {
 	}
 
 	// A key not produced by any element falls back to evidence.
-	wantFinishedPanic(t, "AddEvidence", func() {
+	wantNoPanic(t, "AddEvidence", func() {
 		fd.AddEvidence("query.other", "ev")
 	})
 	v2, ok2, _ := GetEvidenceOrProperty(fd, "query.missing")

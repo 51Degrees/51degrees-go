@@ -38,8 +38,8 @@ const (
 )
 
 // Closing the Flow Data that holds a DeviceData releases its native results
-// at once, so a caller that only closes the Flow Data, as the web middleware
-// does, leaves nothing to the garbage collector.
+// at once, so a caller that only closes the Flow Data leaves nothing to the
+// garbage collector.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L107
 func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
 	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
@@ -72,6 +72,51 @@ func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
 	if data.results != nil {
 		t.Error("the DeviceData still holds its native results after its " +
 			"Flow Data was closed")
+	}
+}
+
+// core.CloseResources, which the web middleware calls when a request ends,
+// releases the native results of a DeviceData at once, and leaves the
+// DeviceData and its Flow Data readable, with the values read before.
+func TestCloseResourcesReleasesTheResultsAndKeepsWhatWasRead(t *testing.T) {
+	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+		WithAutoUpdate(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline, err := core.NewPipelineBuilder().AddFlowElement(engine).Build()
+	if err != nil {
+		engine.Close()
+		t.Fatal(err)
+	}
+	defer pipeline.Close()
+	fd := pipeline.CreateFlowData()
+	fd.AddEvidence("header.user-agent", aspectIPhone)
+	if err := fd.Process(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := core.Get[*DeviceData](fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := data.Get("ismobile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.CloseResources(fd); err != nil {
+		t.Fatalf("CloseResources gave %v", err)
+	}
+	if data.results != nil {
+		t.Error("the DeviceData still holds its native results after " +
+			"CloseResources")
+	}
+	held, err := fd.Get(DataKey)
+	if err != nil {
+		t.Fatalf("the Flow Data gave %v after CloseResources", err)
+	}
+	if after, err := held.Get("ismobile"); err != nil || after != before {
+		t.Errorf("ismobile is %v with error %v after CloseResources, want %v",
+			after, err, before)
 	}
 }
 

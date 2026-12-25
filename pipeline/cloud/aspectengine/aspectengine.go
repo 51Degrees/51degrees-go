@@ -36,6 +36,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
 )
 
 // configuratorURL is where a Resource Key with the products needed is made.
@@ -45,12 +46,12 @@ const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_me
 // Concrete engines embed it, set their data key and properties, and implement
 // Process using the parsing helpers provided here.
 //
-// Cloud Aspect Engines consume no Evidence directly and MUST NOT have a cache
-// added (there is no Evidence key to cache on); apply caching to the Cloud
-// Request Engine instead.
+// Cloud Aspect Engines consume no Evidence, so there is no key to cache on,
+// and a cache given to one is ignored with a warning (see SetCache).
 type BaseCloudAspectEngine struct {
 	*engines.BaseAspectEngine
 	missingProductLogged sync.Once
+	cacheIgnoredLogged   sync.Once
 
 	// requestEngine is the Cloud Request Engine of the first Pipeline the
 	// engine was added to, which its Properties come from.
@@ -123,7 +124,8 @@ func (e *BaseCloudAspectEngine) PropertyListRequestFailed() bool {
 }
 
 // CloudRequestFailed reports whether the Cloud Request Engine has no
-// response for fd because its request to the cloud service failed.
+// response for fd, because its request to the cloud service failed or
+// wasn't sent.
 func (e *BaseCloudAspectEngine) CloudRequestFailed(fd core.FlowData) bool {
 	data, err := fd.Get(requestengine.DataKey)
 	if err != nil {
@@ -206,6 +208,23 @@ func (e *BaseCloudAspectEngine) logMissingProduct() {
 	})
 }
 
+// SetCache keeps no cache and logs one warning, however often it is called.
+// The engine reads the Cloud Request Engine's answer for each request and
+// uses no Evidence, so a cache would have no key and would give every request
+// the first request's values. Code that sets a cache still builds and runs.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#configuration-options
+func (e *BaseCloudAspectEngine) SetCache(c cache.Cache) {
+	if c == nil {
+		return
+	}
+	e.cacheIgnoredLogged.Do(func() {
+		e.Logger().Warn("the cache given to this Cloud Aspect Engine is "+
+			"ignored, because the engine uses no Evidence and each request "+
+			"gets the values the cloud service returned for it",
+			"engine", e.DataKey())
+	})
+}
+
 // NewBaseCloudAspectEngine creates a Cloud Aspect Engine base with the given
 // data key. The evidence filter is empty because these engines use no Evidence.
 func NewBaseCloudAspectEngine(dataKey string, logger *slog.Logger) *BaseCloudAspectEngine {
@@ -223,10 +242,10 @@ func ResponseJSON(fd core.FlowData) (string, error) {
 	if err != nil {
 		return "", core.NewDataError("cloud response not found; a CloudRequestEngine must run before a CloudAspectEngine")
 	}
-	// Distinguish a request that ran but failed (data present, marked failed)
-	// from one that never ran (no data), so downstream diagnostics are accurate.
+	// Tell a Cloud Request Engine with no response (data present, marked
+	// failed) from one that never ran (no data), so the message is accurate.
 	if crd, ok := data.(*requestengine.CloudRequestData); ok && crd.Failed() {
-		return "", core.NewDataError("cloud response not available; the cloud request failed")
+		return "", core.NewDataError("cloud response not available; the cloud request failed or was not sent")
 	}
 	v, err := data.Get(requestengine.JSONResponseProperty)
 	if err != nil {

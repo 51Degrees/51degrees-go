@@ -20,26 +20,43 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-// Human Confidence demo server, using only the Go standard library.
+// Human Confidence demo server.
 //
 // Human Confidence says how likely it is that a person is looking at the
-// page. The page shows it three ways.
+// page. The browser only ever holds it as a sealed value, and this server
+// redeems that value with its License Key and acts on the answer.
 //
-//  1. Passive. This server asks the cloud, passing on the visitor's request
-//     headers and IP address, and reads HumanConfidenceSource and
-//     HumanConfidence from the answer.
-//  2. Active. The page loads the 51Degrees client script. When the script
-//     completes, HumanConfidenceSource is Active and HumanConfidence holds
-//     a sealed value the browser can't read.
-//  3. Redeem. The page hands the sealed value to this server, which sends
-//     it with the License Key to hc/redeem and returns the cloud's answer
-//     as it is. The License Key stays on this server.
+//  1. The page. The first request of a session gets a random transaction
+//     value, kept in the session. The page loads the 51Degrees client script
+//     with the Resource Key and that value in its address, and is sent with
+//     Cache-Control: no-store, so no cache gives one visitor's value to
+//     another.
+//  2. The sealed value. When the script completes, the page posts
+//     derived.humanconfidence, a sealed value it can't read, to this server
+//     as humanconfidence.
+//  3. The redeem. This server takes the session's transaction out of the
+//     session, so it's used once, and posts it with the sealed value as
+//     sealedResult to the cloud's hc/redeem, with the License Key in the
+//     X-51D-License-Key header. A status of success gives High, Medium or
+//     Low. Any other answer, or none, counts as Medium. The server then acts
+//     on it, here by writing it to the console. Being a demo, it also shows
+//     the answer in the page. Code you copy keeps it on the server.
+//
+// Nothing the visitor sends is passed on to the cloud by this server, so a
+// visitor can't supply the JA4, HTTP/2 settings or IP address that Human
+// Confidence is judged on. The cloud measures those on the browser's own
+// connection when the client script calls it.
+//
+// The Pipeline API's Cloud Request Engine checks at start that the
+// Resource Key includes HumanConfidence.
 //
 // Environment variables
 //
-//	_51DEGREES_RESOURCE_KEY    the Resource Key, required
+//	_51DEGREES_RESOURCE_KEY    the Resource Key, required. With none, the
+//	                           example says where to get one and ends
+//	                           without an error
 //	_51DEGREES_LICENSE_KEY     a License Key of the same account, needed
-//	                           to redeem
+//	                           to redeem. It stays on this server
 //	_51DEGREES_CLOUD_ENDPOINT  the API base including /api/v4/, defaults
 //	                           to https://cloud.51degrees.com/api/v4/
 //	PORT                       the port to listen on, defaults to 5151
@@ -52,28 +69,62 @@
 package main
 
 import (
+	"crypto/rand"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/humanconfidence"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 )
 
 // contactUs is where to ask for a Resource Key with HumanConfidence.
 const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=contact-us"
+
+// configuratorURL is where a Resource Key can be created for free.
+const configuratorURL = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=resource-key-required"
+
+// findOutMore gives the links the page ends with, for the console when there
+// is no page to show them.
+const findOutMore = `
+Find out more
+  Documentation: https://51degrees.com/documentation/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more
+  Pricing: https://51degrees.com/pricing?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more
+  Contact us: https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=find-out-more
+  https://github.com/51Degrees/51degrees-go
+`
 
 // defaultEndpoint is the cloud API base used when none is set.
 const defaultEndpoint = "https://cloud.51degrees.com/api/v4/"
 
 //go:embed page.html
 var page string
+
+// sessionCookie names the cookie that holds the session id.
+const sessionCookie = "hcsession"
+
+// maxSealed is the longest sealed value the server sends to the cloud.
+// Anything longer isn't one.
+const maxSealed = 16384
+
+// sessionLifetime is how long the demo keeps a session's transaction.
+const sessionLifetime = 30 * time.Minute
+
+// maxSessions caps the sessions the demo keeps in memory.
+const maxSessions = 10000
+
+// redeemTimeout limits the redeem call, so a slow cloud can't hold up the
+// visitor. A call that runs out counts as Medium.
+const redeemTimeout = 2 * time.Second
 
 // config holds the settings the example reads from the environment.
 type config struct {
@@ -104,25 +155,42 @@ func listenPort(getenv func(string) string) string {
 	return "5151"
 }
 
-// example serves the page and the two calls the page makes.
+// example serves the page and the call the page makes with its sealed value.
 type example struct {
-	cfg    config
-	client *http.Client
-	notice string
+	http.Handler
+	cfg     config
+	client  *http.Client
+	cre     *requestengine.CloudRequestEngine
+	console io.Writer
+	notice  string
 
-	mu      sync.Mutex
-	headers map[string]bool
+	// mu guards sessions, which holds each session's transaction value by
+	// the session id this server issued. It's a demo store, in memory and
+	// in this process only. A real site keeps the transaction in its own
+	// session store.
+	mu       sync.Mutex
+	sessions map[string]session
 }
 
-// newExample checks that the Resource Key has HumanConfidence, writing to
-// console when it doesn't, and returns the handler.
-func newExample(cfg config, client *http.Client, console io.Writer) http.Handler {
-	e := &example{cfg: cfg, client: client}
-	has, err := e.hasHumanConfidence()
+// newExample builds the Cloud Request Engine, checks that the Resource Key
+// has HumanConfidence, writing to console when it doesn't, and returns the
+// example. Close it to close the engine.
+func newExample(cfg config, client *http.Client, console io.Writer) (*example, error) {
+	cre, err := requestengine.NewBuilder().
+		SetEndpoint(cfg.API).
+		SetResourceKey(cfg.Resource).
+		SetHTTPClient(client).
+		Build()
+	if err != nil {
+		return nil, err
+	}
+	e := &example{cfg: cfg, client: client, cre: cre, console: console,
+		sessions: map[string]session{}}
+	products, err := cre.PublicProperties()
 	switch {
 	case err != nil:
 		fmt.Fprintf(console, "Could not check the Resource Key's properties. %v\n", err)
-	case !has:
+	case !hasHumanConfidence(products):
 		fmt.Fprintf(console, "The Resource Key does not include HumanConfidence. "+
 			"Contact us for a key that does, at %s\n", contactUs)
 		e.notice = `<p class="notice">The Resource Key does not include ` +
@@ -131,45 +199,19 @@ func newExample(cfg config, client *http.Client, console io.Writer) http.Handler
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", e.servePage)
-	mux.HandleFunc("GET /passive", e.passive)
-	mux.HandleFunc("POST /redeem", e.redeem)
-	return mux
+	mux.HandleFunc("POST /human-check", e.humanCheck)
+	e.Handler = mux
+	return e, nil
 }
 
-// hasHumanConfidence asks the cloud which properties the Resource Key has.
-func (e *example) hasHumanConfidence() (bool, error) {
-	response, err := e.client.Get(e.cfg.API + "accessibleproperties?resource=" +
-		url.QueryEscape(e.cfg.Resource))
-	if err != nil {
-		return false, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("HTTP %d", response.StatusCode)
-	}
-	var answer any
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return false, err
-	}
-	return hasName(answer, "HumanConfidence"), nil
-}
+// Close closes the Cloud Request Engine.
+func (e *example) Close() error { return e.cre.Close() }
 
-// hasName says whether any object in value has a Name equal to name.
-func hasName(value any, name string) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, item := range v {
-			if s, ok := item.(string); ok && strings.EqualFold(key, "name") &&
-				strings.EqualFold(s, name) {
-				return true
-			}
-			if hasName(item, name) {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range v {
-			if hasName(item, name) {
+// hasHumanConfidence says whether any product holds HumanConfidence.
+func hasHumanConfidence(products map[string]requestengine.ProductMeta) bool {
+	for _, product := range products {
+		for _, property := range product.Properties {
+			if strings.EqualFold(property.Name, humanconfidence.HumanConfidence) {
 				return true
 			}
 		}
@@ -177,150 +219,191 @@ func hasName(value any, name string) bool {
 	return false
 }
 
-// cloudHeaders gives the request headers in the cloud's evidence keys, in
-// lower case. Only these are passed on, so headers such as Authorization
-// stay on this server. A good answer is kept. After any other answer the
-// next call asks the cloud again.
-func (e *example) cloudHeaders() (map[string]bool, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.headers != nil {
-		return e.headers, nil
+// randomValue gives 32 random bytes as hex, for a session id or a
+// transaction value.
+func randomValue() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
 	}
-	response, err := e.client.Get(e.cfg.API + "evidencekeys")
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", response.StatusCode)
-	}
-	var keys []string
-	if err := json.NewDecoder(response.Body).Decode(&keys); err != nil {
-		return nil, err
-	}
-	headers := make(map[string]bool)
-	for _, key := range keys {
-		if strings.HasPrefix(strings.ToLower(key), "header.") {
-			headers[strings.ToLower(key[len("header."):])] = true
-		}
-	}
-	e.headers = headers
-	return headers, nil
+	return hex.EncodeToString(b)
 }
 
-// servePage serves the page with the Resource Key and the API base. The
-// page must never come from a cache, as each load runs the tests.
+// session is what the demo keeps for a session.
+type session struct {
+	transaction string
+	created     time.Time
+}
+
+// pruneLocked drops sessions older than sessionLifetime, and when the store
+// is still full, drops sessions until there is room for one more. Call it
+// with mu held.
+func (e *example) pruneLocked(now time.Time) {
+	for id, s := range e.sessions {
+		if now.Sub(s.created) > sessionLifetime {
+			delete(e.sessions, id)
+		}
+	}
+	for id := range e.sessions {
+		if len(e.sessions) < maxSessions {
+			break
+		}
+		delete(e.sessions, id)
+	}
+}
+
+// servePage serves the page with the session's transaction value in the
+// client script's address. A request whose cookie names no session this
+// server issued, or one that has expired, gets a new session and value, so
+// a visitor can't choose the id.
 func (e *example) servePage(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	e.mu.Lock()
+	e.pruneLocked(now)
+	var id string
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		if _, ok := e.sessions[cookie.Value]; ok {
+			id = cookie.Value
+		}
+	}
+	if id == "" {
+		id = randomValue()
+		e.sessions[id] = session{transaction: randomValue(), created: now}
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	}
+	transaction := e.sessions[id].transaction
+	e.mu.Unlock()
+	script := e.cfg.API + url.PathEscape(e.cfg.Resource) + ".js?transaction=" +
+		url.QueryEscape(transaction)
 	body := strings.NewReplacer(
-		"__RESOURCE__", e.cfg.Resource,
-		"__API__", e.cfg.API,
+		"__SCRIPT__", script,
 		"__NOTICE__", e.notice).Replace(page)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, body)
 }
 
-// passive passes the visitor's headers and IP address to the cloud and
-// returns the source and level from the answer.
-func (e *example) passive(w http.ResponseWriter, r *http.Request) {
-	names, err := e.cloudHeaders()
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
-		return
-	}
-	evidence := url.Values{}
-	for name, values := range r.Header {
-		if lower := strings.ToLower(name); names[lower] {
-			evidence.Set(lower, strings.Join(values, ", "))
+// answer is what the redeem gave, being the level and the status the cloud
+// gave, or why there was no call or no status.
+type answer struct {
+	HumanConfidence string `json:"humanConfidence"`
+	Status          string `json:"status"`
+}
+
+// humanCheck redeems the sealed value the page posted as humanconfidence,
+// for the session's transaction, which it takes out of the session so it's
+// used once. The server then acts on the answer.
+func (e *example) humanCheck(w http.ResponseWriter, r *http.Request) {
+	transaction := ""
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		e.mu.Lock()
+		if s, ok := e.sessions[cookie.Value]; ok &&
+			time.Since(s.created) <= sessionLifetime {
+			transaction = s.transaction
 		}
+		delete(e.sessions, cookie.Value)
+		e.mu.Unlock()
 	}
-	// Behind a load balancer or CDN, use the visitor's address it passes
-	// on. Set last, so no header can replace it.
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		evidence.Set("client-ip", host)
-	}
-	response, err := e.client.PostForm(e.cfg.API+e.cfg.Resource+".json", evidence)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
-		return
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		writeJSON(w, http.StatusOK, map[string]string{"error": fmt.Sprintf(
-			"HTTP %d: %s", response.StatusCode, trim(string(body)))})
-		return
-	}
-	var answer struct {
-		Derived map[string]any `json:"derived"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"source":          stringOrNil(answer.Derived["humanconfidencesource"]),
-		"humanConfidence": stringOrNil(answer.Derived["humanconfidence"]),
-	})
+	result := e.redeem(r.FormValue("humanconfidence"), transaction)
+	// This is where a site acts on the answer, for example by serving the
+	// page for High and a challenge for Medium. The demo writes it down.
+	fmt.Fprintf(e.console, "Human Confidence %s, status %s\n",
+		result.HumanConfidence, result.Status)
+	writeJSON(w, result)
 }
 
-// redeem sends the sealed value with the License Key to the cloud and
-// returns its answer unchanged.
-func (e *example) redeem(w http.ResponseWriter, r *http.Request) {
-	fields := url.Values{"value": {r.FormValue("value")}}
-	if e.cfg.License != "" {
-		fields.Set("license", e.cfg.License)
+// redeem posts the sealed value and the transaction to the cloud's
+// hc/redeem, with the License Key in the X-51D-License-Key header. Only a
+// status of success gives the level the cloud returns. Anything else counts
+// as Medium.
+func (e *example) redeem(sealed, transaction string) answer {
+	switch {
+	case e.cfg.License == "":
+		return answer{"Medium", "no License Key, so nothing was redeemed"}
+	case transaction == "":
+		return answer{"Medium", "no transaction for this session, so nothing was redeemed"}
+	case sealed == "" || len(sealed) > maxSealed:
+		return answer{"Medium", "no sealed value, so nothing was redeemed"}
 	}
-	response, err := e.client.PostForm(e.cfg.API+"hc/redeem", fields)
+	request, err := http.NewRequest(http.MethodPost, e.cfg.API+"hc/redeem",
+		strings.NewReader(url.Values{
+			"sealedResult": {sealed},
+			"transaction":  {transaction},
+		}.Encode()))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
+		return answer{"Medium", err.Error()}
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("X-51D-License-Key", e.cfg.License)
+	client := *e.client
+	client.Timeout = redeemTimeout
+	response, err := client.Do(request)
+	if err != nil {
+		return answer{"Medium", "the cloud could not be reached"}
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		writeJSON(w, http.StatusOK, map[string]string{"error": fmt.Sprintf(
-			"The service at %s doesn't redeem Human Confidence.", e.cfg.API)})
-		return
+	var result answer
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&result); err != nil {
+		return answer{"Medium", fmt.Sprintf("HTTP %d with no JSON answer", response.StatusCode)}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(response.StatusCode)
-	io.Copy(w, response.Body)
+	if result.Status != "success" {
+		return answer{"Medium", result.Status}
+	}
+	switch result.HumanConfidence {
+	case "High", "Medium", "Low":
+		return result
+	}
+	return answer{"Medium", "success with no level"}
 }
 
-func writeJSON(w http.ResponseWriter, status int, value any) {
+// writeNoResourceKey writes to console that the example needs a Resource
+// Key, where to create one, that HumanConfidence needs a key that includes
+// it, and the links the page would have ended with.
+func writeNoResourceKey(console io.Writer) {
+	fmt.Fprintf(console, "No Resource Key was given, so the example does not "+
+		"start its server. Put a Resource Key in the _51DEGREES_RESOURCE_KEY "+
+		"environment variable. Create one for free at %s\n"+
+		"HumanConfidence needs a Resource Key that includes it, so contact "+
+		"us for one at %s\n",
+		configuratorURL, contactUs)
+	fmt.Fprint(console, findOutMore)
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(value)
-}
-
-func stringOrNil(value any) any {
-	if s, ok := value.(string); ok {
-		return s
-	}
-	return nil
-}
-
-func trim(text string) string {
-	if len(text) > 200 {
-		return text[:200]
-	}
-	return text
 }
 
 func main() {
 	cfg := loadConfig(os.Getenv)
 	if cfg.Resource == "" {
-		log.Fatal("Set _51DEGREES_RESOURCE_KEY to the Resource Key of the page.")
+		// With no Resource Key there is no page to serve, so the example
+		// says how to get one and ends cleanly, which lets it run with no
+		// settings.
+		writeNoResourceKey(os.Stdout)
+		return
 	}
 	if cfg.License == "" {
-		fmt.Println("No _51DEGREES_LICENSE_KEY set. The page still shows " +
-			"Passive and Active, but redeeming needs a License Key.")
+		fmt.Println("No _51DEGREES_LICENSE_KEY set. The page still runs the " +
+			"browser tests, but redeeming needs a License Key, so every " +
+			"answer is Medium.")
 	}
 	// A short limit, so a slow cloud can't hang the demo.
 	client := &http.Client{Timeout: 10 * time.Second}
-	handler := newExample(cfg, client, os.Stdout)
+	e, err := newExample(cfg, client, os.Stdout)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer e.Close()
 	port := listenPort(os.Getenv)
 	fmt.Printf("Human Confidence demo on http://localhost:%s/, using %s\n", port, cfg.API)
-	log.Fatal(http.ListenAndServe("localhost:"+port, handler))
+	server := &http.Server{
+		Addr:    "localhost:" + port,
+		Handler: e,
+		// A limit on reading the request headers, so a slow client can't
+		// hold a connection open.
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Fatal(server.ListenAndServe())
 }

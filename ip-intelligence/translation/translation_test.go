@@ -755,27 +755,6 @@ func TestPopulationTranslatedNames(t *testing.T) {
 	}
 }
 
-// The countries engine's Element Data cannot be written once it has
-// processed.
-func TestCountriesTranslationEngineDataIsReadOnlyOnceProcessed(t *testing.T) {
-	p := fullPipeline(t, weightify("GB"), weightify("GB"))
-	defer p.Close()
-	fd := processWith(t, p, nil)
-	data, err := fd.Get(CountryNamesTranslatedKey)
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	defer func() {
-		r := recover()
-		err, ok := r.(error)
-		if !ok || !strings.Contains(err.Error(), "finished processing") {
-			t.Errorf("a write after processing panicked with %v, want an "+
-				"error saying processing has finished", r)
-		}
-	}()
-	data.Set("written-after-processing", true)
-}
-
 // Requests in different languages processed at once each get their own
 // language's names and order.
 func TestRequestsInSeveralLanguagesAtOnce(t *testing.T) {

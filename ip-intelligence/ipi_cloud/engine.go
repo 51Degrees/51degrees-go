@@ -21,10 +21,11 @@
  * ********************************************************************* */
 
 // Package ipi_cloud is the IP Intelligence and IP geolocation Cloud Aspect
-// Engine for Go, an alternative to MaxMind and IPinfo. It reads the
-// IP Intelligence section of the response a Cloud Request Engine gets from
-// the 51Degrees cloud service, so a Pipeline gives IP Intelligence values
-// from the cloud as ipi_onpremise gives them from a data file.
+// Engine for Go, an alternative to MaxMind, IP2Location, IPinfo, DB-IP and
+// Digital Element. It reads the IP Intelligence section of the response a
+// Cloud Request Engine gets from the 51Degrees cloud service, so a Pipeline
+// gives IP Intelligence values from the cloud as ipi_onpremise gives them
+// from a data file.
 //
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md
 package ipi_cloud

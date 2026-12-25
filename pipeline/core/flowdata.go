@@ -40,7 +40,8 @@ import (
 // several at once, apart from the members of a parallel group, which the
 // Pipeline runs itself. Once Process has returned it may pass to another
 // goroutine, which then uses it alone until it is closed. The web middleware
-// closes the Flow Data it makes when the request ends. Using it from another
+// releases the native resources of the Flow Data it makes when the request
+// ends, as CloseResources does. Using it from another
 // goroutine while Process runs is a data race, which can end the whole program
 // with a fatal error that recover does not catch, rather than return one. The
 // Pipeline adds no lock, to keep processing fast, so a caller that shares a
@@ -54,7 +55,8 @@ type FlowData interface {
 	// for the Flow Elements after it and the caller to read. A member of a
 	// parallel group adds to its own view of the Flow Data, so what it adds is
 	// dropped when the group finishes, as FlowElement.Process says. A call
-	// after processing has finished panics with ErrFlowDataFinished. The
+	// after processing has finished is ignored and logs a warning, and a
+	// call once the Flow Data is closed panics with ErrFlowDataFinished. The
 	// caller must not add Evidence while processing runs, because such a call
 	// cannot be told apart from one made by a Flow Element.
 	// Returns the Flow Data for chaining.
@@ -74,8 +76,8 @@ type FlowData interface {
 	Get(elementDataKey string) (ElementData, error)
 	// GetOrAdd returns the Element Data for key, creating it with ctor if absent.
 	// Flow Elements use this to obtain their own Element Data during Process.
-	// Adding Element Data after processing has finished panics with
-	// ErrFlowDataFinished.
+	// Adding Element Data after processing has finished logs a warning, and
+	// adding it once the Flow Data is closed panics with ErrFlowDataFinished.
 	GetOrAdd(key string, ctor func(FlowData) ElementData) ElementData
 	// ElementDataAsMap returns all Element Data keyed by element data key.
 	ElementDataAsMap() map[string]ElementData
@@ -85,7 +87,8 @@ type FlowData interface {
 	// HasErrors reports whether any errors were collected during processing.
 	HasErrors() bool
 	// AddError records an error against the element that produced it. A call
-	// after processing has finished panics with ErrFlowDataFinished.
+	// after processing has finished logs a warning, and a call once the Flow
+	// Data is closed panics with ErrFlowDataFinished.
 	AddError(err error, element FlowElement)
 
 	// Close cleans up the Element Data that needs it, being each one that is
@@ -93,10 +96,10 @@ type FlowData interface {
 	// Element Data back to the pools it came from, and leaves the Flow Data
 	// holding none. Element Data that a cache holds is neither closed nor
 	// pooled. Call it once the Flow Data and its Element Data are no longer
-	// needed. Keeping a reference to the Element Data after Close is not
-	// supported, because a pool may give the instance to another request, and
-	// nothing checks for it. A closed Flow Data cannot be processed, and a
-	// second Close does nothing. It returns the errors the Element Data gave
+	// needed. A read of the Element Data after Close gives an error that
+	// wraps ErrElementDataClosed, as does Get on the closed Flow Data, so a
+	// kept reference never reads another request's values. A closed Flow Data
+	// cannot be processed, and a second Close does nothing. It returns the errors the Element Data gave
 	// when closed, joined, or nil.
 	// See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/resource-cleanup.md?plain=1#L87-L101
 	Close() error
@@ -129,7 +132,7 @@ type flowData struct {
 
 	started  atomic.Bool
 	finished atomic.Bool
-	closed   bool
+	closed   atomic.Bool
 	// parallel counts the parallel groups running, whose members add their
 	// errors under errMu.
 	parallel atomic.Int32
@@ -159,15 +162,24 @@ func newFlowData(p *pipeline) *flowData {
 }
 
 // finishedPanic panics with ErrFlowDataFinished, saying what was added. It is
-// called once processing has finished.
+// called once the Flow Data is closed.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L115-L118
 func finishedPanic(what string) {
 	panic(fmt.Errorf("cannot add %s: %w", what, ErrFlowDataFinished))
 }
 
+// AddEvidence adds the value, or once processing has finished ignores it and
+// logs a warning, so code that adds Evidence late keeps working.
 func (fd *flowData) AddEvidence(key string, value any) FlowData {
 	if fd.finished.Load() {
-		finishedPanic("Evidence '" + key + "'")
+		if fd.closed.Load() {
+			finishedPanic("Evidence '" + key + "'")
+		}
+		w := &fd.pipeline.lateWrites
+		if place, first := w.first(lateEvidenceMessage); first {
+			w.log(lateEvidenceMessage, place, "key", key)
+		}
+		return fd
 	}
 	fd.evidence.put(key, value)
 	return fd
@@ -209,8 +221,9 @@ func SuppliedEvidence(fd FlowData) map[string]any {
 }
 
 // ProcessingFinished reports whether processing of fd has finished, after
-// which nothing more can be added to it. A lazy property's task uses it to
-// decide whether a failure a reader meets can still be added as an error. It
+// which anything added to it is a late write that logs a warning. A lazy
+// property's task uses it to decide whether a failure a reader meets can
+// still be added as an error. It
 // reports false for a Flow Data this package did not make.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/exception-handling.md?plain=1#L64-L75
 func ProcessingFinished(fd FlowData) bool {
@@ -225,6 +238,9 @@ func (fd *flowData) Pipeline() Pipeline { return fd.pipeline }
 func (fd *flowData) Get(elementDataKey string) (ElementData, error) {
 	if !fd.isStarted() {
 		return nil, ErrNotProcessed
+	}
+	if fd.closed.Load() {
+		return nil, fmt.Errorf("cannot get '%s': %w", elementDataKey, ErrElementDataClosed)
 	}
 	n := fd.head.Load().find(lower(elementDataKey))
 	if n == nil {
@@ -243,7 +259,13 @@ func (fd *flowData) GetOrAdd(key string, ctor func(FlowData) ElementData) Elemen
 		return n.data
 	}
 	if fd.finished.Load() {
-		finishedPanic("Element Data '" + key + "'")
+		if fd.closed.Load() {
+			finishedPanic("Element Data '" + key + "'")
+		}
+		w := &fd.pipeline.lateWrites
+		if place, first := w.first(lateElementDataMessage); first {
+			w.log(lateElementDataMessage, place, "key", key)
+		}
 	}
 	d := ctor(fd)
 	if added, ok := d.(FlowDataAdded); ok {
@@ -295,11 +317,18 @@ func (fd *flowData) HasErrors() bool {
 }
 
 // AddError records an error. The members of a parallel group add under the
-// errors lock, and the error is added with no lock at any other time.
+// errors lock, and the error is added with no lock at any other time. An
+// error added once processing has finished is recorded with a warning.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/thread-safety.md?plain=1#L108-L113
 func (fd *flowData) AddError(err error, element FlowElement) {
 	if fd.finished.Load() {
-		finishedPanic(fmt.Sprintf("the error '%v'", err))
+		if fd.closed.Load() {
+			finishedPanic(fmt.Sprintf("the error '%v'", err))
+		}
+		w := &fd.pipeline.lateWrites
+		if place, first := w.first(lateErrorMessage); first {
+			w.log(lateErrorMessage, place, "error", err)
+		}
 	}
 	if fd.parallel.Load() > 0 {
 		fd.errMu.Lock()
@@ -312,12 +341,12 @@ func (fd *flowData) markStarted() bool {
 	return fd.started.CompareAndSwap(false, true)
 }
 
-// markFinished records that processing is complete. Every Element Data is
-// then read only, and nothing more can be added.
+// markFinished records that processing is complete. A write to the Flow
+// Data or its Element Data after it is a late write, which logs a warning.
 func (fd *flowData) markFinished() {
 	for n := fd.head.Load(); n != nil; n = n.next {
 		if g := guardOf(n.data); g != nil {
-			g.finishWriting()
+			g.finishWriting(fd.pipeline)
 		}
 	}
 	fd.finished.Store(true)
@@ -330,24 +359,46 @@ func (fd *flowData) markFinished() {
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L13
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L112
 func (fd *flowData) Close() error {
-	if fd.closed {
+	if !fd.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	fd.closed = true
 	fd.started.Store(true)
 	fd.finished.Store(true)
 	var errs []error
 	for n := fd.head.Load(); n != nil; n = n.next {
+		// The Element Data is closed for reading before its own Close frees
+		// anything, so a reader meets ErrElementDataClosed first.
+		if p, ok := n.data.(pooled); ok {
+			p.release()
+		}
 		if c, ok := n.data.(io.Closer); ok && !isShared(n.data) {
 			if err := c.Close(); err != nil {
 				errs = append(errs, err)
 			}
 		}
-		if p, ok := n.data.(pooled); ok {
-			p.release()
-		}
 	}
 	fd.head.Store(nil)
+	return errors.Join(errs...)
+}
+
+// CloseResources cleans up the Element Data of fd that holds resources the
+// garbage collector does not manage, being each one that is an io.Closer and
+// is not shared, such as Element Data holding native results. Unlike Close
+// it leaves fd and its other Element Data as they are, readable and out of
+// the pools, so a reference kept after it reads the values it was given. A
+// read from the native results after it can fail, as the Element Data that
+// held them says. It returns the errors the Element Data gave when closed,
+// joined, or nil.
+// See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L13
+func CloseResources(fd FlowData) error {
+	var errs []error
+	for _, d := range fd.ElementDataAsMap() {
+		if c, ok := d.(io.Closer); ok && !isShared(d) {
+			if err := c.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -365,20 +416,20 @@ func (fd *flowData) openForWriting(keys []string) {
 	}
 }
 
-// finishWriting records that a Flow Element has finished, which makes the
-// Element Data under keys, and any added since the list began at since,
-// read only.
+// finishWriting records that a Flow Element has finished, after which a
+// write to the Element Data under keys, or to any added since the list began
+// at since, is a late write.
 func (fd *flowData) finishWriting(since *elementNode, keys []string) {
 	head := fd.head.Load()
 	for n := head; n != nil && n != since; n = n.next {
 		if g := guardOf(n.data); g != nil {
-			g.finishWriting()
+			g.finishWriting(fd.pipeline)
 		}
 	}
 	for _, k := range keys {
 		if n := since.find(k); n != nil {
 			if g := guardOf(n.data); g != nil {
-				g.finishWriting()
+				g.finishWriting(fd.pipeline)
 			}
 		}
 	}
@@ -429,6 +480,9 @@ func Get[T ElementData](fd FlowData) (T, error) {
 	var zero T
 	if !fd.isStarted() {
 		return zero, ErrNotProcessed
+	}
+	if f := baseFlowData(fd); f != nil && f.closed.Load() {
+		return zero, fmt.Errorf("cannot get element data: %w", ErrElementDataClosed)
 	}
 	var found T
 	matches := 0

@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,10 +37,16 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// cloudServer is a fake 51Degrees cloud service for tests.
+// cloudServer is a fake 51Degrees cloud service for tests. It keeps what the
+// last request to /json sent, under mu, as several requests can arrive at
+// once.
 type cloudServer struct {
-	jsonStatus   int
-	jsonBody     string
+	jsonStatus int
+	jsonBody   string
+	// products, if not empty, replaces the default answer to the accessible
+	// Properties.
+	products     string
+	mu           sync.Mutex
 	lastForm     url.Values
 	lastOrigin   string
 	jsonRequests atomic.Int64
@@ -48,6 +55,10 @@ type cloudServer struct {
 func (c *cloudServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
+		if c.products != "" {
+			w.Write([]byte(c.products))
+			return
+		}
 		w.Write([]byte(`{"Products":{"device":{"DataTier":"CloudV4","Properties":[{"Name":"ismobile","Type":"Bool","Category":"Device"}]}}}`))
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
@@ -55,9 +66,11 @@ func (c *cloudServer) handler() http.Handler {
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
 		c.jsonRequests.Add(1)
-		c.lastOrigin = r.Header.Get("Origin")
 		_ = r.ParseForm()
+		c.mu.Lock()
+		c.lastOrigin = r.Header.Get("Origin")
 		c.lastForm = r.PostForm
+		c.mu.Unlock()
 		status := c.jsonStatus
 		if status == 0 {
 			status = http.StatusOK

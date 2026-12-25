@@ -118,11 +118,12 @@ func (d *Data) Get(name string) (any, error) {
 	return v, nil
 }
 
-// Set stores a translated Property value. It panics with
-// core.ErrElementDataFinished once the engines that write the instance have
-// finished processing.
+// Set stores a translated Property value. A call once the engines that write
+// the instance have finished processing stores the value and logs a warning,
+// as core.WriteGuard.WarnLateWrite says. The values are held in a map that
+// takes a lock, so a value written late is safe to store while others read.
 func (d *Data) Set(name string, value any) {
-	d.CheckWrite(name)
+	d.WarnLateWrite(name)
 	d.values.AddString(name, value)
 }
 

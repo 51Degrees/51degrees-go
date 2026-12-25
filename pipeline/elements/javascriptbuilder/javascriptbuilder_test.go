@@ -28,6 +28,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
@@ -295,6 +296,35 @@ func TestParametersExcludeSessionAndSequence(t *testing.T) {
 	}
 	if strings.Contains(line, "session-id") || strings.Contains(line, "1234567890ab") {
 		t.Fatalf("parameters should exclude the session id: %q", line)
+	}
+}
+
+// TestParametersExcludeSealedHumanConfidence verifies the script holds neither
+// a sealed Human Confidence result nor the page id sent beside it, in any
+// letter case, and keeps other query values.
+func TestParametersExcludeSealedHumanConfidence(t *testing.T) {
+	js := renderWith(t, map[string]string{
+		"header.host":               "example.com",
+		"query.HumanConfidence":     "a-made-up-sealed-value",
+		"query.humanconfidencepage": "a-made-up-page-id",
+		"query.myparam":             "myvalue",
+	})
+	line := grepLine(js, "var renderedParameters =")
+	if !strings.Contains(line, "myparam") {
+		t.Fatalf("parameters should include myparam: %q", line)
+	}
+	for _, text := range []string{"a-made-up-sealed-value", "a-made-up-page-id"} {
+		if strings.Contains(js, text) {
+			t.Errorf("the script should not hold %q: %q", text, line)
+		}
+	}
+	if strings.Contains(strings.ToLower(js), "humanconfidence") {
+		t.Errorf("the script should not name humanconfidence: %q", line)
+	}
+	// The fields left out are the ones the cloud request engine reads.
+	if core.PrefixQuery+"."+humanConfidenceField != requestengine.HumanConfidenceEvidence ||
+		core.PrefixQuery+"."+humanConfidencePageField != requestengine.PageEvidence {
+		t.Error("the fields left out differ from the cloud request engine's keys")
 	}
 }
 
