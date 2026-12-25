@@ -59,6 +59,13 @@ fine against other versions, but additional caution should be applied.
   - *elements/usagesharing* - Shares anonymized usage data with 51Degrees.
   - *elements/translation* - Translates values using YAML translation sources.
   - *elements/derivedproperty* - Derives new properties from other elements' properties, following the rules in YAML or JSON scripts, such as HumanConfidence and IsGdpr.
+  - *elements/agentsignature* - Checks the HTTP Message Signature an automated
+    agent sends under the IETF Web Bot Auth protocol, and sets IsCrawler in the
+    Device Detection results of a request that carries one, so add it after
+    Device Detection and before the Derived Property Element. Its own client
+    fetches key directories directly and uses no proxy from the environment.
+    Where outbound HTTPS must go through a proxy, give it a client of your
+    own in code with `SetHTTPClient`.
 - **did** - Reads a 51Did, the 51Degrees identifier, and exposes each of its
   fields by name. Its client verifies a 51Did with the remote server and
   redeems a sealed creator context result, and its Human Confidence client

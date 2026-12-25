@@ -1,0 +1,21 @@
+These files are the test material the .NET and Rust packages share, copied
+unchanged from the .NET package's tests at
+https://github.com/51Degrees/51degrees-dotnet/tree/6408cdc8757800d6cb62b24af82f39746eae24cc/pipeline/Tests/AgentSignatureTests/Fixtures
+
+rfc9421_appendix_b.json holds the six worked examples of Appendix B.2 of
+RFC 9421, HTTP Message Signatures (https://www.rfc-editor.org/rfc/rfc9421.txt).
+Each entry carries the signature base, the Signature-Input header value and
+the Signature header value the RFC prints for that example, with the public
+part of the Appendix B.1 key the example uses. The RFC wraps its long lines
+using the convention of RFC 8792, and every value was unfolded by that rule.
+
+ed25519.json and rsapss.json are the Ed25519 and RSA-PSS test keys of RFC 9421
+Appendix B.1, private parts included, as JSON Web Keys.
+
+web_bot_auth_directory_response_v1.json and jwk_thumbprint_vectors.json are
+test vectors published with the Web Bot Auth library at
+https://github.com/cloudflare/web-bot-auth (packages/web-bot-auth/test/test_data
+and packages/jsonwebkey-thumbprint/test/fixtures/vectors.json), under the
+Apache License 2.0. The first records a key directory response signed with
+the Ed25519 test key over the request's authority and the response's
+Content-Digest, with the signature base that signature was made over.

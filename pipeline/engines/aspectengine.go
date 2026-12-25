@@ -91,9 +91,10 @@ func (b *BaseAspectEngine) OnPipelineAdded(p core.Pipeline) error {
 }
 
 // refuseSharedCache gives an error when another Flow Element of p, a member
-// of a group at any depth included, has the Engine's data key.
+// of a group at any depth included, has the Engine's data key or writes the
+// Engine's Element Data as a core.ElementDataSharer.
 func (b *BaseAspectEngine) refuseSharedCache(p core.Pipeline) error {
-	if !writtenByAnother(p.FlowElements(), b) {
+	if !writtenByAnother(p, p.FlowElements(), b) {
 		return nil
 	}
 	return core.NewConfigurationError(fmt.Sprintf("the Engine '%s' has a "+
@@ -106,22 +107,41 @@ func (b *BaseAspectEngine) refuseSharedCache(p core.Pipeline) error {
 func (b *BaseAspectEngine) aspectEngine() *BaseAspectEngine { return b }
 
 // writtenByAnother reports whether any of elements, or a member of a group
-// among them at any depth, has the data key of b and is not b's Engine.
-func writtenByAnother(elements []core.FlowElement, b *BaseAspectEngine) bool {
+// among them at any depth, is not b's Engine and has the data key of b or
+// writes b's Element Data as a core.ElementDataSharer. Where p records the
+// keys each Flow Element writes, as a core.WriteRecorder, those are read.
+func writtenByAnother(p core.Pipeline, elements []core.FlowElement, b *BaseAspectEngine) bool {
 	for _, e := range elements {
 		if own, ok := e.(interface{ aspectEngine() *BaseAspectEngine }); ok &&
 			own.aspectEngine() == b {
 			continue
 		}
-		if strings.EqualFold(e.DataKey(), b.DataKey()) {
-			return true
+		for _, key := range writtenKeysOf(p, e) {
+			if strings.EqualFold(key, b.DataKey()) {
+				return true
+			}
 		}
 		if group, ok := e.(interface{ Children() []core.FlowElement }); ok &&
-			writtenByAnother(group.Children(), b) {
+			writtenByAnother(p, group.Children(), b) {
 			return true
 		}
 	}
 	return false
+}
+
+// writtenKeysOf gives the keys of the Element Data e writes itself, as p
+// recorded them where it records them, and otherwise as e gives them now.
+func writtenKeysOf(p core.Pipeline, e core.FlowElement) []string {
+	if r, ok := p.(core.WriteRecorder); ok {
+		if keys, ok := r.WrittenKeysOf(e); ok {
+			return keys
+		}
+	}
+	keys := []string{e.DataKey()}
+	if s, ok := e.(core.ElementDataSharer); ok {
+		keys = append(keys, s.SharedDataKeys()...)
+	}
+	return keys
 }
 
 // SetLazyLoading has no effect. The Engine processes on the goroutine that
