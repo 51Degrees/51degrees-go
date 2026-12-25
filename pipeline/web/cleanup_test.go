@@ -93,9 +93,9 @@ func TestTheMiddlewareCleansUpElementDataThatNeedsIt(t *testing.T) {
 		fetch(t, srv, r.method, r.path, "")
 		seen[i] = <-engine.seen
 	}
-	// The middleware closes the Flow Data after the handler returns, which
-	// can be after the client has read the whole response. Close waits for
-	// every handler to return, so the counts are final after it.
+	// The middleware calls core.CloseResources in a defer, which can run
+	// after the client has read the JavaScript. Close waits for every handler
+	// to return, defers included, so every close made in one is counted.
 	srv.Close()
 	for i, r := range requests {
 		if n := seen[i].closed.Load(); n != 1 {
