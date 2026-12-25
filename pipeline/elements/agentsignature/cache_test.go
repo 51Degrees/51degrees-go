@@ -98,11 +98,16 @@ func TestAStaleDirectoryAnswersWhileOneRefreshRuns(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		wantOutcome(t, h.process(t, signedEvidence()), StatusVerified, ReasonVerified)
 	}
-	if got := transport.count(testDirectoryURL); got != 2 {
+	// The refresh runs on its own goroutine, so it may not have reached the
+	// transport yet. The cache counts each fetch as it starts it.
+	if got := h.element.cache.fetches.Load(); got != 2 {
 		t.Errorf("the stale directory started %d fetches in all, want two", got)
 	}
 	close(hold)
 	waitForFetches(t, h)
+	if got := transport.count(testDirectoryURL); got != 2 {
+		t.Errorf("the directory was fetched %d times in all, want twice", got)
+	}
 }
 
 // Keys already held answer for one further lifetime while refreshes fail, and
