@@ -9,6 +9,8 @@ name: CI script tests
 # the _51DEGREES_ names, which common-ci puts into the environment, and
 # ci/translations.Tests.ps1 checks ci/update-translations.ps1, which keeps the
 # IP Intelligence translation data in step with the C library.
+# ci/submodules.Tests.ps1 checks that ci/update-packages.ps1 moves each
+# submodule it copies from to the head of the right branch.
 # ci/performance-results.Tests.ps1 checks that ci/run-performance-tests.ps1
 # publishes its figures under the name of the options entry, which is where
 # the performance comparison looks for them. So their tests run on every pull
@@ -66,6 +68,7 @@ jobs:
             '51degrees-go/ci/performance-results.Tests.ps1',
             '51degrees-go/ci/run-published-examples.Tests.ps1',
             '51degrees-go/ci/select-options.Tests.ps1',
+            '51degrees-go/ci/submodules.Tests.ps1',
             '51degrees-go/ci/translations.Tests.ps1')
           # Pester passes over a path that does not exist, so a test file that
           # was renamed or removed would otherwise go untested.
