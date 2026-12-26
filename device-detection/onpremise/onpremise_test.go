@@ -239,7 +239,7 @@ func TestNoDataFileProvided(t *testing.T) {
 
 func testProperties(t *testing.T, properties []string, values []string, noValueProps []string) {
 	engine, err := New(
-		WithDataFile("../51Degrees-LiteV4.1.hash"),
+		WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false),
 		WithProperties(properties),
 	)

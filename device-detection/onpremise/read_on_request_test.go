@@ -71,7 +71,7 @@ func TestPipelineEngineCopiesNoValueWhileProcessing(t *testing.T) {
 // either, and its Data is released with Close.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/device-detection-specification/pipeline-elements/device-detection-on-premise.md?plain=1#L152-L157
 func TestProcessDataCopiesNoValue(t *testing.T) {
-	engine, err := New(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := New(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestProcessDataCopiesNoValue(t *testing.T) {
 // rather than reading released memory, and a second Close does nothing.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L69-L70
 func TestDeviceDataCloseReleasesTheResults(t *testing.T) {
-	engine, err := New(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := New(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ type cacheSetter interface {
 // after that.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L83-L85
 func TestPipelineEngineRefusesACache(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ var matchMetrics = []string{"MatchedNodes", "Difference", "Drift", "DeviceId",
 // "Device Metrics" category.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/device-detection-specification/pipeline-elements/device-detection-on-premise.md?plain=1#L448-L475
 func TestPipelineEngineListsTheMatchMetricsLast(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)

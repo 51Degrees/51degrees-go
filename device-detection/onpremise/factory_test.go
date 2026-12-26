@@ -62,11 +62,7 @@ func buildFromFile(t *testing.T, path string) (core.Pipeline, error) {
 // file as JSON.
 func dataFileParameter(t *testing.T) string {
 	t.Helper()
-	path, err := filepath.Abs(aspectDataFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return `"DataFile": "` + filepath.ToSlash(path) + `"`
+	return `"DataFile": "` + filepath.ToSlash(liteDataFile(t)) + `"`
 }
 
 // A Pipeline holding the engine is built from a configuration file, with the

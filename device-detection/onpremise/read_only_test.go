@@ -35,7 +35,7 @@ import (
 // A write to the on-premise Device Detection Pipeline engine's data once it
 // has processed goes ahead, and logs a warning.
 func TestPipelineEngineDataWrittenLate(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)

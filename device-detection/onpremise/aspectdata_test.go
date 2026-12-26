@@ -30,9 +30,6 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
-// aspectDataFile is the Lite data file the tests of the Aspect Data read.
-const aspectDataFile = "../51Degrees-LiteV4.1.hash"
-
 // aspectIPhone is the User-Agent of an iPhone, which the Lite data file
 // finds to be a mobile running iOS.
 const aspectIPhone = "Mozilla/5.0 (iPhone; CPU iPhone OS 7_1 like Mac OS X) " +
@@ -60,7 +57,7 @@ func aspectText(t *testing.T, data engines.AspectData, name string) string {
 // Data, as every way of getting them must.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/device-detection-specification/data-model.md?plain=1#L10-L12
 func TestEngineGivesAspectData(t *testing.T) {
-	engine, err := New(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := New(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +79,7 @@ func TestEngineGivesAspectData(t *testing.T) {
 // the Flow Data as Aspect Data under its Data Key.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/device-detection-specification/data-model.md?plain=1#L10-L12
 func TestPipelineEngineAddsAspectData(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +117,7 @@ func TestPipelineEngineAddsAspectData(t *testing.T) {
 // have no values and say why.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/device-detection-specification/data-model.md?plain=1#L10-L12
 func TestPipelineEngineWithNoEvidenceItAccepts(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +155,7 @@ func TestPipelineEngineWithNoEvidenceItAccepts(t *testing.T) {
 // The engine gives the metadata of each Property it populates, naming itself
 // as the element that populates it.
 func TestPipelineEngineProperties(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
