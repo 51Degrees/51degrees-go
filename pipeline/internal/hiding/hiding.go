@@ -81,9 +81,10 @@ func LicenseKeys(setting string) []string {
 }
 
 // Replace returns text with each value replaced by what mask gives for the
-// part of the text that holds it. Values that overlap are replaced as one, so
-// one that is part of another never leaves the rest of it. Text with none of
-// the values is returned as it is.
+// part of the text that holds it. Every value is looked for in the text as it
+// came, and values that overlap or touch are replaced as one, so replacing one
+// never leaves part of another. Text with none of the values is returned as it
+// is.
 func (v Values) Replace(text string, mask func(found string) string) string {
 	spans := v.find(text)
 	if len(spans) == 0 {
@@ -157,7 +158,7 @@ func (v Values) replaceInLiteral(literal string, mask func(string) string) strin
 type span struct{ start, end int }
 
 // find returns the parts of text that hold a value, in order, with those
-// that overlap joined.
+// that overlap or touch joined.
 func (v Values) find(text string) []span {
 	if len(v.texts) == 0 {
 		return nil
@@ -180,7 +181,7 @@ func (v Values) find(text string) []span {
 	slices.SortFunc(found, func(a, b span) int { return a.start - b.start })
 	joined := found[:0]
 	for _, s := range found {
-		if last := len(joined) - 1; last >= 0 && s.start < joined[last].end {
+		if last := len(joined) - 1; last >= 0 && s.start <= joined[last].end {
 			joined[last].end = max(joined[last].end, s.end)
 		} else {
 			joined = append(joined, s)
@@ -189,17 +190,30 @@ func (v Values) find(text string) []span {
 	return joined
 }
 
-// findIn adds to found the parts that hold a value in one reading of a text.
+// findIn adds to found the parts that hold a value in one reading of a text,
+// the matches that overlap included. A value can come from the browser and be
+// any length, so no expression is made from one.
 func (v Values) findIn(r reading, found []span) []span {
 	for _, value := range v.texts {
+		if !strings.Contains(r.text, value) {
+			continue
+		}
+		// A match can start again one repeat later, so the end moves on by
+		// one repeat for as long as the text does.
+		repeat := strings.Index((value + value)[1:], value) + 1
+		last := value[len(value)-repeat:]
 		for from := 0; ; {
 			i := strings.Index(r.text[from:], value)
 			if i < 0 {
 				break
 			}
 			start := from + i
-			from = start + len(value)
-			found = append(found, span{r.place(start), r.place(from)})
+			end := start + len(value)
+			for strings.HasPrefix(r.text[end:], last) {
+				end += repeat
+			}
+			from = end - len(value) + 1
+			found = append(found, span{r.place(start), r.place(end)})
 		}
 	}
 	return found

@@ -84,3 +84,37 @@ func TestErrorsHideTheLicenseKeyInEveryForm(t *testing.T) {
 		}
 	}
 }
+
+// A page can guess the words around the License Key in an answer and send them
+// with part of the key as its sealed result. No part of the key is left where
+// the two overlap.
+func TestErrorsHideALicenseKeyTheSealedResultOverlaps(t *testing.T) {
+	cloud := newClientCloud(t)
+	id := didTestID(t, didTestNewSigner(t), didTestFirstStart)
+	ctx := context.Background()
+	const license = "TESTKEYNOTREALABCDEFGH1234"
+	const after = " for this account of yours, sorry"
+	client := clientBuild(t, cloud, license, nil)
+	human, err := NewHumanConfidenceClientBuilder().
+		SetLicenseKey(license).SetEndpoint(cloud.endpoint()).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"id/redeem", "hc/redeem"} {
+		cloud.reply(route, http.StatusInternalServerError,
+			"The license key "+license+after)
+	}
+	for sealed, want := range map[string]string{
+		"4" + after:         "The license key " + hiddenText,
+		"The license key T": hiddenText + after,
+	} {
+		_, redeem := client.Redeem(ctx, id, sealed, clientTransaction)
+		_, confidence := human.Redeem(ctx, sealed, clientTransaction)
+		for call, err := range map[string]error{
+			"Redeem": redeem, "human confidence": confidence} {
+			if got := clientErrorOf(t, err).Body; got != want {
+				t.Errorf("%s with %q: the body is %q", call, sealed, got)
+			}
+		}
+	}
+}

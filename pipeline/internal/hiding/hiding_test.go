@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mask(string) string { return "#" }
@@ -92,6 +93,47 @@ func TestReplaceJoinsOverlaps(t *testing.T) {
 		{"CDEF", "ABCDEFGH"}, {"ABCDEFGH", "CDEF"}, {"ABCDE", "DEFGH"}} {
 		if got := New(values...).Replace("xABCDEFGHy", mask); got != "x#y" {
 			t.Errorf("%v gives %q", values, got)
+		}
+	}
+}
+
+// Values that touch are replaced as one, and so is one that overlaps itself.
+func TestReplaceJoinsTouchingAndRepeatedValues(t *testing.T) {
+	for _, c := range []struct {
+		values []string
+		text   string
+	}{
+		{[]string{"ABCD", "EFGH"}, "xABCDEFGHy"},
+		{[]string{"abcabc"}, "xabcabcabcy"},
+		{[]string{"aabaa"}, "xaabaabaay"},
+		{[]string{"aabaa"}, "xaabaaabaay"},
+	} {
+		if got := New(c.values...).Replace(c.text, mask); got != "x#y" {
+			t.Errorf("%v in %s gives %q", c.values, c.text, got)
+		}
+	}
+}
+
+// A sealed result comes from the browser, so it can be anything. A million
+// characters are hidden with the key, in good time. The limit leaves room for
+// a busy machine and the race detector.
+func TestReplaceTakesNoLongerForAnyValue(t *testing.T) {
+	const half = 500000
+	almost := strings.Repeat("a", 2*half)
+	for name, value := range map[string]string{
+		"letters":                    strings.Repeat("Ab1.", half/2),
+		"escaped characters":         strings.Repeat("+", 2*half),
+		"one letter":                 strings.Repeat("c", 2*half),
+		"nearly matching everywhere": strings.Repeat("a", half) + "b" + strings.Repeat("a", half-1),
+	} {
+		started := time.Now()
+		got := New("SECRET+KEY123", value).Replace(
+			"Refused secret+key123 and "+value+" "+almost, mask)
+		if took := time.Since(started); took > 10*time.Second {
+			t.Errorf("%s took %v", name, took)
+		}
+		if got != "Refused # and # "+almost {
+			t.Errorf("%s was not hidden", name)
 		}
 	}
 }
