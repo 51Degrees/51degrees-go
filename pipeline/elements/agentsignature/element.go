@@ -185,8 +185,8 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
-		firstFailure: func(address string) bool {
-			return e.rememberOnce(&e.failuresLogged, address)
+		firstFailure: func(key string) bool {
+			return e.rememberOnce(&e.failuresLogged, key)
 		},
 	}
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{

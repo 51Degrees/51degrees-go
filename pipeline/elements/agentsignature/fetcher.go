@@ -70,10 +70,11 @@ type fetcher struct {
 	clock            func() time.Time
 	userAgent        string
 	maxResponseBytes int
-	// firstFailure reports whether a failure of the address is the first one
-	// to be logged as a warning in the last warnedReset. It gives
-	// false once it has remembered as many addresses as it may.
-	firstFailure func(address string) bool
+	// firstFailure reports whether a failure of the document with the key
+	// that documentKey gives is the first one to be logged as a warning in
+	// the last warnedReset. It gives false once it has remembered as many
+	// documents as it may.
+	firstFailure func(key string) bool
 }
 
 // fetch fetches the keys at rawURL for a member of type agentType, within
@@ -104,7 +105,7 @@ func (f *fetcher) readInline(value string, content []byte) *directoryEntry {
 func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, bool) {
 	response, err := f.send(ctx, cardURL, JSONMediaType)
 	if errors.Is(err, errRefusedAddress) {
-		f.logFailure(logCardFetchFailed, cardURL, err.Error(), false)
+		f.logFailure(logCardFetchFailed, cardURL, "", err.Error())
 		return nil, false
 	}
 	if err != nil {
@@ -166,13 +167,13 @@ func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directo
 		return f.notFetched(cardURL, errRefusedAddress.Error())
 	}
 	if card == nil {
-		return f.failed(cardURL, "the agent card could not be read")
+		return f.failed(cardURL, AgentTypeCIMD, "the agent card could not be read")
 	}
 	if card.jwks != nil {
 		return &directoryEntry{directory: card.jwks, card: card, fetchedAt: f.clock()}
 	}
 	if card.jwksURI == "" {
-		return f.failed(cardURL, "the agent card names no keys")
+		return f.failed(cardURL, AgentTypeCIMD, "the agent card names no keys")
 	}
 	// The card was fetched because of a header the sender wrote, so the
 	// address it names is checked as the header's own is.
@@ -188,16 +189,16 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		return f.notFetched(rawURL, err.Error())
 	}
 	if err != nil {
-		return f.failed(rawURL, loggable(err.Error()))
+		return f.failed(rawURL, agentType, loggable(err.Error()))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return f.failed(rawURL, fmt.Sprintf("the response status was %d", response.StatusCode))
+		return f.failed(rawURL, agentType, fmt.Sprintf("the response status was %d", response.StatusCode))
 	}
 	// The well known path is what ties a key set to a domain, so a response
 	// from anywhere else is not the document asked for.
 	if wasRedirected(response, rawURL) {
-		return f.failed(rawURL, "the request was redirected")
+		return f.failed(rawURL, agentType, "the request was redirected")
 	}
 	mediaType, hasType := mediaTypeOf(response)
 	if !acceptableMediaType(mediaType, hasType, agentType) {
@@ -205,19 +206,19 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		if !hasType {
 			shown = "absent"
 		}
-		return f.failed(rawURL, fmt.Sprintf("the media type was '%s'", loggable(shown)))
+		return f.failed(rawURL, agentType, fmt.Sprintf("the media type was '%s'", loggable(shown)))
 	}
 	body, ok := f.readBody(response)
 	if !ok {
-		return f.failed(rawURL, "the document was too long to read")
+		return f.failed(rawURL, agentType, "the document was too long to read")
 	}
 	d, ok := parseDirectoryText(string(body))
 	if !ok {
-		return f.failed(rawURL, "the directory could not be read")
+		return f.failed(rawURL, agentType, "the directory could not be read")
 	}
 	f.reportMilliseconds(rawURL, d)
 	if reason := verifyResponseSignature(rawURL, response, body, d); reason != "" {
-		return f.failed(rawURL, reason)
+		return f.failed(rawURL, agentType, reason)
 	}
 	return &directoryEntry{directory: d, card: card, fetchedAt: f.clock(),
 		maxAge: maxAgeOf(response)}
@@ -264,36 +265,38 @@ func (f *fetcher) readBody(response *http.Response) ([]byte, bool) {
 	return body, true
 }
 
-func (f *fetcher) failed(rawURL, reason string) *directoryEntry {
-	f.logFailure(logDirectoryFetchFailed, rawURL, reason, true)
+// failed gives the failed entry of an address fetched as agentType.
+func (f *fetcher) failed(rawURL, agentType, reason string) *directoryEntry {
+	f.logFailure(logDirectoryFetchFailed, rawURL, agentType, reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
 }
 
 // notFetched gives the failed entry of an address no fetch was tried for,
 // because the Element refuses it or the keys came in the header itself.
 func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
-	f.logFailure(logDirectoryFetchFailed, rawURL, reason, false)
+	f.logFailure(logDirectoryFetchFailed, rawURL, "", reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
 }
 
 func (f *fetcher) logCard(rawURL, reason string) {
-	f.logFailure(logCardFetchFailed, rawURL, reason, true)
+	f.logFailure(logCardFetchFailed, rawURL, AgentTypeCIMD, reason)
 }
 
-// logFailure logs the first failure of each address at warning level, for as
-// many addresses as may be remembered, and every other one at debug level.
-// Where no fetch was tried it logs at debug level and remembers nothing. The
-// address can come from a request or a response, so it is written by loggable,
-// as each caller writes such text in the reason.
-func (f *fetcher) logFailure(format, rawURL, reason string, tried bool) {
+// logFailure logs the first failure of each address and what it was fetched as
+// at warning level, for as many of them as may be remembered, and every other
+// one at debug level. Where no fetch was tried agentType is empty, and it logs
+// at debug level and remembers nothing. The address can come from a request or
+// a response, so it is written by loggable, as each caller writes such text in
+// the reason.
+func (f *fetcher) logFailure(format, rawURL, agentType, reason string) {
 	ctx := context.Background()
-	warn := tried && f.logger.Enabled(ctx, slog.LevelWarn)
+	warn := agentType != "" && f.logger.Enabled(ctx, slog.LevelWarn)
 	debug := f.logger.Enabled(ctx, slog.LevelDebug)
 	if !warn && !debug {
 		return
 	}
 	address := loggable(rawURL)
-	if warn && f.firstFailure(address) {
+	if warn && f.firstFailure(documentKey(agentType, rawURL)) {
 		f.logger.Warn(fmt.Sprintf(format, address, reason))
 	} else if debug {
 		f.logger.Debug(fmt.Sprintf(format, address, reason))

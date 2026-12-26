@@ -79,7 +79,7 @@ func TestFailedFetchesOfManyAddressesAreWarnedOfUpToTheLimit(t *testing.T) {
 func TestARepeatedFailureOfOneAddressIsWarnedOfOnce(t *testing.T) {
 	h := newHarness(t, newFakeTransport(), nil)
 	for i := 0; i < 5; i++ {
-		h.element.fetcher.failed(testDirectoryURL, "the request was redirected")
+		h.element.fetcher.fetch(context.Background(), testDirectoryURL, AgentTypeDirectory)
 	}
 	if got := failureLines(h.log.String(), "WARN"); got != 1 {
 		t.Errorf("the log has %d warnings, want 1", got)
@@ -281,12 +281,12 @@ func TestTheAddressesWarnedOfAreForgottenAfterAnHour(t *testing.T) {
 	// warns reports whether a failed fetch of the address is warned of.
 	warns := func(address string) bool {
 		before := failureLines(h.log.String(), "WARN")
-		h.element.fetcher.failed(address, "the request was redirected")
+		h.element.fetcher.fetch(context.Background(), address, AgentTypeDirectory)
 		return failureLines(h.log.String(), "WARN") > before
 	}
 	agent := func(i int) string { return fmt.Sprintf("https://agent%d.test", i) }
 	for i := 0; i < maximumLoggedKeys; i++ {
-		h.element.fetcher.failed(agent(i), "the request was redirected")
+		h.element.fetcher.fetch(context.Background(), agent(i), AgentTypeDirectory)
 	}
 	if got := failureLines(h.log.String(), "WARN"); got != maximumLoggedKeys {
 		t.Fatalf("the log has %d warnings, want %d", got, maximumLoggedKeys)
@@ -363,7 +363,9 @@ func TestASystemClockSetBackKeepsNoWarningBack(t *testing.T) {
 		name  string
 		write func(e *Element)
 	}{
-		{"failed fetches", func(e *Element) { e.fetcher.failed("https://agent.test", "the request was redirected") }},
+		{"failed fetches", func(e *Element) {
+			e.fetcher.fetch(context.Background(), "https://agent.test", AgentTypeDirectory)
+		}},
 		{"shared secrets", func(e *Element) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, "key") }},
 		{"first Timeouts", func(e *Element) { e.logDirectoryPending("https://agent.test") }},
 	} {
@@ -388,5 +390,37 @@ func TestASystemClockSetBackKeepsNoWarningBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An address has a warning for each kind of document it is fetched as, whether
+// a request, an agent card or a registry names it, and none when it fails as
+// the same kind again.
+func TestAnAddressIsWarnedOfForEachKindOfDocument(t *testing.T) {
+	const address, card = "https://agent.test/a", "https://agent.test/card"
+	h := newHarness(t, newFakeTransport().with(card, &fakeResponse{status: http.StatusOK,
+		contentType: JSONMediaType, body: testCard(card, address)}), nil)
+	fetch := func(address, agentType string) func() {
+		return func() { h.element.fetcher.fetch(context.Background(), address, agentType) }
+	}
+	for _, c := range []struct {
+		name string
+		run  func()
+		want int
+	}{
+		{"a directory", fetch(address, AgentTypeDirectory), 1},
+		{"the directory again", fetch(address, AgentTypeDirectory), 1},
+		{"the keys a card names", fetch(card, AgentTypeCIMD), 2},
+		{"the same keys named by a request", fetch(address, AgentTypeJWKSURI), 2},
+		{"a card", fetch(address, AgentTypeCIMD), 3},
+		{"the same card named by a registry", func() {
+			h.element.fetcher.fetchCard(context.Background(), address)
+		}, 3},
+		{"the directory once more", fetch(address, AgentTypeDirectory), 3},
+	} {
+		c.run()
+		if got := failureLines(h.log.String(), "WARN"); got != c.want {
+			t.Errorf("the log has %d warnings after %s, want %d", got, c.name, c.want)
+		}
 	}
 }

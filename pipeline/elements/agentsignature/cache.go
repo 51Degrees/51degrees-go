@@ -154,13 +154,18 @@ func (c *directoryCache) lookup(agent *signatureAgent, waitEnd time.Time) *direc
 	return c.slot(agent.keyURL, agent.agentType).resolve(c, waitEnd)
 }
 
+// documentKey is the key of a document in the cache, and among the documents a
+// failed fetch was warned of. It is what the address is fetched as, then the
+// address.
+func documentKey(agentType, rawURL string) string { return agentType + " " + rawURL }
+
 // slot gives the slot for an address. The key carries the member type as
 // well as the address, because what a fetch does with the address depends
 // on the type and the sender writes both, so a request naming another
 // agent's address under the wrong type must not cache a failure that answers
 // the real agent.
 func (c *directoryCache) slot(keyURL, agentType string) *slot {
-	key := agentType + " " + keyURL
+	key := documentKey(agentType, keyURL)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.slots[key]; ok {
