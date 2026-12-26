@@ -121,7 +121,9 @@ func algorithmFromKey(k *jsonWebKey) (string, bool) {
 		}
 		return strings.ToLower(k.curve), k.hasCurve
 	case "EC":
-		if k.curve == "P-256" {
+		// The name in another case still says which algorithm the key is
+		// for, and verifyECDSA does not read a key written that way.
+		if strings.EqualFold(k.curve, "P-256") {
 			return AlgorithmECDSAP256SHA256, true
 		}
 		return strings.ToLower(k.curve), k.hasCurve

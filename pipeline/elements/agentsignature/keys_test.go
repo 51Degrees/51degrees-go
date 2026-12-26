@@ -96,6 +96,7 @@ func TestAKeyTypeAndCurveAreMatchedAsWritten(t *testing.T) {
 		{"okp on Ed25519", `"kty":"okp","crv":"Ed25519"` + okp, AlgorithmEd25519, nil, false},
 		{"EC on P-256", `"kty":"EC","crv":"P-256"` + ec, AlgorithmECDSAP256SHA256, signECDSA, true},
 		{"EC with no crv", `"kty":"EC"` + ec, AlgorithmECDSAP256SHA256, signECDSA, false},
+		{"EC on p-256", `"kty":"EC","crv":"p-256"` + ec, AlgorithmECDSAP256SHA256, signECDSA, false},
 		{"ec on P-256", `"kty":"ec","crv":"P-256"` + ec, AlgorithmECDSAP256SHA256, signECDSA, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -111,6 +112,17 @@ func TestAKeyTypeAndCurveAreMatchedAsWritten(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A key on another curve is for another algorithm than the one the signature
+// names, so the algorithm is unsupported.
+func TestAnECKeyOnAnotherCurveIsUnsupported(t *testing.T) {
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL, directoryResponse(
+		`{"keys":[{"kid":"named","kty":"EC","crv":"P-384","x":"AA","y":"AA"}]}`)), nil)
+	s := newSigner()
+	s.keyID, s.algorithm = ptr("named"), ptr(AlgorithmECDSAP256SHA256)
+	wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+		StatusUnverified, ReasonUnsupportedAlgorithm)
 }
 
 // RFC 7518 section 6.3.1.1 has an RSA modulus use the minimum number of
