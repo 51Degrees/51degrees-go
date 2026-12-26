@@ -267,7 +267,8 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 }
 
 // within runs call, which is work of an HTTP client that the caller may have
-// supplied, on a goroutine of its own and gives what it returns. Where ctx ends
+// supplied, on a goroutine of its own and gives what it returns. A panic in it
+// is given as an error, so it fails that request and no other. Where ctx ends
 // first it gives the error of ctx at once, so a client that does not stop at
 // the time limit cannot hold up the fetch or the line that logs it. What call
 // returns after that goes to late, and until then the call counts as running.
@@ -305,7 +306,7 @@ func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, e
 		o = <-outcomes
 	}
 	if o.panicked != nil {
-		panic(o.panicked)
+		return o.value, fmt.Errorf("the HTTP client panicked with %v", o.panicked)
 	}
 	return o.value, o.err
 }
@@ -329,7 +330,10 @@ func (f *fetcher) readBody(ctx context.Context, response *http.Response, tooLong
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err().Error()
 	}
-	if err != nil || len(body) > f.maxResponseBytes {
+	if err != nil {
+		return nil, loggable(err.Error())
+	}
+	if len(body) > f.maxResponseBytes {
 		return nil, tooLong
 	}
 	return body, ""

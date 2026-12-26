@@ -25,6 +25,7 @@ package agentsignature
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -958,8 +959,8 @@ func TestAClientThatPanicsFailsTheFetch(t *testing.T) {
 	})
 	agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
 	entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
-	if entry == nil || entry.failure != "the fetch did not complete" {
-		t.Errorf("the lookup gave %v, want that the fetch did not complete", entry)
+	if entry == nil || entry.failure != "the HTTP client panicked with the client failed" {
+		t.Errorf("the lookup gave %v, want that the client panicked", entry)
 	}
 	waitForFetches(t, h)
 }
@@ -968,4 +969,69 @@ type panickingTransport struct{}
 
 func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	panic("the client failed")
+}
+
+// transportFunc is a client's transport made of a function.
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// failingBody is a response's body that cannot be read.
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, errors.New("the body broke off") }
+func (failingBody) Close() error             { return nil }
+
+// A client that fails in any way on the first registry, or on a card it lists,
+// leaves the registry after it to be read, with a warning that names what
+// failed and why.
+func TestARegistryIsReadWhereTheClientFailsOnTheOneBefore(t *testing.T) {
+	const second, bad, good = "https://second.test/registry.txt", "https://bad.test/card", "https://good.test/card"
+	const keys = "https://good.test/keys"
+	for _, failure := range []struct {
+		name, cause string
+		fail        transportFunc
+	}{
+		{"no response", "nil *Response", func(*http.Request) (*http.Response, error) { return nil, nil }},
+		{"an error", "the client gave up", func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("the client gave up")
+		}},
+		{"a panic", "the client failed", panickingTransport{}.RoundTrip},
+		{"a body that cannot be read", "the body broke off", func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: failingBody{}, Request: r}, nil
+		}},
+	} {
+		for _, failing := range []string{testRegistryURL, bad} {
+			t.Run(failure.name+" for "+failing, func(t *testing.T) {
+				registry := func(line string) *fakeResponse {
+					return &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType, body: line}
+				}
+				transport := newFakeTransport().with(testRegistryURL, registry(bad)).with(second, registry(good)).
+					with(good, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType, body: testCard(good, keys)})
+				log := &lineLog{}
+				h := newHarness(t, transport, func(b *Builder) *Builder {
+					return b.SetLogger(slog.New(log)).SetRegistry(testRegistryURL).SetRegistry(second).
+						SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+							if r.URL.String() == failing {
+								return failure.fail(r)
+							}
+							return transport.RoundTrip(r)
+						})})
+				})
+				if h.element.registryCard(keys, time.Now().Add(5*time.Second)) == nil {
+					t.Error("the card of the second registry was not read")
+				}
+				lines, want := log.with("WARN "), 1
+				if failing == bad {
+					// The registry of the card has a line that gives how many
+					// of its cards were not read.
+					want = 2
+				}
+				if len(lines) != want || !strings.Contains(lines[0], "'"+failing+"' could not be read because") ||
+					!strings.Contains(lines[0], failure.cause) || strings.Contains(strings.Join(lines, " "), second) {
+					t.Errorf("the warnings are %q, want %d, the first with '%s' and %q", lines, want, failing, failure.cause)
+				}
+			})
+		}
+	}
 }
