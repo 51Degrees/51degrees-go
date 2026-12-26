@@ -136,6 +136,11 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 	return b.String(), baseBuilt
 }
 
+// trimFieldSpace removes the space and tab around a value, which is all the
+// white space RFC 9110 section 5.6.3 allows around a field value.
+// See https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3
+func trimFieldSpace(value string) string { return strings.Trim(value, " \t") }
+
 // buildAuthority gives the @authority value RFC 9421 section 2.2.3
 // describes, being the host lowercased, with the port removed where it is
 // the default one for the scheme. A host in square brackets keeps them, and
@@ -145,7 +150,7 @@ func buildAuthority(host, scheme string) (string, bool) {
 	if host == "" {
 		return "", false
 	}
-	authority := strings.ToLower(strings.TrimSpace(host))
+	authority := strings.ToLower(trimFieldSpace(host))
 	defaultPort := ":443"
 	if scheme == "http" {
 		defaultPort = ":80"

@@ -1122,3 +1122,29 @@ func TestADerivedComponentWithSfBsOrTrIsUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// A value in the signature base is trimmed of space and tab, and of no
+// other character. The values are signed without what surrounds them here,
+// so the signature verifies only where that is trimmed.
+// See https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3
+func TestOnlySpaceAndTabAreTrimmedInTheSignatureBase(t *testing.T) {
+	h := withTestKey(t)
+	for _, key := range []string{"header.protocol", "header.host"} {
+		for _, c := range []struct {
+			around, status, reason string
+		}{
+			{" \t", StatusVerified, ReasonVerified},
+			{"\v", StatusInvalid, ReasonSignatureMismatch},
+			{"\f", StatusInvalid, ReasonSignatureMismatch},
+			{"\r\n", StatusInvalid, ReasonSignatureMismatch},
+		} {
+			t.Run(fmt.Sprintf("%s %q", key, c.around), func(t *testing.T) {
+				s := newSigner()
+				s.extra = [][2]string{{`"@scheme"`, "https"}, {`"host"`, "example.com"}}
+				evidence := s.signRequest().evidence("header")
+				evidence[key] = c.around + evidence[key].(string) + c.around
+				wantOutcome(t, h.process(t, evidence), c.status, c.reason)
+			})
+		}
+	}
+}

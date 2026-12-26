@@ -836,7 +836,7 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 		}
 		return serializeMember(m), true
 	}
-	return strings.TrimSpace(header), true
+	return trimFieldSpace(header), true
 }
 
 // isCoveredHeader reports whether the Element reads a covered header.
@@ -851,7 +851,7 @@ func isCoveredHeader(name string) bool {
 
 func (r evidenceResolver) scheme() (string, bool) {
 	protocol, ok := r.get(r.src.protocol)
-	return strings.ToLower(strings.TrimSpace(protocol)), ok
+	return strings.ToLower(trimFieldSpace(protocol)), ok
 }
 
 func (r evidenceResolver) derived(name string) (string, bool) {

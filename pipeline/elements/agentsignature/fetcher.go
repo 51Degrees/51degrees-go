@@ -538,5 +538,5 @@ func (r responseResolver) resolve(name string, component sfItem) (string, bool) 
 	if _, ok := r.response.Header[http.CanonicalHeaderKey(name)]; !ok {
 		return "", false
 	}
-	return strings.TrimSpace(headerOf(r.response, name)), true
+	return trimFieldSpace(headerOf(r.response, name)), true
 }
