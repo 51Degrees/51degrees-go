@@ -237,3 +237,39 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 	expect(t, second, "ja4", visitorJA4)
 	expect(t, second, "h2", visitorH2)
 }
+
+// A web request through the Pipeline a server assembles gives the cloud only
+// what the specification lets the request carry.
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func TestAWebRequestGivesTheCloudOnlyWhatTheRulesLetThrough(t *testing.T) {
+	cloud := &recordingCloud{}
+	srv := passThroughServer(t, cloud)
+	req, _ := http.NewRequest(http.MethodPost,
+		srv.URL+DefaultJSONURL+"?field=query-left-out&51D_field=query-kept",
+		strings.NewReader("posted=posted-left-out&51D_posted=posted-kept"+
+			"&session-id=a-session&sequence=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Field", "header-kept")
+	req.Header.Set("Cookie", "name=cookie-left-out; 51D_name=cookie-kept")
+	send(t, srv, req)
+	sent := cloud.sentAtLeast(1)
+	if len(sent) != 1 {
+		t.Fatalf("the cloud got %d requests, want 1", len(sent))
+	}
+	expect(t, sent[0], "x-field", "header-kept")
+	expect(t, sent[0], "51D_field", "query-kept")
+	expect(t, sent[0], "51D_posted", "posted-kept")
+	expect(t, sent[0], "51D_name", "cookie-kept")
+	expect(t, sent[0], "session-id", "a-session")
+	for name, values := range sent[0] {
+		switch strings.ToLower(name) {
+		case "cookie", "request-path", "request-query":
+			t.Errorf("the cloud was sent %s", name)
+		}
+		for _, value := range values {
+			if strings.Contains(value, "left-out") {
+				t.Errorf("the cloud was sent %s=%q", name, value)
+			}
+		}
+	}
+}

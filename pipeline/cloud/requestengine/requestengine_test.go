@@ -45,7 +45,9 @@ type cloudServer struct {
 	jsonBody   string
 	// products, if not empty, replaces the default answer to the accessible
 	// Properties.
-	products     string
+	products string
+	// evidenceKeys, if not empty, replaces the default accepted Evidence.
+	evidenceKeys string
 	mu           sync.Mutex
 	lastForm     url.Values
 	lastOrigin   string
@@ -62,6 +64,10 @@ func (c *cloudServer) handler() http.Handler {
 		w.Write([]byte(`{"Products":{"device":{"DataTier":"CloudV4","Properties":[{"Name":"ismobile","Type":"Bool","Category":"Device"}]}}}`))
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
+		if c.evidenceKeys != "" {
+			w.Write([]byte(c.evidenceKeys))
+			return
+		}
 		w.Write([]byte(`["header.user-agent","query.user-agent"]`))
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +113,7 @@ func TestCloudRequestSuccess(t *testing.T) {
 	fd := p.CreateFlowData()
 	fd.AddEvidence("query.user-agent", "ua-query")
 	fd.AddEvidence("header.user-agent", "ua-header")
-	fd.AddEvidence("query.extra", "extra-value") // not in evidencekeys
+	fd.AddEvidence("header.extra", "extra-value") // not in evidencekeys
 	if err := fd.Process(); err != nil {
 		t.Fatalf("process: %v", err)
 	}

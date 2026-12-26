@@ -45,6 +45,10 @@ type redeemer struct {
 func newRedeemer(t *testing.T, cs *cloudServer, license string, requested []string,
 	setup ...func(*Builder)) *redeemer {
 	t.Helper()
+	if cs.evidenceKeys == "" {
+		cs.evidenceKeys = `["header.user-agent","query.user-agent",` +
+			`"query.humanconfidence","query.transaction"]`
+	}
 	srv := httptest.NewServer(cs.handler())
 	t.Cleanup(srv.Close)
 	b := NewBuilder().SetResourceKey("test-key").
@@ -210,6 +214,24 @@ func TestAStraySealedResultIsLeftOut(t *testing.T) {
 		if r.cs.lastForm.Get("transaction") != "t1" {
 			t.Errorf("%q: the request's transaction was left out", blank)
 		}
+	}
+}
+
+// Where no Flow Element in the Pipeline accepts the sealed result, the
+// request leaves it out with any transaction, nothing redeems it, and the
+// page's transaction stays kept.
+func TestASealedResultNoElementAcceptsIsLeftOut(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`,
+		evidenceKeys: `["header.user-agent"]`}, "test-license", nil)
+	page, fd := r.sealed("sealed", "header.transaction", "from-a-header")
+	for _, field := range []string{"humanconfidence", "transaction"} {
+		if r.cs.lastForm.Has(field) {
+			t.Errorf("the call holds %s = %q", field, r.cs.lastForm.Get(field))
+		}
+	}
+	wantSealed(t, fd, "Medium", "", msgNothingRedeems)
+	if !r.e.transactions.holds(page.ID(), r.e.now()) {
+		t.Error("the page's transaction was used by a call that can't redeem")
 	}
 }
 

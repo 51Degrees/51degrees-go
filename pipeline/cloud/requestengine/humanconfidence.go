@@ -142,7 +142,9 @@ func (e *CloudRequestEngine) HumanConfidencePage() (HumanConfidencePage, error) 
 // challenge are left out, and the transaction kept for the page is taken,
 // whether or not it's used, so it's used once. The request then redeems only
 // where the engine has a License Key and the page has a transaction kept.
-// Otherwise the sealed result is left out, and the message says why.
+// Otherwise the sealed result is left out, and the message says why. Where no
+// Flow Element in the Pipeline accepts the sealed result, the request doesn't
+// carry it, so nothing redeems it and the transaction stays kept.
 func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, evidence map[string]string) (string, string) {
 	page := ""
 	if raw, ok := fd.Evidence().Get(PageEvidence); ok {
@@ -150,19 +152,17 @@ func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, evidence ma
 	}
 	deleteFields(evidence, pageField)
 	if !CarriesSealedResult(fd) {
-		stray := false
-		for field, value := range evidence {
-			if strings.EqualFold(field, sealedResultField) && !isBlank(value) {
-				stray = true
-			}
-		}
 		deleteFields(evidence, sealedResultField)
-		if stray {
+		if hasStraySealedResult(fd) {
 			deleteFields(evidence, transactionFields...)
 		}
 		return "", ""
 	}
 	deleteFields(evidence, transactionFields...)
+	if !isAccepted(fd, HumanConfidenceEvidence) {
+		deleteFields(evidence, sealedResultField)
+		return "", msgNothingRedeems
+	}
 	transaction, kept := e.transactions.take(page, e.now())
 	switch {
 	case !e.HasLicenseKey():
@@ -173,6 +173,19 @@ func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, evidence ma
 		return "", msgNoTransaction
 	}
 	return transaction, ""
+}
+
+// hasStraySealedResult reports whether fd holds a humanconfidence that isn't
+// blank under any key, whether or not the request carries that key.
+func hasStraySealedResult(fd core.FlowData) bool {
+	for key, value := range fd.Evidence().AsMap() {
+		_, field := core.SplitEvidenceKey(key)
+		if strings.EqualFold(field, sealedResultField) &&
+			!isBlank(valueToString(value)) {
+			return true
+		}
+	}
+	return false
 }
 
 // deleteFields removes each field named, in any letter case.
