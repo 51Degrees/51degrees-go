@@ -22,7 +22,10 @@
 
 package agentsignature
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // signatureParamsName names the last line of every signature base.
 const signatureParamsName = "@signature-params"
@@ -47,7 +50,7 @@ const (
 	// baseBuilt is a base that was built.
 	baseBuilt baseStatus = iota
 	// baseUnavailable is a base with a component that is not a string, is
-	// listed twice, or cannot be rebuilt.
+	// listed twice, cannot be rebuilt, or has a value outside ASCII.
 	baseUnavailable
 	// baseTooLarge is a base longer than maximumSignatureBaseBytes.
 	baseTooLarge
@@ -74,6 +77,29 @@ func repeatsAnIdentifier(components []sfItem) bool {
 		seen[identifier] = struct{}{}
 	}
 	return false
+}
+
+// isASCII reports whether every character of text is ASCII.
+func isASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerASCII writes the letters A to Z of text in lower case, and leaves any
+// other character as it is, so a character outside ASCII never becomes one
+// inside it.
+func lowerASCII(text string) string {
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // buildSignatureBase builds the signature base RFC 9421 section 2.5 sets
@@ -115,7 +141,9 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 	for i, component := range components {
 		name, _ := component.asString()
 		value, ok := r.resolve(name, component)
-		if !ok {
+		// RFC 9421 section 2.5 builds the base as ASCII, so a value holding
+		// any other character cannot be put on its line.
+		if !ok || !isASCII(value) {
 			return "", baseUnavailable
 		}
 		size += len(identifiers[i]) + len(": ") + len(value) + len("\n")
@@ -150,7 +178,7 @@ func buildAuthority(host, scheme string) (string, bool) {
 	if host == "" {
 		return "", false
 	}
-	authority := strings.ToLower(trimFieldSpace(host))
+	authority := lowerASCII(trimFieldSpace(host))
 	defaultPort := ":443"
 	if scheme == "http" {
 		defaultPort = ":80"

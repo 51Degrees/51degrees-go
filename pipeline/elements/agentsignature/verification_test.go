@@ -1149,3 +1149,41 @@ func TestOnlySpaceAndTabAreTrimmedInTheSignatureBase(t *testing.T) {
 		}
 	}
 }
+
+// A covered component whose value holds a character outside ASCII cannot be
+// rebuilt, whether the base was signed over the character's UTF-8 bytes, over
+// a question mark, or over the letter it folds to in lower case.
+func TestAComponentOutsideASCIIIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, c := range []struct{ key, component, sent, signed string }{
+		{"header.host", `"host"`, "example.com\u00e9", "example.com\u00e9"},
+		{"header.host", `"host"`, "example.com\u00e9", "example.com?"},
+		{"header.host", `"host"`, "example.com\u00a0", "example.com"},
+		{"header.protocol", `"@scheme"`, "https\u00a0", "https"},
+		{"header.protocol", `"@scheme"`, "http\u017f", "http\u017f"},
+		{"server.request-method", `"@method"`, "G\u00c9T", "G\u00c9T"},
+		{"server.request-path", `"@path"`, "/\u00e9", "/\u00e9"},
+		{"server.request-path", `"@path"`, "/\xff", "/\xff"},
+		{"server.request-query", `"@query"`, "\u00e9", "?\u00e9"},
+	} {
+		t.Run(fmt.Sprintf("%s %q signed as %q", c.component, c.sent, c.signed), func(t *testing.T) {
+			s := newSigner()
+			if c.key == "header.host" {
+				// The authority comes from the same header.
+				s.coverAuthority = false
+				s.extra = [][2]string{{`"@authority"`, c.signed}}
+			}
+			s.extra = append([][2]string{{c.component, c.signed}}, s.extra...)
+			evidence := s.signRequest().evidence("header")
+			evidence[c.key] = c.sent
+			wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+		})
+	}
+	t.Run("the Kelvin sign in a host", func(t *testing.T) {
+		s := newSigner()
+		s.host = "kelvin.example"
+		evidence := s.signRequest().evidence("header")
+		evidence["header.host"] = "\u212aelvin.example"
+		wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+	})
+}

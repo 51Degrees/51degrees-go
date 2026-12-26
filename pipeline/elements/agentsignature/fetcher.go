@@ -477,7 +477,7 @@ func verifyResponseSignature(rawURL string, response *http.Response, body []byte
 		return "the response signature named a key the directory does not hold"
 	}
 	algorithm := resolveAlgorithm(key, candidate.algorithm)
-	if !algorithm.supported || !verify(algorithm.name, key, asciiBytes(base), candidate.signature) {
+	if !algorithm.supported || !verify(algorithm.name, key, []byte(base), candidate.signature) {
 		return "the response signature did not check out"
 	}
 	return ""

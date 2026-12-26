@@ -96,7 +96,7 @@ func TestTheRFC9421ExamplesVerify(t *testing.T) {
 			if algorithm.supported != v.Supported {
 				t.Fatalf("%s supported is %v, want %v", v.Algorithm, algorithm.supported, v.Supported)
 			}
-			if v.Supported && !verify(algorithm.name, key, asciiBytes(base), candidates[0].signature) {
+			if v.Supported && !verify(algorithm.name, key, []byte(base), candidates[0].signature) {
 				t.Error("the signature does not check out")
 			}
 		})

@@ -570,7 +570,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID)
 		return o.fail(StatusUnverified, ReasonUnsupportedAlgorithm, noValueNotSent)
 	}
-	if !verify(algorithm.name, key, asciiBytes(base), c.signature) {
+	if !verify(algorithm.name, key, []byte(base), c.signature) {
 		return o.fail(StatusInvalid, ReasonSignatureMismatch, noValueNotSent)
 	}
 	o.status, o.reason = StatusVerified, ReasonVerified
@@ -851,7 +851,7 @@ func isCoveredHeader(name string) bool {
 
 func (r evidenceResolver) scheme() (string, bool) {
 	protocol, ok := r.get(r.src.protocol)
-	return strings.ToLower(trimFieldSpace(protocol)), ok
+	return lowerASCII(trimFieldSpace(protocol)), ok
 }
 
 func (r evidenceResolver) derived(name string) (string, bool) {
