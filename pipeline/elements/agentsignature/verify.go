@@ -148,7 +148,15 @@ func verify(algorithm string, k *jsonWebKey, message, signature []byte) bool {
 	return false
 }
 
+// verifyEd25519 checks Ed25519 with an OKP key on the Ed25519 curve. RFC 8037
+// section 2 has the key name both, and RFC 7517 section 4 makes the names
+// case sensitive, so each check here takes only the names as written.
+// See https://www.rfc-editor.org/rfc/rfc8037.html#section-2
+// and https://www.rfc-editor.org/rfc/rfc7517.html#section-4
 func verifyEd25519(k *jsonWebKey, message, signature []byte) bool {
+	if k.keyType != "OKP" || k.curve != "Ed25519" {
+		return false
+	}
 	public, ok := decodeURLSafe(k.x)
 	if !ok || len(public) != ed25519.PublicKeySize {
 		return false
@@ -157,10 +165,16 @@ func verifyEd25519(k *jsonWebKey, message, signature []byte) bool {
 }
 
 // verifyRSAPSS checks RSA-PSS with SHA-512 and a salt as long as the hash,
-// as RFC 9421 section 3.3.1 specifies.
+// as RFC 9421 section 3.3.1 specifies. RFC 7518 section 6.3.1.1 has the
+// modulus use the minimum number of octets, so one that starts with a zero
+// octet cannot be read.
+// See https://www.rfc-editor.org/rfc/rfc7518.html#section-6.3.1.1
 func verifyRSAPSS(k *jsonWebKey, message, signature []byte) bool {
+	if k.keyType != "RSA" {
+		return false
+	}
 	n, ok := decodeURLSafe(k.modulus)
-	if !ok || len(n) == 0 {
+	if !ok || len(n) == 0 || n[0] == 0 {
 		return false
 	}
 	e, ok := decodeURLSafe(k.exponent)
@@ -184,6 +198,9 @@ func verifyRSAPSS(k *jsonWebKey, message, signature []byte) bool {
 // verifyECDSA checks ECDSA over P-256 with SHA-256, where the signature is r
 // and s side by side as RFC 9421 section 3.3.4 specifies rather than DER.
 func verifyECDSA(k *jsonWebKey, message, signature []byte) bool {
+	if k.keyType != "EC" || k.curve != "P-256" {
+		return false
+	}
 	x, okX := decodeURLSafe(k.x)
 	y, okY := decodeURLSafe(k.y)
 	if !okX || !okY || len(x) != keyCoordinateBytes || len(y) != keyCoordinateBytes ||

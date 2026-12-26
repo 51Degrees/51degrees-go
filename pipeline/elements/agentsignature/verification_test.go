@@ -1049,6 +1049,7 @@ func TestAnRSAKeyUnderTheMinimumIsNotUsed(t *testing.T) {
 				t.Fatal(err)
 			}
 			k := &jsonWebKey{
+				keyType:  "RSA",
 				modulus:  base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
 				exponent: base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
 			}
