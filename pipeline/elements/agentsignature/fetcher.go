@@ -578,10 +578,10 @@ type responseResolver struct {
 }
 
 func (r responseResolver) resolve(name string, component sfItem) (string, bool) {
-	// The strict, byte sequence and trailer forms need the value written
-	// again, which the Element does not do, for a header or for the
-	// authority.
-	for _, flag := range []string{"sf", "bs", "tr"} {
+	// The strict, byte sequence and trailer forms, and a named member of a
+	// dictionary header, need the value written again, which the Element
+	// does not do, for a header or for the authority.
+	for _, flag := range []string{"sf", "bs", "tr", "key"} {
 		if _, ok := parameter(component.parameters, flag); ok {
 			return "", false
 		}

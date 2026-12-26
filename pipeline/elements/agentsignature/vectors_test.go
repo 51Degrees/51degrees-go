@@ -383,6 +383,18 @@ func TestAResponseComponentWithSfBsOrTrIsNotRebuilt(t *testing.T) {
 	}
 }
 
+// A header covered with key in a directory response's own signature names one
+// member, which is not rebuilt, so the directory is unavailable whether the
+// signature is over the whole header or over the member.
+func TestAResponseComponentWithKeyIsNotRebuilt(t *testing.T) {
+	for _, value := range []string{"a=1", "1"} {
+		t.Run(value, func(t *testing.T) {
+			wantOutcome(t, processWithResponseSignedOver(t, `"x-note";key="a"`, value),
+				StatusUnverified, ReasonDirectoryUnavailable)
+		})
+	}
+}
+
 // The Element serves the signed directory through a fetch, and a request
 // signed with the key in it is Verified.
 func TestASignedDirectoryIsFetched(t *testing.T) {
