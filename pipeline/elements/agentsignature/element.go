@@ -694,16 +694,22 @@ func (e *Element) loadCards() map[string]*agentCard {
 }
 
 // reportUnsupportedAlgorithm logs a shared secret arriving from an agent,
-// which points at a misconfigured agent, once for each key in warnedReset
-// rather than on every request. The key id is chosen by whoever holds the
-// directory, so the set remembered is bounded.
+// which points at a misconfigured agent, at warning level once for each key in
+// warnedReset and at debug level after that. The key id is chosen by whoever
+// holds the directory, so the set remembered is bounded.
 func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
-	if algorithm != AlgorithmHMACSHA256 ||
-		!e.Logger().Enabled(context.Background(), slog.LevelWarn) ||
-		!e.rememberOnce(&e.sharedSecretsLogged, keyID) {
+	if algorithm != AlgorithmHMACSHA256 {
 		return
 	}
-	e.Logger().Warn(fmt.Sprintf(logSharedSecretAlgorithm, algorithm, loggable(keyID)))
+	level := slog.LevelDebug
+	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
+		e.rememberOnce(&e.sharedSecretsLogged, keyID) {
+		level = slog.LevelWarn
+	}
+	if e.Logger().Enabled(context.Background(), level) {
+		e.Logger().Log(context.Background(), level, fmt.Sprintf(logSharedSecretAlgorithm,
+			algorithm, loggable(keyID)))
+	}
 }
 
 // logDirectoryPending logs the first Timeout for each directory in

@@ -424,3 +424,31 @@ func TestAnAddressIsWarnedOfForEachKindOfDocument(t *testing.T) {
 		}
 	}
 }
+
+// A shared secret under a key id already warned of, or under a new one once
+// maximumLoggedKeys were, is logged at debug level.
+func TestASharedSecretNotWarnedOfIsLoggedAtDebugLevel(t *testing.T) {
+	h := newHarness(t, newFakeTransport(), nil)
+	count := func(level string) int {
+		n := 0
+		for _, line := range strings.Split(h.log.String(), "\n") {
+			if strings.Contains(line, "level="+level) && strings.Contains(line, "shared secret algorithm") {
+				n++
+			}
+		}
+		return n
+	}
+	for i := 0; i < maximumLoggedKeys; i++ {
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, fmt.Sprintf("key%d", i))
+	}
+	if warned, debug := count("WARN"), count("DEBUG"); warned != maximumLoggedKeys || debug != 0 {
+		t.Fatalf("the log has %d warnings and %d debug lines, want %d and none", warned, debug, maximumLoggedKeys)
+	}
+	for i, key := range []string{"key0", "another key"} {
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key)
+		if warned, debug := count("WARN"), count("DEBUG"); warned != maximumLoggedKeys || debug != i+1 {
+			t.Errorf("the log has %d warnings and %d debug lines after %s, want %d and %d",
+				warned, debug, key, maximumLoggedKeys, i+1)
+		}
+	}
+}
