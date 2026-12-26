@@ -126,6 +126,27 @@ func TestEveryLineOfASignatureHeaderIsJoined(t *testing.T) {
 	}
 }
 
+// Where the request target is in absolute form, its authority is the host
+// Evidence, whatever the Host header says, with the port as sent.
+// See https://www.rfc-editor.org/rfc/rfc9112#section-3.2.2
+func TestTheAuthorityOfAnAbsoluteTargetIsTheHost(t *testing.T) {
+	for _, c := range []struct{ name, target, host, want string }{
+		{"the same host", "http://target.example/a?b", "target.example", "target.example"},
+		{"a different host", "http://target.example/a?b", "other.example", "target.example"},
+		{"a different host and a port", "http://target.example:8080/a?b", "other.example", "target.example:8080"},
+		{"the default port", "http://target.example:80/a?b", "other.example", "target.example:80"},
+		{"the same host and port", "http://target.example:8080/a?b", "target.example:8080", "target.example:8080"},
+		{"an empty host", "http://target.example/a?b", "", "target.example"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := sentEvidence(t, "GET "+c.target+" HTTP/1.1", "Host: "+c.host)
+			if got["header.host"] != c.want {
+				t.Errorf("header.host = %q, want %q", got["header.host"], c.want)
+			}
+		})
+	}
+}
+
 // An ordinary request has the Evidence its lines give and no more. The host
 // is the Host header as sent, and any other repeated header has its first
 // line.
