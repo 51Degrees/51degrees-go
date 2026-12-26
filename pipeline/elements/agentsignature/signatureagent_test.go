@@ -138,3 +138,15 @@ func TestAnAgentPortIsHeldToItsRange(t *testing.T) {
 		wantRead(t, "https://signer.example:"+port, want)
 	}
 }
+
+// A port is compared as a number, so a default port written with a zero in
+// front is still the default one, which the key address leaves out.
+func TestAnAgentPortIsReadAsANumber(t *testing.T) {
+	for port, want := range map[string]string{"": "", ":": "", ":443": "", ":0443": "",
+		":8443": ":8443", ":08443": ":8443", ":80": ":80"} {
+		agents, ok := parseSignatureAgents(`a="https://signer.example`+port+`"`, true)
+		if !ok || agents[0].keyURL != "https://signer.example"+want+DirectoryPath {
+			t.Errorf("the port %q resolves to %+v", port, agents)
+		}
+	}
+}

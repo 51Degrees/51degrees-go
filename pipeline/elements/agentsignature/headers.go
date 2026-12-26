@@ -190,7 +190,7 @@ const (
 )
 
 // defaultHTTPSPort is the port an https address names when it names none.
-const defaultHTTPSPort = "443"
+const defaultHTTPSPort = 443
 
 func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	value, ok := item.asString()
@@ -228,7 +228,11 @@ func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	}
 	// A key fetched over plain HTTP proves nothing about the agent, so HTTPS
 	// is required even though the protocol draft allows HTTP.
-	if u.Scheme != "https" || !isURIText(value) || !isAgentHost(u) || !isPort(u.Port()) {
+	if u.Scheme != "https" || !isURIText(value) || !isAgentHost(u) {
+		return signatureAgent{}, false
+	}
+	port, ok := portOf(u)
+	if !ok {
 		return signatureAgent{}, false
 	}
 	if agentType != AgentTypeDirectory {
@@ -247,8 +251,8 @@ func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	if port := u.Port(); port != "" && port != defaultHTTPSPort {
-		host += ":" + port
+	if port != defaultHTTPSPort {
+		host += ":" + strconv.FormatUint(port, 10)
 	}
 	agent.keyURL = "https://" + host + DirectoryPath
 	return agent, true
@@ -301,14 +305,16 @@ func isAgentHost(u *url.URL) bool {
 	return true
 }
 
-// isPort reports whether the port of an address is one, being empty where
-// the address names none and otherwise no more than 65535.
-func isPort(port string) bool {
+// portOf gives the port of an https address as a number, however many zeros
+// it is written with, or the default one where the address names none. It
+// gives false for a port above 65535.
+func portOf(u *url.URL) (uint64, bool) {
+	port := u.Port()
 	if port == "" {
-		return true
+		return defaultHTTPSPort, true
 	}
-	_, err := strconv.ParseUint(port, 10, 16)
-	return err == nil
+	number, err := strconv.ParseUint(port, 10, 16)
+	return number, err == nil
 }
 
 // decodeDataURI gives the content of a data: URI, which must state the key
