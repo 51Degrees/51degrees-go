@@ -331,9 +331,11 @@ func (e *Element) startReachabilityCheck() {
 		ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 		defer cancel()
 		// The check logs its own outcome below, so the fetch logs nothing,
-		// as no request is involved.
+		// as no request is involved, and it leaves the address's warning to
+		// the first request that names it.
 		quiet := *e.fetcher
 		quiet.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		quiet.firstFailure = func(string) bool { return false }
 		entry := quiet.fetch(ctx, checkURL, AgentTypeDirectory)
 		if entry.succeeded() {
 			e.Logger().Info(fmt.Sprintf(logReachabilityGood, checkURL))

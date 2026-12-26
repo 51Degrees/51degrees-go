@@ -188,3 +188,32 @@ func TestAFailureAtALevelThatIsOffIsNotFormatted(t *testing.T) {
 		t.Errorf("a failure that is not logged makes %v allocations, want none", got)
 	}
 }
+
+// The reachability check logs its own outcome, so an address it could not
+// read is still warned of when a request names it.
+func TestTheReachabilityCheckUsesNoWarning(t *testing.T) {
+	// The check logs from a goroutine of its own, so the test reads the log
+	// under the writer's lock.
+	log := &lockedWriter{w: &strings.Builder{}}
+	read := func() string {
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		return log.w.String()
+	}
+	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
+		return b.SetReachabilityCheckURL(testDirectoryURL).SetLogger(
+			slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(read(), "could NOT reach") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(read(), "could NOT reach") {
+		t.Fatalf("the check logged no outcome. The log is:\n%s", read())
+	}
+	wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
+		StatusUnverified, ReasonDirectoryUnavailable)
+	if got := failureLines(read(), "WARN"); got != 1 {
+		t.Errorf("the log has %d warnings, want 1. The log is:\n%s", got, read())
+	}
+}
