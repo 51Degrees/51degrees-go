@@ -335,6 +335,12 @@ func decodeDataURI(value string) ([]byte, bool) {
 		!strings.EqualFold(metadata[:len(DirectoryMediaType)], DirectoryMediaType) {
 		return nil, false
 	}
+	// RFC 2397 has the media type end at the comma, or at the ';' before a
+	// parameter, so a longer type or a space after it is another type.
+	// See https://www.rfc-editor.org/rfc/rfc2397.html#section-3
+	if rest := metadata[len(DirectoryMediaType):]; rest != "" && rest[0] != ';' {
+		return nil, false
+	}
 	if isBase64 {
 		return decodeStandard(payload)
 	}

@@ -150,3 +150,19 @@ func TestAnAgentPortIsReadAsANumber(t *testing.T) {
 		}
 	}
 }
+
+// A data: URI states the directory media type exactly, with nothing after it
+// but parameters.
+// See https://www.rfc-editor.org/rfc/rfc2397.html#section-3
+func TestADataURIStatesTheDirectoryMediaType(t *testing.T) {
+	for after, want := range map[string]bool{
+		",a": true, ";base64,YQ==": true, ";charset=utf-8,a": true, ";charset=utf-8;base64,YQ==": true,
+		"x,a": false, "x;base64,YQ==": false, " ,a": false, " ;base64,YQ==": false,
+		" ;charset=utf-8,a": false, "-x,a": false,
+	} {
+		header := `a="data:` + DirectoryMediaType + after + `"`
+		if _, ok := parseSignatureAgents(header, true); ok != want {
+			t.Errorf("%s is read %v, want %v", header, ok, want)
+		}
+	}
+}
