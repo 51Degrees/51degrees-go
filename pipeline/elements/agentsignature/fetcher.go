@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // userAgentProduct names the product in the User-Agent of every fetch.
@@ -68,6 +69,10 @@ type fetcher struct {
 	clock            func() time.Time
 	userAgent        string
 	maxResponseBytes int
+	// firstFailure reports whether a failure of the address is the first one
+	// to be logged as a warning. It gives false once it has remembered as
+	// many addresses as it may.
+	firstFailure func(address string) bool
 }
 
 // fetch fetches the keys at rawURL for a member of type agentType, within
@@ -97,7 +102,7 @@ func (f *fetcher) readInline(value string, content []byte) *directoryEntry {
 func (f *fetcher) fetchCard(ctx context.Context, cardURL string) *agentCard {
 	response, err := f.send(ctx, cardURL, JSONMediaType)
 	if err != nil {
-		f.logCard(cardURL, err.Error())
+		f.logCard(cardURL, loggable(err.Error()))
 		return nil
 	}
 	defer response.Body.Close()
@@ -133,7 +138,7 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 	}
 	response, err := f.send(ctx, registryURL, RegistryMediaType)
 	if err != nil {
-		f.logRegistry(registryURL, err.Error())
+		f.logRegistry(registryURL, loggable(err.Error()))
 		return nil
 	}
 	defer response.Body.Close()
@@ -171,7 +176,7 @@ func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directo
 func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, card *agentCard) *directoryEntry {
 	response, err := f.send(ctx, rawURL, DirectoryMediaType)
 	if err != nil {
-		return f.failed(rawURL, err.Error())
+		return f.failed(rawURL, loggable(err.Error()))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -188,7 +193,7 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		if !hasType {
 			shown = "absent"
 		}
-		return f.failed(rawURL, fmt.Sprintf("the media type was '%s'", shown))
+		return f.failed(rawURL, fmt.Sprintf("the media type was '%s'", loggable(shown)))
 	}
 	body, ok := f.readBody(response)
 	if !ok {
@@ -223,6 +228,12 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 	if errors.Is(err, errRefusedAddress) {
 		return nil, errRefusedAddress
 	}
+	// The client's error starts with the whole address, which each line
+	// about a failed fetch already gives, so only what follows is kept.
+	var failure *url.Error
+	if errors.As(err, &failure) {
+		err = failure.Err
+	}
 	return response, err
 }
 
@@ -242,12 +253,55 @@ func (f *fetcher) readBody(response *http.Response) ([]byte, bool) {
 }
 
 func (f *fetcher) failed(rawURL, reason string) *directoryEntry {
-	f.logger.Warn(fmt.Sprintf(logDirectoryFetchFailed, rawURL, reason))
+	f.logFailure(logDirectoryFetchFailed, rawURL, reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
 }
 
 func (f *fetcher) logCard(rawURL, reason string) {
-	f.logger.Warn(fmt.Sprintf(logCardFetchFailed, rawURL, reason))
+	f.logFailure(logCardFetchFailed, rawURL, reason)
+}
+
+// logFailure logs the first failure of each address at warning level, for as
+// many addresses as may be remembered, and every other one at debug level. The
+// address can come from a request or a response, so it is written by loggable,
+// as each caller writes such text in the reason.
+func (f *fetcher) logFailure(format, rawURL, reason string) {
+	address := loggable(rawURL)
+	message := fmt.Sprintf(format, address, reason)
+	if f.logger.Enabled(context.Background(), slog.LevelWarn) && f.firstFailure(address) {
+		f.logger.Warn(message)
+		return
+	}
+	f.logger.Debug(message)
+}
+
+// loggable gives text as a log line holds it. A character that does not
+// print is written as an escape, and so is the quote mark the line puts around
+// the text. A backslash is written as two, so an escape and the same
+// characters sent as text read apart. No more than
+// maximumLoggedCharacters are kept, with "..." after them where there were
+// more.
+func loggable(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r != '\'' && unicode.IsPrint(r):
+			b.WriteRune(r)
+		case r < 0x100:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r < 0x10000:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08x`, r)
+		}
+	}
+	written := []rune(b.String())
+	if len(written) <= maximumLoggedCharacters {
+		return b.String()
+	}
+	return string(written[:maximumLoggedCharacters]) + "..."
 }
 
 func (f *fetcher) logRegistry(rawURL, reason string) {

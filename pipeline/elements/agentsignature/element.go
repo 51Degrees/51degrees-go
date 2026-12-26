@@ -115,6 +115,7 @@ type Element struct {
 	loggedMu            sync.Mutex
 	sharedSecretsLogged map[string]struct{}
 	pendingLogged       map[string]struct{}
+	failuresLogged      map[string]struct{}
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -143,6 +144,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		settings:            s,
 		sharedSecretsLogged: map[string]struct{}{},
 		pendingLogged:       map[string]struct{}{},
+		failuresLogged:      map[string]struct{}{},
 		closed:              make(chan struct{}),
 	}
 	e.client = s.client
@@ -177,6 +179,9 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
+		firstFailure: func(address string) bool {
+			return e.rememberOnce(e.failuresLogged, address)
+		},
 	}
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
