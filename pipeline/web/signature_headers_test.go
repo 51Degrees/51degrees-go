@@ -178,7 +178,7 @@ func TestTheEndsOfALineAreTrimmedOverHTTP2(t *testing.T) {
 }
 
 // Where the request target is in absolute form, its authority is the host
-// Evidence,whatever the Host header says, with the port as sent.
+// Evidence, whatever the Host header says, with the port as sent.
 // See https://www.rfc-editor.org/rfc/rfc9112#section-3.2.2
 func TestTheAuthorityOfAnAbsoluteTargetIsTheHost(t *testing.T) {
 	for _, c := range []struct{ name, target, host, want string }{
