@@ -413,6 +413,7 @@ func TestAnEmptySignatureHeaderIsReadAsNotSent(t *testing.T) {
 				{"Signature a comma, Signature-Input empty", "," + empty, empty, StatusInvalid},
 				{"Signature a comma, no Signature-Input", "," + empty, notSent, StatusInvalid},
 				{"both a comma", "," + empty, "," + empty, StatusInvalid},
+				{"both two empty lines", ", " + empty, ", " + empty, StatusInvalid},
 			} {
 				t.Run(fmt.Sprintf("%s/%q/%s", prefix, empty, c.name), func(t *testing.T) {
 					evidence := merged(plain(), good.evidence(prefix))

@@ -118,6 +118,7 @@ func TestEveryLineOfASignatureHeaderIsJoined(t *testing.T) {
 			{"empty first", []string{"", "a=1"}, ", a=1"},
 			{"empty middle", []string{"a=1", "", "b=2"}, "a=1, , b=2"},
 			{"empty last", []string{"a=1", ""}, "a=1, "},
+			{"two empty lines", []string{"", ""}, ", "},
 			{"one line", []string{"a=1"}, "a=1"},
 			{"one empty line", []string{""}, ""},
 		} {
@@ -151,6 +152,7 @@ func TestTheEndsOfALineAreTrimmedOverHTTP2(t *testing.T) {
 			{[]string{"a=1 ", "\t b=2\t"}, "a=1, b=2"},
 			{[]string{" a=\"b  c\" \t"}, "a=\"b  c\""},
 			{[]string{"a=1", " \t"}, "a=1, "},
+			{[]string{" ", "\t"}, ", "},
 		} {
 			request, err := http.NewRequest(http.MethodGet, server.URL, nil)
 			if err != nil {

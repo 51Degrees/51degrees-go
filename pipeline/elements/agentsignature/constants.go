@@ -107,8 +107,9 @@ const (
 
 // The statuses AgentSignature gives.
 const (
-	// StatusAbsent is given where the request carried no signature headers,
-	// which is the ordinary case and never evidence against the request.
+	// StatusAbsent is given where the request carried no signature headers, or
+	// only empty ones, which is the ordinary case and never evidence against
+	// the request.
 	StatusAbsent = "Absent"
 	// StatusInvalid is given where the request carried a signature and the
 	// signature, or one of the headers carrying it, is wrong.
@@ -127,7 +128,8 @@ const (
 
 // The reason codes AgentSignatureReason gives.
 const (
-	// ReasonNoSignature: neither Signature nor Signature-Input was present.
+	// ReasonNoSignature: neither Signature nor Signature-Input was present,
+	// or each was empty.
 	ReasonNoSignature = "NoSignature"
 	// ReasonMalformed: one of the two headers was present without the
 	// other, one of the three headers could not be read, or a signature
