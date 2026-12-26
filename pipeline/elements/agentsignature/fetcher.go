@@ -37,6 +37,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // userAgentProduct names the product in the User-Agent of every fetch.
@@ -266,42 +267,49 @@ func (f *fetcher) logCard(rawURL, reason string) {
 // address can come from a request or a response, so it is written by loggable,
 // as each caller writes such text in the reason.
 func (f *fetcher) logFailure(format, rawURL, reason string) {
-	address := loggable(rawURL)
-	message := fmt.Sprintf(format, address, reason)
-	if f.logger.Enabled(context.Background(), slog.LevelWarn) && f.firstFailure(address) {
-		f.logger.Warn(message)
+	ctx := context.Background()
+	warn := f.logger.Enabled(ctx, slog.LevelWarn)
+	debug := f.logger.Enabled(ctx, slog.LevelDebug)
+	if !warn && !debug {
 		return
 	}
-	f.logger.Debug(message)
+	address := loggable(rawURL)
+	if warn && f.firstFailure(address) {
+		f.logger.Warn(fmt.Sprintf(format, address, reason))
+	} else if debug {
+		f.logger.Debug(fmt.Sprintf(format, address, reason))
+	}
 }
 
 // loggable gives text as a log line holds it. A character that does not
 // print is written as an escape, and so is the quote mark the line puts around
 // the text. A backslash is written as two, so an escape and the same
-// characters sent as text read apart. No more than
-// maximumLoggedCharacters are kept, with "..." after them where there were
-// more.
+// characters sent as text read apart. The text is written one character at a
+// time, and ends with "..." before the first one that would pass
+// maximumLoggedCharacters, so an escape is never cut.
 func loggable(text string) string {
 	var b strings.Builder
+	length := 0
 	for _, r := range text {
+		written := string(r)
 		switch {
 		case r == '\\':
-			b.WriteString(`\\`)
+			written = `\\`
 		case r != '\'' && unicode.IsPrint(r):
-			b.WriteRune(r)
 		case r < 0x100:
-			fmt.Fprintf(&b, `\x%02x`, r)
+			written = fmt.Sprintf(`\x%02x`, r)
 		case r < 0x10000:
-			fmt.Fprintf(&b, `\u%04x`, r)
+			written = fmt.Sprintf(`\u%04x`, r)
 		default:
-			fmt.Fprintf(&b, `\U%08x`, r)
+			written = fmt.Sprintf(`\U%08x`, r)
 		}
+		length += utf8.RuneCountInString(written)
+		if length > maximumLoggedCharacters {
+			return b.String() + "..."
+		}
+		b.WriteString(written)
 	}
-	written := []rune(b.String())
-	if len(written) <= maximumLoggedCharacters {
-		return b.String()
-	}
-	return string(written[:maximumLoggedCharacters]) + "..."
+	return b.String()
 }
 
 func (f *fetcher) logRegistry(rawURL, reason string) {
@@ -309,7 +317,7 @@ func (f *fetcher) logRegistry(rawURL, reason string) {
 }
 
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {
-	if d.inMilliseconds {
+	if d.inMilliseconds && f.logger.Enabled(context.Background(), slog.LevelDebug) {
 		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, loggable(rawURL)))
 	}
 }

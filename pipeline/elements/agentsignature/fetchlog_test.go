@@ -25,6 +25,8 @@ package agentsignature
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -154,5 +156,35 @@ func TestTheTextOfEveryOtherLineIsCleanedAndCut(t *testing.T) {
 				t.Errorf("no line at %s has %s. The log is:\n%s", c.level, want, h.log)
 			})
 		}
+	}
+}
+
+// An escape is written whole or not at all, so the text ends before one that
+// would pass maximumLoggedCharacters.
+func TestAnEscapeIsNeverCut(t *testing.T) {
+	letters := strings.Repeat("a", maximumLoggedCharacters-1)
+	for _, c := range [][2]string{
+		{letters + "\n", letters + "..."},
+		{letters + "\\", letters + "..."},
+		{letters + "\nb", letters + "..."},
+		{letters + "b", letters + "b"},
+		{letters + "bc", letters + "b..."},
+		{letters[:maximumLoggedCharacters-4] + "\n", letters[:maximumLoggedCharacters-4] + `\x0a`},
+	} {
+		if got := loggable(c[0]); got != c[1] {
+			t.Errorf("%q is logged as %q, want %q", c[0], got, c[1])
+		}
+	}
+}
+
+// Nothing is written out for a line whose level is off.
+func TestAFailureAtALevelThatIsOffIsNotFormatted(t *testing.T) {
+	f := &fetcher{logger: slog.New(slog.NewTextHandler(io.Discard,
+		&slog.HandlerOptions{Level: slog.LevelError}))}
+	address := "https://a.test/" + strings.Repeat("'", 500)
+	if got := testing.AllocsPerRun(10, func() {
+		f.logFailure(logDirectoryFetchFailed, address, "the request was redirected")
+	}); got != 0 {
+		t.Errorf("a failure that is not logged makes %v allocations, want none", got)
 	}
 }

@@ -703,13 +703,15 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 // every later one at debug level, so a popular agent's slow directory does
 // not drown the log.
 func (e *Element) logDirectoryPending(keyURL string) {
-	message := fmt.Sprintf(logDirectoryPending, loggable(keyURL), e.settings.waitBudget.Milliseconds())
+	level := slog.LevelDebug
 	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
 		e.rememberOnce(e.pendingLogged, keyURL) {
-		e.Logger().Warn(message)
-		return
+		level = slog.LevelWarn
 	}
-	e.Logger().Debug(message)
+	if e.Logger().Enabled(context.Background(), level) {
+		e.Logger().Log(context.Background(), level, fmt.Sprintf(logDirectoryPending,
+			loggable(keyURL), e.settings.waitBudget.Milliseconds()))
+	}
 }
 
 // rememberOnce adds key to set, giving true the first time and false
