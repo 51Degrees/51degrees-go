@@ -737,32 +737,45 @@ func TestARegistryStillBeingReadChangesNoSignatureStatus(t *testing.T) {
 	}
 }
 
-// The registries share one fetch timeout. When it runs out, the cards left
-// unread are counted in the warning that ends their registry's read, and each
-// registry left unread is logged.
-func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
-	registryURL := "https://cards.test/registry.txt"
-	laterURL := "https://cards.test/later.txt"
+// Each registry and each card has a fetch timeout of its own. A registry and a
+// card that use theirs up are logged, and the card and the registry after them
+// are read.
+func TestASlowRegistryOrCardLeavesTheNextToBeRead(t *testing.T) {
+	const slowURL = "https://cards.test/slow.txt"
+	const registryURL = "https://cards.test/registry.txt"
+	const laterURL = "https://cards.test/later.txt"
+	const slow, next, last = "https://cards.test/slow.json", "https://cards.test/next.json", "https://cards.test/last.json"
 	hold := make(chan struct{})
 	defer close(hold)
 	h := newHarness(t, newFakeTransport().
 		with(testDirectoryURL, directoryResponse(testDirectory(""))).
+		with(slowURL, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType, hold: hold}).
 		with(registryURL, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType,
-			body: "https://cards.test/slow.json\nhttps://cards.test/next.json\n"}).
-		with("https://cards.test/slow.json", &fakeResponse{status: http.StatusOK,
-			contentType: JSONMediaType, hold: hold}), func(b *Builder) *Builder {
-		return b.SetRegistry(registryURL).SetRegistry(laterURL).
-			SetFetchTimeout(200 * time.Millisecond)
+			body: slow + "\n" + next + "\n"}).
+		with(laterURL, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType, body: last}).
+		with(slow, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType, hold: hold}).
+		with(next, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testCard(next, "https://next.test/keys")}).
+		with(last, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testCard(last, "https://last.test/keys")}), func(b *Builder) *Builder {
+		return b.SetRegistry(slowURL).SetRegistry(registryURL).SetRegistry(laterURL).
+			SetFetchTimeout(time.Second)
 	})
 	h.process(t, newSigner().signRequest().evidence("header"))
 	select {
 	case <-h.element.cards.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the registries were still being read after 5 seconds")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the registries were still being read after 30 seconds")
+	}
+	for _, keys := range []string{"https://next.test/keys", "https://last.test/keys"} {
+		if h.element.cards.cards[keys] == nil {
+			t.Errorf("the card with the keys at %s was not read. The log is:\n%s", keys, h.log)
+		}
 	}
 	for _, want := range []string{
-		"2 of the 2 agent cards in the registry at '" + registryURL + "' could not be read.",
-		"'" + laterURL + "' could not be read because the fetch timeout ran out before it was read",
+		"The agent card registry at '" + slowURL + "' could not be read because",
+		"The agent card at '" + slow + "' could not be read because",
+		"1 of the 2 agent cards in the registry at '" + registryURL + "' could not be read.",
 	} {
 		if !strings.Contains(h.log.String(), want) {
 			t.Errorf("the log has no %q. The log is:\n%s", want, h.log)

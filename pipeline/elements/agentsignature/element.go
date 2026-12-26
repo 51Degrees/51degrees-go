@@ -686,31 +686,26 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 }
 
 // loadCards reads every configured registry and the cards it lists, one after
-// another, all within one fetch timeout. Where the timeout runs out, each
-// registry left unread is logged. A registry that was read has one warning
-// that gives how many of its cards could not be, if any, with the cards left
-// when the timeout ran out among them. Once the Element is closed these lines
-// are at debug level, and a registry left unread says that it was closed.
+// another, each within a fetch timeout of its own, so one that fails leaves
+// the ones after it to be read. A registry that was read has one warning that
+// gives how many of its cards could not be, if any. Closing the Element ends
+// the read. These lines are then at debug level, and a registry left unread
+// says that the Element was closed.
 func (e *Element) loadCards() map[string]*agentCard {
-	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
-	defer cancel()
+	stop := e.cache.stop
 	cards := map[string]*agentCard{}
 	for _, registry := range e.settings.registries {
-		if ctx.Err() != nil {
-			reason := "the fetch timeout ran out before it was read"
-			if e.isClosed() {
-				reason = "the element was closed before it was read"
-			}
-			e.registryFetcher.logRegistry(registry, reason)
+		if stop.Err() != nil {
+			e.registryFetcher.logRegistry(registry, "the element was closed before it was read")
 			continue
 		}
-		listed := e.registryFetcher.fetchRegistry(ctx, registry)
+		listed := e.readRegistry(registry)
 		notRead := len(listed)
 		for _, cardURL := range listed {
-			if ctx.Err() != nil {
+			if stop.Err() != nil {
 				break
 			}
-			card, _ := e.registryFetcher.fetchCard(ctx, cardURL)
+			card := e.readCard(cardURL)
 			if card == nil {
 				continue
 			}
@@ -724,6 +719,21 @@ func (e *Element) loadCards() map[string]*agentCard {
 		}
 	}
 	return cards
+}
+
+// readRegistry gives the cards a registry lists, within one fetch timeout.
+func (e *Element) readRegistry(registryURL string) []string {
+	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
+	defer cancel()
+	return e.registryFetcher.fetchRegistry(ctx, registryURL)
+}
+
+// readCard gives a card a registry lists, or nil, within one fetch timeout.
+func (e *Element) readCard(cardURL string) *agentCard {
+	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
+	defer cancel()
+	card, _ := e.registryFetcher.fetchCard(ctx, cardURL)
+	return card
 }
 
 // reportUnsupportedAlgorithm logs a shared secret arriving from an agent,
