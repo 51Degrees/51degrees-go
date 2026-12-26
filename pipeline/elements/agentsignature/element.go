@@ -191,6 +191,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
+		closed:           e.closed,
 		firstFailure: func(key string) bool {
 			return e.rememberOnce(&e.failuresLogged, key)
 		},
@@ -695,7 +696,11 @@ func (e *Element) loadCards() map[string]*agentCard {
 	cards := map[string]*agentCard{}
 	for _, registry := range e.settings.registries {
 		if ctx.Err() != nil {
-			e.registryFetcher.logRegistry(registry, "the fetch timeout ran out before it was read")
+			reason := "the fetch timeout ran out before it was read"
+			if e.isClosed() {
+				reason = "the element was closed before it was read"
+			}
+			e.registryFetcher.logRegistry(registry, reason)
 			continue
 		}
 		listed := e.registryFetcher.fetchRegistry(ctx, registry)
