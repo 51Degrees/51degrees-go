@@ -1235,3 +1235,24 @@ func TestAHostOfOnlyWhiteSpaceIsUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// The components are taken in the order written. One that cannot be rebuilt
+// decides before the length of the base is looked at for it, even where the
+// @signature-params line alone passes the limit, and the length decides
+// before any component after the one that passes it.
+func TestAComponentIsRebuiltBeforeTheLengthIsChecked(t *testing.T) {
+	h := withTestKey(t)
+	for _, c := range []struct{ name, first, reason string }{
+		{"unavailable first", `("x-none" "@authority"`, ReasonComponentUnavailable},
+		{"unavailable second", `("@authority" "x-none"`, ReasonBaseTooLarge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSigner()
+			s.nonce = ptr(strings.Repeat("a", maximumSignatureBaseBytes))
+			evidence := s.signRequest().evidence("header")
+			evidence["header.signature-input"] = strings.Replace(
+				evidence["header.signature-input"].(string), `("@authority"`, c.first, 1)
+			wantOutcome(t, h.process(t, evidence), StatusUnverified, c.reason)
+		})
+	}
+}

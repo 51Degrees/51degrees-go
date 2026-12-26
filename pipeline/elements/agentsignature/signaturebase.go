@@ -106,7 +106,8 @@ func lowerASCII(text string) string {
 // signature before any value is read, as RFC 9421 section 2.1 says "each
 // component identifier MUST occur only once". The length of the base is then
 // added up as each value is read, and nothing is built where it would pass
-// maximumSignatureBaseBytes.
+// maximumSignatureBaseBytes. The components are taken in order, and one that
+// cannot be rebuilt decides before the length is looked at for it.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
 // and https://www.rfc-editor.org/rfc/rfc9421.html#section-2.5
 func buildSignatureBase(components []sfItem, params string, r componentResolver) (string, baseStatus) {
@@ -131,9 +132,6 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 	}
 	paramsLine := `"` + signatureParamsName + `": ` + params
 	size := len(paramsLine)
-	if size > maximumSignatureBaseBytes {
-		return "", baseTooLarge
-	}
 	values := make([]string, len(components))
 	for i, component := range components {
 		name, _ := component.asString()
@@ -148,6 +146,10 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 			return "", baseTooLarge
 		}
 		values[i] = value
+	}
+	// With no component, the @signature-params line is the whole base.
+	if size > maximumSignatureBaseBytes {
+		return "", baseTooLarge
 	}
 	var b strings.Builder
 	b.Grow(size)
