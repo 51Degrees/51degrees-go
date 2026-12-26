@@ -1,4 +1,4 @@
-# 51Degrees IP Intelligence API
+# 51Degrees IP Intelligence for Go
 
 ![51Degrees](https://raw.githubusercontent.com/51Degrees/51degrees-go/main/.github/images/logo-160.png "Data rewards the curious") **IP Intelligence in GO**
 
