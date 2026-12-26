@@ -917,6 +917,30 @@ func TestAClientThatIgnoresTheTimeLimitIsWarnedOfAtTheLimit(t *testing.T) {
 	}
 }
 
+// While a client that ignores the time limit is still running, a request before
+// the limit is a Timeout, and one after it reports the failed fetch.
+func TestARequestAfterTheTimeLimitReportsTheFailureOfAClientStillRunning(t *testing.T) {
+	log, released := &lineLog{}, make(chan struct{})
+	defer close(released)
+	client := stuckTransport{newFakeTransport(), testDirectoryURL, false, released}
+	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
+		return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
+			SetWaitBudget(20 * time.Millisecond).SetFetchTimeout(500 * time.Millisecond)
+	})
+	wantOutcome(t, h.process(t, signedEvidence()), StatusTimeout, ReasonDirectoryPending)
+	const failed = "'" + testDirectoryURL + "' could not be read because context deadline exceeded"
+	for i := 0; len(log.with(failed)) == 0 && i < 600; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	wantOutcome(t, h.process(t, signedEvidence()), StatusUnverified, ReasonDirectoryUnavailable)
+	if lines := log.with(failed); len(lines) != 1 || !strings.HasPrefix(lines[0], "WARN ") {
+		t.Errorf("the lines of the failed fetch are %q, want one warning", lines)
+	}
+	if got := h.element.cache.fetches.Load(); got != 1 {
+		t.Errorf("%d fetches started, want 1", got)
+	}
+}
+
 // A registry card whose client ignores the time limit has its warning at the
 // limit, and the read of the registry ends then.
 func TestARegistryCardWhoseClientIgnoresTheTimeLimitEndsTheRead(t *testing.T) {
