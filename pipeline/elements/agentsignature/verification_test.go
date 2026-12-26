@@ -1217,3 +1217,21 @@ func TestARepeatedComponentThatIsNotAStringIsMalformed(t *testing.T) {
 		})
 	}
 }
+
+// A Host header holding only white space names no host, so neither
+// "@authority" nor "@target-uri" can be rebuilt.
+func TestAHostOfOnlyWhiteSpaceIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, host := range []string{"", " ", " \t "} {
+		for _, c := range [][2]string{{`"@authority"`, ""}, {`"@target-uri"`, "https:///p"}} {
+			t.Run(fmt.Sprintf("%s from %q", c[0], host), func(t *testing.T) {
+				s := newSigner()
+				s.coverAuthority = false
+				s.extra = [][2]string{c}
+				evidence := merged(s.signRequest().evidence("header"), map[string]any{
+					"header.host": host, "server.request-path": "/p", "server.request-query": ""})
+				wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+			})
+		}
+	}
+}

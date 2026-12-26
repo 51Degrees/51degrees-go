@@ -172,10 +172,10 @@ func trimFieldSpace(value string) string { return strings.Trim(value, " \t") }
 // only a port after the closing bracket is removed.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.2.3
 func buildAuthority(host, scheme string) (string, bool) {
-	if host == "" {
+	authority := lowerASCII(trimFieldSpace(host))
+	if authority == "" {
 		return "", false
 	}
-	authority := lowerASCII(trimFieldSpace(host))
 	defaultPort := ":443"
 	if scheme == "http" {
 		defaultPort = ":80"
