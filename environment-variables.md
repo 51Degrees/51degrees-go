@@ -25,7 +25,7 @@ The Device Detection and IP Intelligence modules compile their C code with `-Wal
 
 ## Names the tests read
 
-The test of the IP Intelligence cloud example runs it with `_51DEGREES_RESOURCE_KEY` set to `_51DEGREES_RESOURCE_KEY_BESPOKE`, and requires the values that key gives for a known address. It is skipped when the key is not set. `.github/workflows/cloud-ip-intelligence.yml` sets the key and fails when the test is skipped.
+The test of the IP Intelligence cloud example runs it with `_51DEGREES_RESOURCE_KEY` set to `_51DEGREES_RESOURCE_KEY_BESPOKE`, and requires the values that key gives for a known address. It is skipped when the key is not set. `.github/workflows/cloud-ip-intelligence.yml` sets the key and fails when the test is skipped. The test of the Device Detection cloud TAC lookup example runs it with `_51DEGREES_RESOURCE_KEY_BESPOKE`, and requires at least one device for each TAC. It is skipped when the key is not set. `.github/workflows/cloud-tac-lookup.yml` sets the key and fails when the test is skipped.
 
 | Name | Holds |
 | --- | --- |
