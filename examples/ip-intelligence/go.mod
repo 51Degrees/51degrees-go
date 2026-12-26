@@ -6,8 +6,8 @@ module github.com/51Degrees/51degrees-go/examples/ip-intelligence
 go 1.22
 
 require (
-	github.com/51Degrees/51degrees-go/ip-intelligence/v4 v4.6.2
-	github.com/51Degrees/51degrees-go/pipeline/v4 v4.6.2
+	github.com/51Degrees/51degrees-go/ip-intelligence/v4 v4.6.3
+	github.com/51Degrees/51degrees-go/pipeline/v4 v4.6.3
 	github.com/goccy/go-yaml v1.19.2
 )
 
