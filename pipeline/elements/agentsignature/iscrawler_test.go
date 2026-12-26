@@ -371,6 +371,115 @@ func TestAnUnreadableSignatureAgentIsACrawler(t *testing.T) {
 	}
 }
 
+// wantSameData fails t unless every Property of got has the value, or the
+// message of no value, that it has in want.
+func wantSameData(t *testing.T, got, want core.FlowData) {
+	t.Helper()
+	g, err := core.Get[*Data](got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := core.Get[*Data](want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := g.AsMap()
+	for name, value := range w.AsMap() {
+		if values[name] != value {
+			t.Errorf("%s is %v, want %v", name, values[name], value)
+		}
+	}
+}
+
+// A Signature or a Signature-Input whose whole value is empty, once the
+// spaces and tabs at its ends are taken off, is read as if it was not sent,
+// under the header keys and under the query keys where they are trusted. Two
+// empty lines are a comma, which is not empty.
+// See https://www.rfc-editor.org/rfc/rfc9651#section-3.2
+func TestAnEmptySignatureHeaderIsReadAsNotSent(t *testing.T) {
+	good := newSigner().signRequest()
+	const notSent = "not sent"
+	for _, prefix := range []string{"header", "query"} {
+		f := newCrawlerFixture(t, verified, fixtureOptions{trustForwarded: prefix == "query"})
+		unsigned := f.process(t, plain())
+		for _, empty := range []string{"", " \t"} {
+			for _, c := range []struct{ name, signature, input, status string }{
+				{"both empty", empty, empty, StatusAbsent},
+				{"Signature empty, no Signature-Input", empty, notSent, StatusAbsent},
+				{"no Signature, Signature-Input empty", notSent, empty, StatusAbsent},
+				{"Signature empty, Signature-Input good", empty, good.input, StatusInvalid},
+				{"Signature good, Signature-Input empty", good.signature, empty, StatusInvalid},
+				{"Signature a comma, Signature-Input good", "," + empty, good.input, StatusInvalid},
+				{"Signature a comma, Signature-Input empty", "," + empty, empty, StatusInvalid},
+				{"Signature a comma, no Signature-Input", "," + empty, notSent, StatusInvalid},
+				{"both a comma", "," + empty, "," + empty, StatusInvalid},
+				{"both two empty lines", ", " + empty, ", " + empty, StatusInvalid},
+			} {
+				t.Run(fmt.Sprintf("%s/%q/%s", prefix, empty, c.name), func(t *testing.T) {
+					evidence := merged(plain(), good.evidence(prefix))
+					for name, value := range map[string]string{".signature": c.signature, ".signature-input": c.input} {
+						evidence[prefix+name] = value
+						if value == notSent {
+							delete(evidence, prefix+name)
+						}
+					}
+					fd := f.process(t, evidence)
+					d, err := core.Get[*Data](fd)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if c.status == StatusAbsent {
+						wantOutcome(t, d, StatusAbsent, ReasonNoSignature)
+						wantSameData(t, fd, unsigned)
+					} else {
+						wantOutcome(t, d, StatusInvalid, ReasonMalformed)
+					}
+					wantUnchanged(t, fd)
+				})
+			}
+		}
+	}
+}
+
+// An empty Signature-Agent gives what a request without one gives.
+func TestAnEmptySignatureAgentIsReadAsNotSent(t *testing.T) {
+	for _, prefix := range []string{"header", "query"} {
+		f := newCrawlerFixture(t, verified, fixtureOptions{trustForwarded: prefix == "query"})
+		evidence := merged(plain(), newSigner().signRequest().evidence(prefix))
+		delete(evidence, prefix+".signature-agent")
+		without := f.process(t, evidence)
+		for _, empty := range []string{"", " \t"} {
+			evidence[prefix+".signature-agent"] = empty
+			fd := f.process(t, evidence)
+			d, err := core.Get[*Data](fd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOutcome(t, d, StatusUnverified, ReasonNoAgent)
+			wantSameData(t, fd, without)
+			if got := isCrawler(t, fd); got != "true" {
+				t.Errorf("IsCrawler is %s, want true", got)
+			}
+		}
+	}
+}
+
+// Where forwarded Evidence is trusted, empty query keys leave the request to
+// the header keys, and one query key that is not empty does not.
+func TestEmptyQueryKeysLeaveTheHeaderKeys(t *testing.T) {
+	f := newCrawlerFixture(t, verified, fixtureOptions{trustForwarded: true})
+	good := newSigner().signRequest()
+	for _, empty := range []string{"", " \t"} {
+		for input, want := range map[string]string{empty: StatusVerified, good.input: StatusInvalid} {
+			fd := f.process(t, merged(signedRequest(newSigner()), map[string]any{
+				"query.signature": empty, "query.signature-input": input}))
+			if got := statusOf(t, fd); got != want {
+				t.Errorf("query.signature-input %q: the request is %s, want %s", input, got, want)
+			}
+		}
+	}
+}
+
 // Where forwarded Evidence is trusted, a signature under the query keys is a
 // crawler's.
 func TestAForwardedSignatureIsACrawler(t *testing.T) {

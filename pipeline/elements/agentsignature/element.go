@@ -380,8 +380,8 @@ func withoutPanic(call func()) {
 func (e *Element) Process(fd core.FlowData) error {
 	evidence := fd.Evidence()
 	src := e.findSource(evidence)
-	signature, hasSignature := evidenceText(evidence, src.signature)
-	input, hasInput := evidenceText(evidence, src.input)
+	signature, hasSignature := signatureText(evidence, src.signature)
+	input, hasInput := signatureText(evidence, src.input)
 	data := fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return newData() })
 	// Nearly every request has no signature at all, so that case is answered
 	// before anything is parsed, from values that never change.
@@ -422,14 +422,26 @@ func setIsCrawler(fd core.FlowData) {
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L124-L156
 func (e *Element) findSource(evidence core.Evidence) *source {
 	if e.settings.trustForwardedEvidence {
-		if _, ok := evidenceText(evidence, querySource.signature); ok {
+		if _, ok := signatureText(evidence, querySource.signature); ok {
 			return querySource
 		}
-		if _, ok := evidenceText(evidence, querySource.input); ok {
+		if _, ok := signatureText(evidence, querySource.input); ok {
 			return querySource
 		}
 	}
 	return headerSource
+}
+
+// signatureText gives the value of a signature header as text, and false
+// where it is absent. A value of nothing but spaces and tabs is absent too,
+// because a structured field with no members is not sent at all.
+// See https://www.rfc-editor.org/rfc/rfc9651#section-3.2
+func signatureText(evidence core.Evidence, key string) (string, bool) {
+	text, ok := evidenceText(evidence, key)
+	if !ok || strings.Trim(text, " \t") == "" {
+		return "", false
+	}
+	return text, true
 }
 
 // evidenceText gives an Evidence value as text, and false where it is absent.
@@ -469,7 +481,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 	}
 	var agents []signatureAgent
-	if header, ok := evidenceText(evidence, src.agent); ok {
+	if header, ok := signatureText(evidence, src.agent); ok {
 		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
 			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
