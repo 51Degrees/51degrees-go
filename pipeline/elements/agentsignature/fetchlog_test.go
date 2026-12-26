@@ -971,6 +971,43 @@ func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	panic("the client failed")
 }
 
+// A client that panics on a key directory, an agent card, or the keys a card
+// names has one warning with that address, and the request is answered as for
+// any other failed fetch.
+func TestAClientThatPanicsIsWarnedOfAtTheAddress(t *testing.T) {
+	const card, keys = "https://agent.test/card", "https://agent.test/keys"
+	for _, c := range []struct{ name, agent, params, failing string }{
+		{"a directory", testAgent, "", testDirectoryURL},
+		{"an agent card", card, ";type=cimd", card},
+		{"the keys a card names", card, ";type=cimd", keys},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			transport := newFakeTransport().
+				with(testDirectoryURL, directoryResponse(testDirectory(""))).
+				with(keys, directoryResponse(testDirectory(""))).
+				with(card, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType, body: testCard(card, keys)})
+			log := &lineLog{}
+			h := newHarness(t, transport, func(b *Builder) *Builder {
+				return b.SetLogger(slog.New(log)).SetWaitBudget(10 * time.Second).
+					SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+						if r.URL.String() == c.failing {
+							panic("the client failed")
+						}
+						return transport.RoundTrip(r)
+					})})
+			})
+			s := newSigner()
+			s.agent, s.agentParams = c.agent, c.params
+			wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+				StatusUnverified, ReasonDirectoryUnavailable)
+			lines := log.with("WARN ")
+			if len(lines) != 1 || !strings.Contains(lines[0], "'"+c.failing+"' could not be read because the HTTP client panicked with the client failed") {
+				t.Errorf("the warnings are %q, want one with '%s'", lines, c.failing)
+			}
+		})
+	}
+}
+
 // transportFunc is a client's transport made of a function.
 type transportFunc func(*http.Request) (*http.Response, error)
 
