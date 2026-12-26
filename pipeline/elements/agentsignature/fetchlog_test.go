@@ -305,3 +305,43 @@ func TestTheAddressesWarnedOfAreForgottenAfterAnHour(t *testing.T) {
 		t.Error("an address was warned of twice after the reset")
 	}
 }
+
+// The key ids of shared secrets and the directories with a Timeout are
+// forgotten after an hour in the same way.
+func TestTheOtherKeysWarnedOfAreForgottenAfterAnHour(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		write func(e *Element, key string)
+	}{
+		{"shared secrets", func(e *Element, key string) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key) }},
+		{"first Timeouts", func(e *Element, key string) { e.logDirectoryPending(key) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, clock := clockHarness(t, newFakeTransport(), nil)
+			// warnings gives the number of warnings that writing for each of
+			// the keys adds.
+			warnings := func(keys ...int) int {
+				before := strings.Count(h.log.String(), "level=WARN")
+				for _, key := range keys {
+					c.write(h.element, fmt.Sprintf("https://agent%d.test", key))
+				}
+				return strings.Count(h.log.String(), "level=WARN") - before
+			}
+			all := make([]int, maximumLoggedKeys)
+			for i := range all {
+				all[i] = i
+			}
+			if got := warnings(all...); got != maximumLoggedKeys {
+				t.Fatalf("the log has %d warnings, want %d", got, maximumLoggedKeys)
+			}
+			clock.advance(time.Hour - time.Second)
+			if got := warnings(0, maximumLoggedKeys); got != 0 {
+				t.Errorf("the log has %d warnings before the hour ends, want none", got)
+			}
+			clock.advance(time.Second)
+			if got := warnings(0, maximumLoggedKeys, 0); got != 2 {
+				t.Errorf("the log has %d warnings after the hour, want 2", got)
+			}
+		})
+	}
+}

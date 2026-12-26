@@ -113,14 +113,20 @@ type Element struct {
 	cards     *cardsPending
 
 	loggedMu            sync.Mutex
-	sharedSecretsLogged map[string]struct{}
-	pendingLogged       map[string]struct{}
-	failuresLogged      map[string]struct{}
-	// failuresSince is when the first address in failuresLogged was added.
-	failuresSince time.Time
+	sharedSecretsLogged warnedSet
+	pendingLogged       warnedSet
+	failuresLogged      warnedSet
 
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+// warnedSet holds the keys a warning was written for, up to
+// maximumLoggedKeys of them, and is emptied every warnedReset.
+type warnedSet struct {
+	keys map[string]struct{}
+	// since is when the first of the keys was added.
+	since time.Time
 }
 
 // cardsPending is the read of the registries, which requests wait on for at
@@ -142,12 +148,9 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		filterKeys = append(filterKeys, querySource.keys()...)
 	}
 	e := &Element{
-		BaseElement:         core.NewBaseElement(DataKey, core.NewWhitelistFilter(filterKeys...), logger),
-		settings:            s,
-		sharedSecretsLogged: map[string]struct{}{},
-		pendingLogged:       map[string]struct{}{},
-		failuresLogged:      map[string]struct{}{},
-		closed:              make(chan struct{}),
+		BaseElement: core.NewBaseElement(DataKey, core.NewWhitelistFilter(filterKeys...), logger),
+		settings:    s,
+		closed:      make(chan struct{}),
 	}
 	e.client = s.client
 	if e.client == nil {
@@ -181,7 +184,9 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
-		firstFailure:     e.firstFailure,
+		firstFailure: func(address string) bool {
+			return e.rememberOnce(&e.failuresLogged, address)
+		},
 	}
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
@@ -688,26 +693,26 @@ func (e *Element) loadCards() map[string]*agentCard {
 }
 
 // reportUnsupportedAlgorithm logs a shared secret arriving from an agent,
-// which points at a misconfigured agent, once for each key rather than on
-// every request. The key id is chosen by whoever holds the directory, so the
-// set remembered is bounded.
+// which points at a misconfigured agent, once for each key in warnedReset
+// rather than on every request. The key id is chosen by whoever holds the
+// directory, so the set remembered is bounded.
 func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 	if algorithm != AlgorithmHMACSHA256 ||
 		!e.Logger().Enabled(context.Background(), slog.LevelWarn) ||
-		!e.rememberOnce(e.sharedSecretsLogged, keyID) {
+		!e.rememberOnce(&e.sharedSecretsLogged, keyID) {
 		return
 	}
 	e.Logger().Warn(fmt.Sprintf(logSharedSecretAlgorithm, algorithm, loggable(keyID)))
 }
 
-// logDirectoryPending logs the first Timeout for each directory at warning
-// level, so a slow or unreachable directory shows in production logs, and
-// every later one at debug level, so a popular agent's slow directory does
-// not drown the log.
+// logDirectoryPending logs the first Timeout for each directory in
+// warnedReset at warning level, so a slow or unreachable directory shows in
+// production logs, and every later one at debug level, so a popular agent's
+// slow directory does not drown the log.
 func (e *Element) logDirectoryPending(keyURL string) {
 	level := slog.LevelDebug
 	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
-		e.rememberOnce(e.pendingLogged, keyURL) {
+		e.rememberOnce(&e.pendingLogged, keyURL) {
 		level = slog.LevelWarn
 	}
 	if e.Logger().Enabled(context.Background(), level) {
@@ -716,29 +721,20 @@ func (e *Element) logDirectoryPending(keyURL string) {
 	}
 }
 
-// firstFailure reports whether a failed fetch of the address is the first to
-// be warned of since the addresses were last forgotten, which happens every
-// warnedAddressesReset.
-func (e *Element) firstFailure(address string) bool {
+// rememberOnce adds key to set, giving true the first time and false
+// afterwards, or once the set holds as many as it may. A set whose
+// warnedReset has passed is emptied first.
+func (e *Element) rememberOnce(set *warnedSet, key string) bool {
 	now := e.settings.clock()
 	e.loggedMu.Lock()
-	if now.Sub(e.failuresSince) >= warnedAddressesReset {
-		clear(e.failuresLogged)
-		e.failuresSince = now
-	}
-	e.loggedMu.Unlock()
-	return e.rememberOnce(e.failuresLogged, address)
-}
-
-// rememberOnce adds key to set, giving true the first time and false
-// afterwards, or once the set holds as many as it may.
-func (e *Element) rememberOnce(set map[string]struct{}, key string) bool {
-	e.loggedMu.Lock()
 	defer e.loggedMu.Unlock()
-	if _, seen := set[key]; seen || len(set) >= maximumLoggedKeys {
+	if set.keys == nil || now.Sub(set.since) >= warnedReset {
+		set.keys, set.since = map[string]struct{}{}, now
+	}
+	if _, seen := set.keys[key]; seen || len(set.keys) >= maximumLoggedKeys {
 		return false
 	}
-	set[key] = struct{}{}
+	set.keys[key] = struct{}{}
 	return true
 }
 

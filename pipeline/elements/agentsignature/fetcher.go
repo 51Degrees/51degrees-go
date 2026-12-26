@@ -71,7 +71,7 @@ type fetcher struct {
 	userAgent        string
 	maxResponseBytes int
 	// firstFailure reports whether a failure of the address is the first one
-	// to be logged as a warning in the last warnedAddressesReset. It gives
+	// to be logged as a warning in the last warnedReset. It gives
 	// false once it has remembered as many addresses as it may.
 	firstFailure func(address string) bool
 }
