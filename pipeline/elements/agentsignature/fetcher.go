@@ -81,7 +81,7 @@ type fetcher struct {
 // gives a failed entry for anything that goes wrong.
 func (f *fetcher) fetch(ctx context.Context, rawURL, agentType string) *directoryEntry {
 	if !isSafeURL(rawURL) {
-		return f.failed(rawURL, errRefusedAddress.Error())
+		return f.notFetched(rawURL, errRefusedAddress.Error())
 	}
 	if agentType == AgentTypeCIMD {
 		return f.fetchCardAndKeys(ctx, rawURL)
@@ -93,41 +93,46 @@ func (f *fetcher) fetch(ctx context.Context, rawURL, agentType string) *director
 func (f *fetcher) readInline(value string, content []byte) *directoryEntry {
 	d, ok := parseDirectoryText(string(content))
 	if !ok {
-		return f.failed(value, "the directory could not be read")
+		return f.notFetched(value, "the directory could not be read")
 	}
 	f.reportMilliseconds(value, d)
 	return &directoryEntry{directory: d, fetchedAt: f.clock()}
 }
 
-// fetchCard fetches an agent card, or gives nil where it cannot be read.
-func (f *fetcher) fetchCard(ctx context.Context, cardURL string) *agentCard {
+// fetchCard fetches an agent card, or gives nil where it cannot be read. The
+// second value is false where the Element refused to fetch the address.
+func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, bool) {
 	response, err := f.send(ctx, cardURL, JSONMediaType)
+	if errors.Is(err, errRefusedAddress) {
+		f.logFailure(logCardFetchFailed, cardURL, err.Error(), false)
+		return nil, false
+	}
 	if err != nil {
 		f.logCard(cardURL, loggable(err.Error()))
-		return nil
+		return nil, true
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		f.logCard(cardURL, fmt.Sprintf("the response status was %d", response.StatusCode))
-		return nil
+		return nil, true
 	}
 	// The registry draft says a card is returned directly with a 200, so a
 	// card reached through a redirect is not the card asked for.
 	if wasRedirected(response, cardURL) {
 		f.logCard(cardURL, "the request was redirected")
-		return nil
+		return nil, true
 	}
 	body, ok := f.readBody(response)
 	if !ok {
 		f.logCard(cardURL, "the card was too long to read")
-		return nil
+		return nil, true
 	}
 	card, ok := parseCard(string(body), cardURL)
 	if !ok {
 		f.logCard(cardURL, "the card could not be read")
-		return nil
+		return nil, true
 	}
-	return card
+	return card, true
 }
 
 // fetchRegistry fetches a registry of agent cards and gives the card
@@ -156,7 +161,10 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 }
 
 func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directoryEntry {
-	card := f.fetchCard(ctx, cardURL)
+	card, tried := f.fetchCard(ctx, cardURL)
+	if !tried {
+		return f.notFetched(cardURL, errRefusedAddress.Error())
+	}
 	if card == nil {
 		return f.failed(cardURL, "the agent card could not be read")
 	}
@@ -169,13 +177,16 @@ func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directo
 	// The card was fetched because of a header the sender wrote, so the
 	// address it names is checked as the header's own is.
 	if !isSafeURL(card.jwksURI) {
-		return f.failed(cardURL, "the agent card names an address that may not be fetched")
+		return f.notFetched(cardURL, "the agent card names an address that may not be fetched")
 	}
 	return f.fetchDirectory(ctx, card.jwksURI, AgentTypeJWKSURI, card)
 }
 
 func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, card *agentCard) *directoryEntry {
 	response, err := f.send(ctx, rawURL, DirectoryMediaType)
+	if errors.Is(err, errRefusedAddress) {
+		return f.notFetched(rawURL, err.Error())
+	}
 	if err != nil {
 		return f.failed(rawURL, loggable(err.Error()))
 	}
@@ -254,21 +265,29 @@ func (f *fetcher) readBody(response *http.Response) ([]byte, bool) {
 }
 
 func (f *fetcher) failed(rawURL, reason string) *directoryEntry {
-	f.logFailure(logDirectoryFetchFailed, rawURL, reason)
+	f.logFailure(logDirectoryFetchFailed, rawURL, reason, true)
+	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
+}
+
+// notFetched gives the failed entry of an address no fetch was tried for,
+// because the Element refuses it or the keys came in the header itself.
+func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
+	f.logFailure(logDirectoryFetchFailed, rawURL, reason, false)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
 }
 
 func (f *fetcher) logCard(rawURL, reason string) {
-	f.logFailure(logCardFetchFailed, rawURL, reason)
+	f.logFailure(logCardFetchFailed, rawURL, reason, true)
 }
 
 // logFailure logs the first failure of each address at warning level, for as
-// many addresses as may be remembered, and every other one at debug level. The
+// many addresses as may be remembered, and every other one at debug level.
+// Where no fetch was tried it logs at debug level and remembers nothing. The
 // address can come from a request or a response, so it is written by loggable,
 // as each caller writes such text in the reason.
-func (f *fetcher) logFailure(format, rawURL, reason string) {
+func (f *fetcher) logFailure(format, rawURL, reason string, tried bool) {
 	ctx := context.Background()
-	warn := f.logger.Enabled(ctx, slog.LevelWarn)
+	warn := tried && f.logger.Enabled(ctx, slog.LevelWarn)
 	debug := f.logger.Enabled(ctx, slog.LevelDebug)
 	if !warn && !debug {
 		return

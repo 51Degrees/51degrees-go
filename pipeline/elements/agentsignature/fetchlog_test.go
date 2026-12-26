@@ -28,6 +28,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -183,7 +184,7 @@ func TestAFailureAtALevelThatIsOffIsNotFormatted(t *testing.T) {
 		&slog.HandlerOptions{Level: slog.LevelError}))}
 	address := "https://a.test/" + strings.Repeat("'", 500)
 	if got := testing.AllocsPerRun(10, func() {
-		f.logFailure(logDirectoryFetchFailed, address, "the request was redirected")
+		f.logCard(address, "the request was redirected")
 	}); got != 0 {
 		t.Errorf("a failure that is not logged makes %v allocations, want none", got)
 	}
@@ -215,5 +216,58 @@ func TestTheReachabilityCheckUsesNoWarning(t *testing.T) {
 		StatusUnverified, ReasonDirectoryUnavailable)
 	if got := failureLines(read(), "WARN"); got != 1 {
 		t.Errorf("the log has %d warnings, want 1. The log is:\n%s", got, read())
+	}
+}
+
+// An address the Element refuses to fetch is logged at debug level and takes
+// no place among the addresses warned of, so a fetch that is tried and fails
+// after many of them is still warned of.
+func TestARefusedAddressIsNotWarnedOf(t *testing.T) {
+	h := newHarness(t, newFakeTransport(), nil)
+	process := func(agent, params string) {
+		t.Helper()
+		s := newSigner()
+		s.agent, s.agentParams = agent, params
+		wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+			StatusUnverified, ReasonDirectoryUnavailable)
+	}
+	const refused = maximumLoggedKeys + 25
+	for i := 0; i < refused; i++ {
+		process(fmt.Sprintf("https://10.0.%d.%d", i/256, i%256), []string{"", ";type=cimd"}[i%2])
+	}
+	if got := failureLines(h.log.String(), "WARN"); got != 0 {
+		t.Errorf("the log has %d warnings, want none", got)
+	}
+	if got := failureLines(h.log.String(), "DEBUG"); got != refused {
+		t.Errorf("the log has %d debug lines, want %d", got, refused)
+	}
+	process(testAgent, "")
+	if got := failureLines(h.log.String(), "WARN"); got != 1 {
+		t.Errorf("the log has %d warnings after a failed fetch, want 1", got)
+	}
+}
+
+// A name that resolves only to addresses the Element does not connect to is
+// refused in the same way, for a key directory and for an agent card, while
+// one that does not resolve is a fetch that failed.
+func TestANameResolvingToARefusedAddressIsNotWarnedOf(t *testing.T) {
+	network := &fakeNetwork{names: map[string][]netip.Addr{"signature-agent.test": addrs("10.0.0.1")}}
+	h := newOwnClientHarness(t, network, nil)
+	for _, c := range []struct {
+		agent, params string
+		want          int
+	}{
+		{testAgent, "", 0},
+		{testAgent, ";type=cimd", 0},
+		{"https://unknown.test", "", 1},
+	} {
+		s := newSigner()
+		s.agent, s.agentParams = c.agent, c.params
+		wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+			StatusUnverified, ReasonDirectoryUnavailable)
+		if got := failureLines(h.log.String(), "WARN"); got != c.want {
+			t.Errorf("the log has %d warnings after %s%s, want %d. The log is:\n%s",
+				got, c.agent, c.params, c.want, h.log)
+		}
 	}
 }

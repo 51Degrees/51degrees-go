@@ -679,7 +679,7 @@ func (e *Element) loadCards() map[string]*agentCard {
 					"the fetch timeout ran out with %d of its cards not read", len(listed)-i))
 				break
 			}
-			if card := e.fetcher.fetchCard(ctx, cardURL); card != nil && card.jwksURI != "" {
+			if card, _ := e.fetcher.fetchCard(ctx, cardURL); card != nil && card.jwksURI != "" {
 				cards[card.jwksURI] = card
 			}
 		}
