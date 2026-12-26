@@ -342,9 +342,7 @@ func (e *Element) startReachabilityCheck() {
 		reason := "the check did not complete"
 		defer func() {
 			if r := recover(); r != nil && !e.isClosed() {
-				withoutPanic(func() {
-					e.Logger().Error(fmt.Sprintf(logReachabilityBad, checkURL, reason))
-				})
+				e.Logger().Error(fmt.Sprintf(logReachabilityBad, checkURL, reason))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
@@ -368,12 +366,11 @@ func (e *Element) startReachabilityCheck() {
 	}()
 }
 
-// withoutPanic writes a line on a goroutine that has already recovered from a
-// panic. The logger may be what panicked, and a panic that leaves a goroutine
-// ends the process.
-func withoutPanic(write func()) {
+// withoutPanic runs a call to code of the application's HTTP client on a
+// goroutine that nothing waits for, where a panic would end the process.
+func withoutPanic(call func()) {
 	defer func() { _ = recover() }()
-	write()
+	call()
 }
 
 // Process adds the Element Data, and sets IsCrawler in the device Element
@@ -661,10 +658,8 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 			defer func() {
 				if r := recover(); r != nil {
 					p.cards = nil
-					withoutPanic(func() {
-						e.fetcher.logRegistry(strings.Join(e.settings.registries, ", "),
-							"the read did not complete")
-					})
+					e.fetcher.logRegistry(strings.Join(e.settings.registries, ", "),
+						"the read did not complete")
 				}
 			}()
 			p.cards = e.loadCards()

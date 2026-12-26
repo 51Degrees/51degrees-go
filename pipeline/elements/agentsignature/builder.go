@@ -276,6 +276,7 @@ func (b *Builder) Build() (*Element, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	logger = guarded(logger)
 	s := b.settings
 	s.registries = nil
 	for _, registry := range b.settings.registries {
