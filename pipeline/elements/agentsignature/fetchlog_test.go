@@ -969,10 +969,12 @@ func TestClosingTheElementWritesNoWarningForAFetchItStops(t *testing.T) {
 	}
 }
 
-// Closing the Element while a registry is read, or a card it lists, writes no
-// warning for the registry, the card, or a registry left unread.
+// Closing the Element while a registry is read, or a card it lists, ends the
+// read. No further card or registry is fetched, and there is no warning for the
+// registry, its cards, or a registry left unread.
 func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
-	const card, next = "https://stuck.test/card", "https://next.test/registry"
+	const card, nextCard = "https://stuck.test/card", "https://next.test/card"
+	const next = "https://next.test/registry"
 	for _, c := range []struct {
 		name, stuck string
 		lines       []string
@@ -982,14 +984,14 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 			"The agent card registry at '" + next + "' could not be read because the element was closed"}},
 		{"on a card", card, []string{
 			"The agent card at '" + card + "'",
-			"1 of the 1 agent cards in the registry at '" + testRegistryURL + "'",
+			"2 of the 2 agent cards in the registry at '" + testRegistryURL + "'",
 			"The agent card registry at '" + next + "' could not be read because the element was closed"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log, released, reached := &lineLog{}, make(chan struct{}), make(chan struct{})
 			defer close(released)
 			client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
-				status: http.StatusOK, contentType: RegistryMediaType, body: card}),
+				status: http.StatusOK, contentType: RegistryMediaType, body: card + "\n" + nextCard}),
 				c.stuck, false, released}
 			h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
 				return b.SetHTTPClient(&http.Client{Transport: reachedTransport{client, c.stuck, reached}}).
@@ -1007,6 +1009,11 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 			case <-ended:
 			case <-time.After(5 * time.Second):
 				t.Fatal("the registries were still being read 5 seconds after the close")
+			}
+			for _, address := range []string{nextCard, next} {
+				if got := client.count(address); got != 0 {
+					t.Errorf("%d requests for %s, want none after the close", got, address)
+				}
 			}
 			if lines := log.with("WARN "); len(lines) != 0 {
 				t.Errorf("the warnings are %q, want none", lines)
