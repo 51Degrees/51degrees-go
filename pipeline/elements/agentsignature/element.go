@@ -689,7 +689,8 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 // another, all within one fetch timeout. Where the timeout runs out, each
 // registry left unread is logged. A registry that was read has one warning
 // that gives how many of its cards could not be, if any, with the cards left
-// when the timeout ran out among them.
+// when the timeout ran out among them. Once the Element is closed these lines
+// are at debug level, and a registry left unread says that it was closed.
 func (e *Element) loadCards() map[string]*agentCard {
 	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 	defer cancel()

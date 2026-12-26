@@ -944,15 +944,17 @@ func TestARequestAfterTheTimeLimitReportsTheFailureOfAClientStillRunning(t *test
 // Closing the Element stops the fetches running, and each is logged at debug
 // level, because a shutdown says nothing about the address.
 func TestClosingTheElementWritesNoWarningForAFetchItStops(t *testing.T) {
-	log, released := &lineLog{}, make(chan struct{})
+	log, released, reached := &lineLog{}, make(chan struct{}), make(chan struct{})
 	defer close(released)
 	client := stuckTransport{newFakeTransport(), testDirectoryURL, false, released}
 	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
-		return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
+		return b.SetHTTPClient(&http.Client{Transport: reachedTransport{client, testDirectoryURL, reached}}).
+			SetLogger(slog.New(log)).
 			SetWaitBudget(20 * time.Millisecond).SetFetchTimeout(30 * time.Second)
 	})
 	wantOutcome(t, h.process(t, signedEvidence()), StatusTimeout, ReasonDirectoryPending)
 
+	<-reached
 	h.element.Close()
 
 	const failed = "'" + testDirectoryURL + "' could not be read because context canceled"
