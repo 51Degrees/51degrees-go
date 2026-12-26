@@ -71,6 +71,10 @@ type fetcher struct {
 	clock            func() time.Time
 	userAgent        string
 	maxResponseBytes int
+	// closed is closed with the Element, which stops the fetches running.
+	// That is an ordinary shutdown rather than an address that cannot be read,
+	// so every failure after it is logged at debug level.
+	closed <-chan struct{}
 	// firstFailure reports whether a failure of the document with the key
 	// that documentKey gives is the first one to be logged as a warning in
 	// the last warnedReset. It gives false once it has remembered as many
@@ -361,12 +365,12 @@ func (f *fetcher) logCard(rawURL, reason string) {
 // logFailure logs the first failure of each address and what it was fetched as
 // at warning level, for as many of them as may be remembered, and every other
 // one at debug level. Where no fetch was tried agentType is empty, and it logs
-// at debug level and remembers nothing. The address can come from a request or
-// a response, so it is written by loggable, as each caller writes such text in
-// the reason.
+// at debug level and remembers nothing, as it does once the Element is closed.
+// The address can come from a request or a response, so it is written by
+// loggable, as each caller writes such text in the reason.
 func (f *fetcher) logFailure(format, rawURL, agentType, reason string) {
 	ctx := context.Background()
-	warn := agentType != "" && f.logger.Enabled(ctx, slog.LevelWarn)
+	warn := agentType != "" && !f.isClosed() && f.logger.Enabled(ctx, slog.LevelWarn)
 	debug := f.logger.Enabled(ctx, slog.LevelDebug)
 	if !warn && !debug {
 		return
@@ -410,14 +414,33 @@ func loggable(text string) string {
 	return b.String()
 }
 
+// isClosed reports whether the Element has been closed.
+func (f *fetcher) isClosed() bool {
+	select {
+	case <-f.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// registryLevel is the level of a line about a registry. The operator
+// configured it, so it is a warning every time until the Element is closed.
+func (f *fetcher) registryLevel() slog.Level {
+	if f.isClosed() {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
+}
+
 func (f *fetcher) logRegistry(rawURL, reason string) {
-	f.logger.Warn(fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
 }
 
 // logCardsNotRead logs how many of the cards a registry lists could not be
 // read, once its read has ended.
 func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {
-	f.logger.Warn(fmt.Sprintf(logRegistryCardsNotRead, notRead, listed, rawURL))
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryCardsNotRead, notRead, listed, rawURL))
 }
 
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {

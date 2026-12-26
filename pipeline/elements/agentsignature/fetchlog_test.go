@@ -941,6 +941,99 @@ func TestARequestAfterTheTimeLimitReportsTheFailureOfAClientStillRunning(t *test
 	}
 }
 
+// Closing the Element stops the fetches running, and each is logged at debug
+// level, because a shutdown says nothing about the address.
+func TestClosingTheElementWritesNoWarningForAFetchItStops(t *testing.T) {
+	log, released := &lineLog{}, make(chan struct{})
+	defer close(released)
+	client := stuckTransport{newFakeTransport(), testDirectoryURL, false, released}
+	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
+		return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
+			SetWaitBudget(20 * time.Millisecond).SetFetchTimeout(30 * time.Second)
+	})
+	wantOutcome(t, h.process(t, signedEvidence()), StatusTimeout, ReasonDirectoryPending)
+
+	h.element.Close()
+
+	const failed = "'" + testDirectoryURL + "' could not be read because context canceled"
+	for i := 0; len(log.with(failed)) == 0 && i < 600; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if lines := log.with(failed); len(lines) != 1 || !strings.HasPrefix(lines[0], "DEBUG ") {
+		t.Errorf("the lines of the stopped fetch are %q, want one at debug level", lines)
+	}
+	h.element.loggedMu.Lock()
+	defer h.element.loggedMu.Unlock()
+	if len(h.element.failuresLogged.keys) != 0 {
+		t.Error("the stopped fetch took a place among the warnings")
+	}
+}
+
+// Closing the Element while a registry is read, or a card it lists, writes no
+// warning for the registry, the card, or a registry left unread.
+func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
+	const card, next = "https://stuck.test/card", "https://next.test/registry"
+	for _, c := range []struct {
+		name, stuck string
+		lines       []string
+	}{
+		{"on the registry", testRegistryURL, []string{
+			"The agent card registry at '" + testRegistryURL + "'",
+			"The agent card registry at '" + next + "' could not be read because the element was closed"}},
+		{"on a card", card, []string{
+			"The agent card at '" + card + "'",
+			"1 of the 1 agent cards in the registry at '" + testRegistryURL + "'",
+			"The agent card registry at '" + next + "' could not be read because the element was closed"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log, released, reached := &lineLog{}, make(chan struct{}), make(chan struct{})
+			defer close(released)
+			client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
+				status: http.StatusOK, contentType: RegistryMediaType, body: card}),
+				c.stuck, false, released}
+			h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
+				return b.SetHTTPClient(&http.Client{Transport: reachedTransport{client, c.stuck, reached}}).
+					SetLogger(slog.New(log)).SetRegistry(testRegistryURL).SetRegistry(next).
+					SetFetchTimeout(30 * time.Second)
+			})
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				h.element.loadCards()
+			}()
+			<-reached
+			h.element.Close()
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the registries were still being read 5 seconds after the close")
+			}
+			if lines := log.with("WARN "); len(lines) != 0 {
+				t.Errorf("the warnings are %q, want none", lines)
+			}
+			for _, line := range c.lines {
+				if got := log.with("DEBUG " + line); len(got) != 1 {
+					t.Errorf("the debug lines of %q are %q, want one", line, got)
+				}
+			}
+		})
+	}
+}
+
+// reachedTransport closes reached when a request for the address arrives.
+type reachedTransport struct {
+	http.RoundTripper
+	address string
+	reached chan struct{}
+}
+
+func (r reachedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.String() == r.address {
+		close(r.reached)
+	}
+	return r.RoundTripper.RoundTrip(request)
+}
+
 // A registry card whose client ignores the time limit has its warning at the
 // limit, and the read of the registry ends then.
 func TestARegistryCardWhoseClientIgnoresTheTimeLimitEndsTheRead(t *testing.T) {
