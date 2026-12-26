@@ -9,8 +9,8 @@ name: CI script tests
 # the _51DEGREES_ names, which common-ci puts into the environment, and
 # ci/translations.Tests.ps1 checks ci/update-translations.ps1, which keeps the
 # IP Intelligence translation data in step with the C library.
-# ci/submodules.Tests.ps1 checks that ci/update-packages.ps1 moves the
-# submodules it copies from only forward.
+# ci/submodules.Tests.ps1 checks that ci/update-packages.ps1 moves each
+# submodule it copies from to the head of the right branch.
 # ci/performance-results.Tests.ps1 checks that ci/run-performance-tests.ps1
 # publishes its figures under the name of the options entry, which is where
 # the performance comparison looks for them. So their tests run on every pull
