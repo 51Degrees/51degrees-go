@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -776,4 +777,195 @@ func TestRegistryCardsHaveALimitOfTheirOwn(t *testing.T) {
 	if got := h.lines("WARN", ""); got != maximumLoggedKeys+3 {
 		t.Errorf("the log has %d warnings after the second request, want %d", got, maximumLoggedKeys+3)
 	}
+}
+
+// lineLog is a log handler that keeps the level and text of each line, for a
+// test that reads them while a fetch is running.
+type lineLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *lineLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *lineLog) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *lineLog) WithGroup(string) slog.Handler            { return l }
+
+func (l *lineLog) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, r.Level.String()+" "+r.Message)
+	return nil
+}
+
+// with gives the lines that hold the text.
+func (l *lineLog) with(text string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var found []string
+	for _, line := range l.lines {
+		if strings.Contains(line, text) {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// stuckTransport is a client that ignores the time limit for one address. It
+// returns, or its response's body can be read, only once released is closed.
+type stuckTransport struct {
+	*fakeTransport
+	address  string
+	body     bool
+	released chan struct{}
+}
+
+func (s stuckTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.String() != s.address {
+		return s.fakeTransport.RoundTrip(request)
+	}
+	if !s.body {
+		<-s.released
+	}
+	response, err := s.fakeTransport.RoundTrip(request.WithContext(context.Background()))
+	if err == nil && s.body {
+		response.Body = &stuckBody{ReadCloser: response.Body, released: s.released}
+	}
+	return response, err
+}
+
+// stuckBody waits in Close for a Read, as the body of net/http can.
+type stuckBody struct {
+	io.ReadCloser
+	mu       sync.Mutex
+	released chan struct{}
+}
+
+func (s *stuckBody) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	<-s.released
+	return s.ReadCloser.Read(p)
+}
+
+func (s *stuckBody) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ReadCloser.Close()
+}
+
+// A fetch whose client ignores the time limit ends at the limit, with one
+// warning that names the request that stalled. The client keeps its place among
+// the fetches running until it returns, and what it returns then changes nothing
+// and writes no line.
+func TestAClientThatIgnoresTheTimeLimitIsWarnedOfAtTheLimit(t *testing.T) {
+	const card, keys = "https://agent.test/card", "https://agent.test/keys"
+	for _, c := range []struct {
+		name, address, agentType, stuck string
+		body                            bool
+	}{
+		{"a directory", testDirectoryURL, AgentTypeDirectory, testDirectoryURL, false},
+		{"the body of a directory", testDirectoryURL, AgentTypeDirectory, testDirectoryURL, true},
+		{"an agent card", card, AgentTypeCIMD, card, false},
+		{"the keys a card names", card, AgentTypeCIMD, keys, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log, released := &lineLog{}, make(chan struct{})
+			client := stuckTransport{newFakeTransport().
+				with(testDirectoryURL, directoryResponse(testDirectory(""))).
+				with(keys, directoryResponse(testDirectory(""))).
+				with(card, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+					body: testCard(card, keys)}), c.stuck, c.body, released}
+			h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
+				return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
+					SetFetchTimeout(100 * time.Millisecond)
+			})
+			agent := &signatureAgent{keyURL: c.address, agentType: c.agentType}
+			entry := h.element.cache.lookup(agent, time.Now().Add(3*time.Second))
+			if entry == nil || entry.succeeded() {
+				t.Errorf("the lookup gave %v, want a failure at the time limit", entry)
+			}
+			warned := func() {
+				t.Helper()
+				lines := log.with("WARN ")
+				if len(lines) != 1 || !strings.Contains(lines[0], "'"+c.stuck+"' could not be read because context deadline exceeded") {
+					t.Errorf("the warnings are %q, want one that '%s' ran out of time", lines, c.stuck)
+				}
+			}
+			warned()
+			before := len(log.with(""))
+			waitFor := func(running int64) {
+				t.Helper()
+				for i := 0; h.element.cache.running.Load() != running && i < 1000; i++ {
+					time.Sleep(5 * time.Millisecond)
+				}
+				if got := h.element.cache.running.Load(); got != running {
+					t.Errorf("%d fetches count as running, want %d", got, running)
+				}
+			}
+			waitFor(1)
+			close(released)
+			waitFor(0)
+			warned()
+			if got := len(log.with("")); got != before {
+				t.Errorf("the client's return wrote %d lines, want none", got-before)
+			}
+			if entry := h.element.cache.lookup(agent, time.Now()); entry == nil || entry.succeeded() {
+				t.Errorf("the lookup after the client returned gave %v, want the same failure", entry)
+			}
+		})
+	}
+}
+
+// A registry card whose client ignores the time limit has its warning at the
+// limit, and the read of the registry ends then.
+func TestARegistryCardWhoseClientIgnoresTheTimeLimitEndsTheRead(t *testing.T) {
+	const card = "https://stuck.test/card"
+	log, released := &lineLog{}, make(chan struct{})
+	client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
+		status: http.StatusOK, contentType: RegistryMediaType, body: card + "\nhttps://next.test/card"}),
+		card, false, released}
+	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
+		return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
+			SetRegistry(testRegistryURL).SetFetchTimeout(100 * time.Millisecond)
+	})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		h.element.loadCards()
+	}()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Error("the registry was still being read after 3 seconds")
+	}
+	lines := log.with("WARN ")
+	if len(lines) != 2 || !strings.Contains(lines[0], "'"+card+"' could not be read because context deadline exceeded") ||
+		!strings.Contains(lines[1], "2 of the 2 agent cards") {
+		t.Errorf("the warnings are %q, want one for the card and one for the registry", lines)
+	}
+	close(released)
+	<-ended
+	waitForFetches(t, h)
+	if got := log.with("WARN "); len(got) != len(lines) {
+		t.Errorf("the client's return wrote %q", got[len(lines):])
+	}
+}
+
+// A client that panics fails its fetch, and the process goes on.
+func TestAClientThatPanicsFailsTheFetch(t *testing.T) {
+	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
+		return b.SetHTTPClient(&http.Client{Transport: panickingTransport{}})
+	})
+	agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
+	entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+	if entry == nil || entry.failure != "the fetch did not complete" {
+		t.Errorf("the lookup gave %v, want that the fetch did not complete", entry)
+	}
+	waitForFetches(t, h)
+}
+
+type panickingTransport struct{}
+
+func (panickingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("the client failed")
 }

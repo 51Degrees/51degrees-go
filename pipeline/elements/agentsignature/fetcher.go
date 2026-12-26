@@ -35,6 +35,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -75,6 +76,9 @@ type fetcher struct {
 	// the last warnedReset. It gives false once it has remembered as many
 	// documents as it may.
 	firstFailure func(key string) bool
+	// running counts the fetches running now, for the cache's limit on them.
+	// A request the client still has after its fetch ended counts too.
+	running *atomic.Int64
 }
 
 // fetch fetches the keys at rawURL for a member of type agentType, within
@@ -112,7 +116,7 @@ func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, er
 		f.logCard(cardURL, loggable(err.Error()))
 		return nil, nil
 	}
-	defer response.Body.Close()
+	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		f.logCard(cardURL, fmt.Sprintf("the response status was %d", response.StatusCode))
 		return nil, nil
@@ -123,9 +127,9 @@ func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, er
 		f.logCard(cardURL, "the request was redirected")
 		return nil, nil
 	}
-	body, ok := f.readBody(response)
-	if !ok {
-		f.logCard(cardURL, "the card was too long to read")
+	body, failure := f.readBody(ctx, response, "the card was too long to read")
+	if failure != "" {
+		f.logCard(cardURL, failure)
 		return nil, nil
 	}
 	card, ok := parseCard(string(body), cardURL)
@@ -148,14 +152,14 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 		f.logRegistry(registryURL, loggable(err.Error()))
 		return nil
 	}
-	defer response.Body.Close()
+	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		f.logRegistry(registryURL, fmt.Sprintf("the response status was %d", response.StatusCode))
 		return nil
 	}
-	body, ok := f.readBody(response)
-	if !ok {
-		f.logRegistry(registryURL, "the registry was too long to read")
+	body, failure := f.readBody(ctx, response, "the registry was too long to read")
+	if failure != "" {
+		f.logRegistry(registryURL, failure)
 		return nil
 	}
 	return parseRegistry(string(body))
@@ -191,7 +195,7 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 	if err != nil {
 		return f.failed(rawURL, agentType, loggable(err.Error()))
 	}
-	defer response.Body.Close()
+	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return f.failed(rawURL, agentType, fmt.Sprintf("the response status was %d", response.StatusCode))
 	}
@@ -208,9 +212,9 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		}
 		return f.failed(rawURL, agentType, fmt.Sprintf("the media type was '%s'", loggable(shown)))
 	}
-	body, ok := f.readBody(response)
-	if !ok {
-		return f.failed(rawURL, agentType, "the document was too long to read")
+	body, failure := f.readBody(ctx, response, "the document was too long to read")
+	if failure != "" {
+		return f.failed(rawURL, agentType, failure)
 	}
 	d, ok := parseDirectoryText(string(body))
 	if !ok {
@@ -243,7 +247,13 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", f.userAgent)
-	response, err := f.client.Do(request)
+	response, err := within(ctx, f.running, func() (*http.Response, error) {
+		return f.client.Do(request)
+	}, func(late *http.Response) {
+		if late != nil && late.Body != nil {
+			late.Body.Close()
+		}
+	})
 	if errors.Is(err, errRefusedAddress) {
 		return nil, errRefusedAddress
 	}
@@ -256,19 +266,73 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 	return response, err
 }
 
-// readBody gives the body, or false where it is longer than the limit,
-// whether the response declared the length or not. No more than one byte
-// beyond the limit is read, because the address is chosen by whoever sent
-// the request being checked.
-func (f *fetcher) readBody(response *http.Response) ([]byte, bool) {
+// within runs call, which is work of an HTTP client that the caller may have
+// supplied, on a goroutine of its own and gives what it returns. Where ctx ends
+// first it gives the error of ctx at once, so a client that does not stop at
+// the time limit cannot hold up the fetch or the line that logs it. What call
+// returns after that goes to late, and until then the call counts as running.
+func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, error), late func(T)) (T, error) {
+	type outcome struct {
+		value    T
+		err      error
+		panicked any
+	}
+	// taken is set by whichever comes first, the outcome or the end of ctx.
+	var taken atomic.Bool
+	outcomes := make(chan outcome, 1)
+	go func() {
+		var o outcome
+		func() {
+			defer func() { o.panicked = recover() }()
+			o.value, o.err = call()
+		}()
+		if !taken.Swap(true) {
+			outcomes <- o
+			return
+		}
+		defer running.Add(-1)
+		withoutPanic(func() { late(o.value) })
+	}()
+	var o outcome
+	select {
+	case o = <-outcomes:
+	case <-ctx.Done():
+		running.Add(1)
+		if !taken.Swap(true) {
+			return o.value, ctx.Err()
+		}
+		running.Add(-1)
+		o = <-outcomes
+	}
+	if o.panicked != nil {
+		panic(o.panicked)
+	}
+	return o.value, o.err
+}
+
+// readBody gives the body, or why it could not be read, which is tooLong where
+// it is longer than the limit, whether the response declared the length or not.
+// No more than one byte beyond the limit is read, because the address is chosen
+// by whoever sent the request being checked.
+func (f *fetcher) readBody(ctx context.Context, response *http.Response, tooLong string) ([]byte, string) {
 	if response.ContentLength > int64(f.maxResponseBytes) {
-		return nil, false
+		return nil, tooLong
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(f.maxResponseBytes)+1))
+	// The goroutine that reads the body closes it, as closing one that is
+	// still being read can wait for the read.
+	stream := response.Body
+	response.Body = http.NoBody
+	body, err := within(ctx, f.running, func() ([]byte, error) {
+		defer stream.Close()
+		return io.ReadAll(io.LimitReader(stream, int64(f.maxResponseBytes)+1))
+	}, func([]byte) {})
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err().Error()
+	}
 	if err != nil || len(body) > f.maxResponseBytes {
-		return nil, false
+		return nil, tooLong
 	}
-	return body, true
+	return body, ""
 }
 
 // failed gives the failed entry of an address fetched as agentType.

@@ -106,7 +106,8 @@ type directoryCache struct {
 	clock   func() time.Time
 	times   cacheTimes
 	size    int
-	// running counts the fetches running now.
+	// running counts the fetches running now, and the requests that the HTTP
+	// client still has after their fetch ended at its time limit.
 	running atomic.Int64
 	// fetches counts the fetches started, for the tests.
 	fetches atomic.Int64
@@ -128,7 +129,7 @@ type cacheEntry struct {
 
 func newDirectoryCache(f *fetcher, clock func() time.Time, size int, times cacheTimes) *directoryCache {
 	stop, stopFunc := context.WithCancel(context.Background())
-	return &directoryCache{
+	c := &directoryCache{
 		fetcher:  f,
 		clock:    clock,
 		times:    times,
@@ -138,6 +139,8 @@ func newDirectoryCache(f *fetcher, clock func() time.Time, size int, times cache
 		order:    list.New(),
 		slots:    make(map[string]*list.Element),
 	}
+	f.running = &c.running
+	return c
 }
 
 // close abandons every fetch still running.

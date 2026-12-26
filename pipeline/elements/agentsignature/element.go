@@ -195,17 +195,17 @@ func newElement(s settings, logger *slog.Logger) *Element {
 			return e.rememberOnce(&e.failuresLogged, key)
 		},
 	}
-	registryFetcher := *e.fetcher
-	registryFetcher.firstFailure = func(key string) bool {
-		return e.rememberOnce(&e.cardFailuresLogged, key)
-	}
-	e.registryFetcher = &registryFetcher
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
 		negativeLifetime: s.negativeCacheLifetime,
 		waitBudget:       s.waitBudget,
 		fetchTimeout:     s.fetchTimeout,
 	})
+	registryFetcher := *e.fetcher
+	registryFetcher.firstFailure = func(key string) bool {
+		return e.rememberOnce(&e.cardFailuresLogged, key)
+	}
+	e.registryFetcher = &registryFetcher
 	var props []core.PropertyMetadata
 	for _, name := range []string{PropertyStatus, PropertyReason, PropertyAgent,
 		PropertyKeyID, PropertyAlgorithm, PropertyCreated, PropertyExpires,
