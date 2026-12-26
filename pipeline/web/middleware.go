@@ -191,6 +191,16 @@ func (m *Middleware) run(fd core.FlowData) (failed bool) {
 // does not expose its own.
 func (m *Middleware) logger() *slog.Logger { return slog.Default() }
 
+// signatureHeaders are the headers whose value is a structured field, which
+// can be sent in more than one line and is read whole. Their lines are joined
+// with a comma and a space in the order sent, and an empty line keeps its
+// comma, so the value is the one RFC 9110 section 5.2 gives.
+var signatureHeaders = map[string]bool{
+	"signature":       true,
+	"signature-input": true,
+	"signature-agent": true,
+}
+
 // populateEvidence adds Evidence from the HTTP request: headers (except cookie),
 // cookies, query and form parameters, client IP, host and protocol, the
 // request line where an element accepts it, and the request itself as
@@ -202,7 +212,12 @@ func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 			continue
 		}
 		if len(values) > 0 {
-			fd.AddEvidence("header."+strings.ToLower(name), values[0])
+			key := strings.ToLower(name)
+			value := values[0]
+			if signatureHeaders[key] {
+				value = strings.Join(values, ", ")
+			}
+			fd.AddEvidence("header."+key, value)
 		}
 	}
 	fd.AddEvidence("header.host", r.Host)

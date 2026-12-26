@@ -1,0 +1,158 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+package web
+
+// The Evidence that the check of a signed request reads, collected from
+// requests sent as raw lines to a real server, so that the lines and the
+// request target are those net/http gives.
+
+import (
+	"bufio"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+)
+
+// sentEvidence sends the lines of a request to a server behind the
+// middleware, and returns the text Evidence a Pipeline that accepts every
+// key held for it.
+func sentEvidence(t *testing.T, lines ...string) map[string]string {
+	t.Helper()
+	e := &acceptingEngine{core.NewBaseElement("accepting",
+		everyKeyFilter{}, nil)}
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	evidence := make(chan map[string]string, 1)
+	server := httptest.NewServer(NewMiddleware(p).Handler(http.HandlerFunc(
+		func(_ http.ResponseWriter, r *http.Request) {
+			got := map[string]string{}
+			if fd, ok := FromContext(r.Context()); ok {
+				for key, value := range fd.Evidence().AsMap() {
+					if text, ok := value.(string); ok {
+						got[key] = text
+					}
+				}
+			}
+			evidence <- got
+		})))
+	defer server.Close()
+
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("deadline: %v", err)
+	}
+	request := strings.Join(lines, "\r\n") + "\r\nConnection: close\r\n\r\n"
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("response: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.StatusCode)
+	}
+	return <-evidence
+}
+
+// everyKeyFilter accepts every Evidence key.
+type everyKeyFilter struct{}
+
+func (everyKeyFilter) Include(string) bool { return true }
+
+// Every line of a signature header is in its Evidence, in the order sent and
+// joined with a comma and a space, as RFC 9110 section 5.2 combines them. An
+// empty line keeps its comma.
+func TestEveryLineOfASignatureHeaderIsJoined(t *testing.T) {
+	for _, name := range []string{"Signature", "Signature-Input", "Signature-Agent", "signature"} {
+		for _, c := range []struct {
+			name  string
+			lines []string
+			want  string
+		}{
+			{"two lines", []string{"a=1", "b=2"}, "a=1, b=2"},
+			{"empty first", []string{"", "a=1"}, ", a=1"},
+			{"empty middle", []string{"a=1", "", "b=2"}, "a=1, , b=2"},
+			{"empty last", []string{"a=1", ""}, "a=1, "},
+			{"one line", []string{"a=1"}, "a=1"},
+			{"one empty line", []string{""}, ""},
+		} {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				lines := []string{"GET / HTTP/1.1", "Host: example.com"}
+				for _, line := range c.lines {
+					lines = append(lines, name+": "+line)
+				}
+				got, ok := sentEvidence(t, lines...)["header."+strings.ToLower(name)]
+				if !ok || got != c.want {
+					t.Errorf("the Evidence is %q (present %v), want %q", got, ok, c.want)
+				}
+			})
+		}
+	}
+}
+
+// An ordinary request has the Evidence its lines give and no more. The host
+// is the Host header as sent, and any other repeated header has its first
+// line.
+func TestAnOrdinaryRequestHasItsEvidenceAsSent(t *testing.T) {
+	for _, host := range []string{"example.com", "example.com:80", "Example.com:8080"} {
+		got := sentEvidence(t,
+			"GET /a?u=http://target.example/ HTTP/1.1",
+			"Host: "+host,
+			"X-Forwarded-Host: proxy.example",
+			"Accept: text/html",
+			"Accept: text/plain",
+			"Signature: a=1")
+		want := map[string]string{
+			"header.host":             host,
+			"header.x-forwarded-host": "proxy.example",
+			"header.accept":           "text/html",
+			"header.signature":        "a=1",
+			"header.connection":       "close",
+			"header.protocol":         "http",
+			"query.u":                 "http://target.example/",
+			"server.client-ip":        "127.0.0.1",
+			requestMethodKey:          "GET",
+			requestPathKey:            "/a",
+			requestQueryKey:           "u=http://target.example/",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Host %q: the Evidence is %v, want %v", host, got, want)
+		}
+	}
+}
