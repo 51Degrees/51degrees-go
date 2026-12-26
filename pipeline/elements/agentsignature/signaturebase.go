@@ -61,15 +61,12 @@ const (
 // saying "each component identifier MUST occur only once". Identifiers are
 // compared in their strict serialization, so two spellings of one identifier
 // are the same identifier, and identifiers whose parameters differ are not.
-// A component that is not a string is not an identifier, so it is left for
-// buildSignatureBase to refuse.
+// A component that is not a string repeats in the same way, and one that is
+// listed once is left for buildSignatureBase to refuse.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
 func repeatsAnIdentifier(components []sfItem) bool {
 	seen := make(map[string]struct{}, len(components))
 	for _, component := range components {
-		if _, ok := component.asString(); !ok {
-			continue
-		}
 		identifier := serializeItem(component)
 		if _, dup := seen[identifier]; dup {
 			return true

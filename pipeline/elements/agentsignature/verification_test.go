@@ -1187,3 +1187,33 @@ func TestAComponentOutsideASCIIIsUnavailable(t *testing.T) {
 		wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
 	})
 }
+
+// A component that is not a string, listed twice, reports Malformed before
+// any later check, and is compared as it is written strictly. Listed once,
+// it cannot be rebuilt.
+func TestARepeatedComponentThatIsNotAStringIsMalformed(t *testing.T) {
+	h := withTestKey(t)
+	for _, c := range []struct {
+		components     []string
+		status, reason string
+	}{
+		{[]string{"1", "1"}, StatusInvalid, ReasonMalformed},
+		{[]string{"1", "01"}, StatusInvalid, ReasonMalformed},
+		{[]string{"a", "a"}, StatusInvalid, ReasonMalformed},
+		{[]string{"?1", "?1"}, StatusInvalid, ReasonMalformed},
+		{[]string{"1", "2"}, StatusUnverified, ReasonComponentUnavailable},
+		{[]string{"a", `"a"`}, StatusUnverified, ReasonComponentUnavailable},
+	} {
+		t.Run(strings.Join(c.components, " and "), func(t *testing.T) {
+			s := newSigner()
+			for _, component := range c.components {
+				s.extra = append(s.extra, [2]string{component, ""})
+			}
+			wantOutcome(t, h.process(t, s.signRequest().evidence("header")), c.status, c.reason)
+			if c.reason == ReasonMalformed {
+				s.created = nil
+				wantOutcome(t, h.process(t, s.signRequest().evidence("header")), c.status, c.reason)
+			}
+		})
+	}
+}
