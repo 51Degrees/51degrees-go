@@ -195,9 +195,12 @@ func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	if !ok {
 		return signatureAgent{}, false
 	}
-	agentType, ok := stringOrTokenParameter(item.parameters, "type")
-	if !ok {
-		agentType = AgentTypeDirectory
+	agentType := AgentTypeDirectory
+	if _, typed := parameter(item.parameters, "type"); typed {
+		// A type that is not a String or a Token names none of the types.
+		if agentType, ok = stringOrTokenParameter(item.parameters, "type"); !ok {
+			return signatureAgent{}, false
+		}
 	}
 	if agentType != AgentTypeDirectory && agentType != AgentTypeJWKSURI &&
 		agentType != AgentTypeCIMD {
