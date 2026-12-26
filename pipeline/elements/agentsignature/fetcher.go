@@ -310,7 +310,7 @@ func (f *fetcher) logRegistry(rawURL, reason string) {
 
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {
 	if d.inMilliseconds {
-		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, rawURL))
+		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, loggable(rawURL)))
 	}
 }
 

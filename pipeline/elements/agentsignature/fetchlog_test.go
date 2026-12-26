@@ -110,3 +110,49 @@ func TestTheTextOfAFailedFetchIsCleanedAndCut(t *testing.T) {
 		})
 	}
 }
+
+// An address or a key id in any other line is cleaned and cut in the same
+// way, at warning and at debug level.
+func TestTheTextOfEveryOtherLineIsCleanedAndCut(t *testing.T) {
+	for _, c := range []struct {
+		name, level, message string
+		write                func(e *Element, text string)
+	}{
+		{"a shared secret", "level=WARN", "using key id '%s'.", func(e *Element, text string) {
+			e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, text)
+		}},
+		{"a first Timeout", "level=WARN", "directory at '%s' had not been fetched", func(e *Element, text string) {
+			e.logDirectoryPending(text)
+		}},
+		{"a later Timeout", "level=DEBUG", "directory at '%s' had not been fetched", func(e *Element, text string) {
+			e.logDirectoryPending(text)
+			e.logDirectoryPending(text)
+		}},
+		{"key times", "level=DEBUG", "directory at '%s' carried key times", func(e *Element, text string) {
+			e.fetcher.reportMilliseconds(text, &keyDirectory{inMilliseconds: true})
+		}},
+		{"too many fetches", "level=DEBUG", "directory at '%s' was not fetched", func(e *Element, text string) {
+			e.cache.running.Add(maximumFetchesRunning)
+			defer e.cache.running.Add(-maximumFetchesRunning)
+			e.cache.lookup(&signatureAgent{keyURL: text, agentType: AgentTypeDirectory}, testNow)
+		}},
+	} {
+		for _, text := range [][2]string{
+			{"https://a.test/x' FAKE\n\\", `https://a.test/x\x27 FAKE\x0a\\`},
+			{strings.Repeat("b", 500), strings.Repeat("b", 200) + "..."},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				h := newHarness(t, newFakeTransport(), nil)
+				c.write(h.element, text[0])
+				// The text handler writes the message as a quoted string.
+				want := strings.Trim(strconv.Quote(fmt.Sprintf(c.message, text[1])), `"`)
+				for _, line := range strings.Split(h.log.String(), "\n") {
+					if strings.Contains(line, c.level) && strings.Contains(line, want) {
+						return
+					}
+				}
+				t.Errorf("no line at %s has %s. The log is:\n%s", c.level, want, h.log)
+			})
+		}
+	}
+}

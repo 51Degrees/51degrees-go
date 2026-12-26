@@ -695,7 +695,7 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 		!e.rememberOnce(e.sharedSecretsLogged, keyID) {
 		return
 	}
-	e.Logger().Warn(fmt.Sprintf(logSharedSecretAlgorithm, algorithm, keyID))
+	e.Logger().Warn(fmt.Sprintf(logSharedSecretAlgorithm, algorithm, loggable(keyID)))
 }
 
 // logDirectoryPending logs the first Timeout for each directory at warning
@@ -703,7 +703,7 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 // every later one at debug level, so a popular agent's slow directory does
 // not drown the log.
 func (e *Element) logDirectoryPending(keyURL string) {
-	message := fmt.Sprintf(logDirectoryPending, keyURL, e.settings.waitBudget.Milliseconds())
+	message := fmt.Sprintf(logDirectoryPending, loggable(keyURL), e.settings.waitBudget.Milliseconds())
 	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
 		e.rememberOnce(e.pendingLogged, keyURL) {
 		e.Logger().Warn(message)

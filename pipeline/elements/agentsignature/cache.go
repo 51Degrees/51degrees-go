@@ -185,7 +185,7 @@ func (c *directoryCache) start(s *slot, p *pending) {
 	if c.running.Add(1) > maximumFetchesRunning {
 		c.running.Add(-1)
 		c.fetcher.logger.Debug(fmt.Sprintf("The key directory at '%s' was "+
-			"not fetched because %d fetches are already running.", s.url,
+			"not fetched because %d fetches are already running.", loggable(s.url),
 			maximumFetchesRunning))
 		p.complete(&directoryEntry{failure: fmt.Sprintf(
 			"%d fetches were already running", maximumFetchesRunning)})
