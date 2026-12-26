@@ -30,8 +30,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -516,4 +519,90 @@ func TestTheLevelOfAFailureFollowsWhetherAFetchWasTried(t *testing.T) {
 			}
 		})
 	}
+}
+
+// panickingHandler is a log handler that panics on every line while it is on.
+type panickingHandler struct {
+	slog.Handler
+	on *atomic.Bool
+}
+
+func (p panickingHandler) Handle(ctx context.Context, r slog.Record) error {
+	if p.on.Load() {
+		panic("the log handler failed")
+	}
+	return p.Handler.Handle(ctx, r)
+}
+
+// A logger that panics on a line about a fetch leaves no fetch unfinished and
+// no place taken, so the address is fetched once the logger works.
+func TestALoggerThatPanicsLeavesNoFetchUnfinished(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		running int64
+	}{
+		{"a failed fetch", 0},
+		{"too many fetches", maximumFetchesRunning},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			on := &atomic.Bool{}
+			h, clock := clockHarness(t, newFakeTransport(), func(b *Builder) *Builder {
+				return b.SetLogger(slog.New(panickingHandler{logTo(&strings.Builder{}).Handler(), on}))
+			})
+			agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
+			lookup := func() *directoryEntry {
+				return h.element.cache.lookup(agent, time.Now().Add(time.Second))
+			}
+			h.element.cache.running.Add(c.running)
+			on.Store(true)
+			func() {
+				defer func() { _ = recover() }()
+				lookup()
+			}()
+			on.Store(false)
+			h.element.cache.running.Add(-c.running)
+			waitForFetches(t, h)
+			h.transport.with(testDirectoryURL, directoryResponse(testDirectory("")))
+			clock.advance(time.Hour)
+			if entry := lookup(); entry == nil || !entry.succeeded() {
+				t.Errorf("the next lookup gave %v, want the directory", entry)
+			}
+		})
+	}
+}
+
+// A logger that panics on every line of a read of the registries or of the
+// reachability check ends that work and not the process, so the work is done in
+// a process of its own.
+func TestALoggerThatPanicsEndsNoProcess(t *testing.T) {
+	const child = "AGENT_SIGNATURE_PANICKING_LOGGER"
+	if os.Getenv(child) == "" {
+		command := exec.Command(os.Args[0], "-test.run=^TestALoggerThatPanicsEndsNoProcess$")
+		command.Env = append(os.Environ(), child+"=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Errorf("the process ended with %v. Its output is:\n%.300s", err, output)
+		}
+		return
+	}
+	on := &atomic.Bool{}
+	on.Store(true)
+	h := newHarness(t, newFakeTransport().
+		with(testDirectoryURL, directoryResponse(testDirectory(""))), func(b *Builder) *Builder {
+		return b.SetRegistry("https://cards.test/registry.txt").
+			SetReachabilityCheckURL("https://check.test/keys").
+			SetWaitBudget(10 * time.Second).
+			SetLogger(slog.New(panickingHandler{logTo(&strings.Builder{}).Handler(), on}))
+	})
+	wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
+		StatusVerified, ReasonVerified)
+	select {
+	case <-h.element.cards.done:
+	case <-time.After(5 * time.Second):
+		t.Error("the registries were still being read after 5 seconds")
+	}
+	for i := 0; h.transport.count("https://check.test/keys") == 0 && i < 1000; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The line about the check is written just after its fetch.
+	time.Sleep(200 * time.Millisecond)
 }
