@@ -31,6 +31,7 @@ import (
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 // Builder constructs a CloudRequestEngine, which authenticates with a
@@ -247,6 +248,7 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 		httpClient:              client,
 		resourceKey:             resourceKey,
 		licenseKey:              licenseKey,
+		licenseKeys:             hiding.New(hiding.LicenseKeys(licenseKey)...),
 		requestedProperties:     requested,
 		origin:                  b.origin,
 		dataEndpoint:            dataEndpoint,
