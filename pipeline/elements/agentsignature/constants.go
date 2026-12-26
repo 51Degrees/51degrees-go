@@ -263,6 +263,11 @@ const maximumSignaturesChecked = 3
 // the warnings written once each.
 const maximumLoggedKeys = 1000
 
+// warnedAddressesReset is how long the addresses whose failed fetch was
+// warned of are remembered, from the first of them. The set is then emptied,
+// so each can be warned of again.
+const warnedAddressesReset = 60 * time.Minute
+
 // maximumLoggedCharacters is the most characters of a text from a request or
 // a response that a line about a failed fetch holds.
 const maximumLoggedCharacters = 200

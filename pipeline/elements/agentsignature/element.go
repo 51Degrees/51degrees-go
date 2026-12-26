@@ -116,6 +116,8 @@ type Element struct {
 	sharedSecretsLogged map[string]struct{}
 	pendingLogged       map[string]struct{}
 	failuresLogged      map[string]struct{}
+	// failuresSince is when the first address in failuresLogged was added.
+	failuresSince time.Time
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -179,9 +181,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
-		firstFailure: func(address string) bool {
-			return e.rememberOnce(e.failuresLogged, address)
-		},
+		firstFailure:     e.firstFailure,
 	}
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
@@ -714,6 +714,20 @@ func (e *Element) logDirectoryPending(keyURL string) {
 		e.Logger().Log(context.Background(), level, fmt.Sprintf(logDirectoryPending,
 			loggable(keyURL), e.settings.waitBudget.Milliseconds()))
 	}
+}
+
+// firstFailure reports whether a failed fetch of the address is the first to
+// be warned of since the addresses were last forgotten, which happens every
+// warnedAddressesReset.
+func (e *Element) firstFailure(address string) bool {
+	now := e.settings.clock()
+	e.loggedMu.Lock()
+	if now.Sub(e.failuresSince) >= warnedAddressesReset {
+		clear(e.failuresLogged)
+		e.failuresSince = now
+	}
+	e.loggedMu.Unlock()
+	return e.rememberOnce(e.failuresLogged, address)
 }
 
 // rememberOnce adds key to set, giving true the first time and false

@@ -271,3 +271,37 @@ func TestANameResolvingToARefusedAddressIsNotWarnedOf(t *testing.T) {
 		}
 	}
 }
+
+// The addresses warned of are forgotten after an hour, so one already warned
+// of is warned of again, and so is a new one after the limit was reached.
+// Neither is before then.
+func TestTheAddressesWarnedOfAreForgottenAfterAnHour(t *testing.T) {
+	h, clock := clockHarness(t, newFakeTransport(), nil)
+	// warns reports whether a failed fetch of the address is warned of.
+	warns := func(address string) bool {
+		before := failureLines(h.log.String(), "WARN")
+		h.element.fetcher.failed(address, "the request was redirected")
+		return failureLines(h.log.String(), "WARN") > before
+	}
+	agent := func(i int) string { return fmt.Sprintf("https://agent%d.test", i) }
+	for i := 0; i < maximumLoggedKeys; i++ {
+		h.element.fetcher.failed(agent(i), "the request was redirected")
+	}
+	if got := failureLines(h.log.String(), "WARN"); got != maximumLoggedKeys {
+		t.Fatalf("the log has %d warnings, want %d", got, maximumLoggedKeys)
+	}
+	clock.advance(time.Hour - time.Second)
+	if warns(agent(0)) || warns(agent(maximumLoggedKeys)) {
+		t.Error("an address was warned of before the reset")
+	}
+	clock.advance(time.Second)
+	if !warns(agent(0)) {
+		t.Error("an address warned of before the reset was not warned of after it")
+	}
+	if !warns(agent(maximumLoggedKeys)) {
+		t.Error("a new address was not warned of after the reset")
+	}
+	if warns(agent(0)) {
+		t.Error("an address was warned of twice after the reset")
+	}
+}
