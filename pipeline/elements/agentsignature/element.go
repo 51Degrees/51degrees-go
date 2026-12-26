@@ -125,7 +125,8 @@ type Element struct {
 // maximumLoggedKeys of them, and is emptied every warnedReset.
 type warnedSet struct {
 	keys map[string]struct{}
-	// since is when the first of the keys was added.
+	// since is when the first of the keys was added, with the monotonic
+	// reading the clock gave it.
 	since time.Time
 }
 

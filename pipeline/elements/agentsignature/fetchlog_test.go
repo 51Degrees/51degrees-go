@@ -33,6 +33,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // failureLines counts the lines of the log at a level that say a key
@@ -341,6 +342,50 @@ func TestTheOtherKeysWarnedOfAreForgottenAfterAnHour(t *testing.T) {
 			clock.advance(time.Second)
 			if got := warnings(0, maximumLoggedKeys, 0); got != 2 {
 				t.Errorf("the log has %d warnings after the hour, want 2", got)
+			}
+		})
+	}
+}
+
+// setBack gives t as time.Now would have given it had the system clock been
+// set back by d, which leaves the monotonic reading as it was. The seconds of
+// the system clock start at bit 30 of the first word of such a time.
+func setBack(t time.Time, d time.Duration) time.Time {
+	*(*uint64)(unsafe.Pointer(&t)) -= uint64(d/time.Second) << 30
+	return t
+}
+
+// A system clock set back does not change when the keys warned of are
+// forgotten.
+func TestASystemClockSetBackKeepsNoWarningBack(t *testing.T) {
+	const back = 24 * time.Hour
+	for _, c := range []struct {
+		name  string
+		write func(e *Element)
+	}{
+		{"failed fetches", func(e *Element) { e.fetcher.failed("https://agent.test", "the request was redirected") }},
+		{"shared secrets", func(e *Element) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, "key") }},
+		{"first Timeouts", func(e *Element) { e.logDirectoryPending("https://agent.test") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, clock := clockHarness(t, newFakeTransport(), nil)
+			// The clock the Element reads where no test gives it another.
+			clock.now = NewBuilder().settings.clock()
+			set := setBack(clock.now, back)
+			if set.Sub(clock.now) != 0 || !set.Round(0).Equal(clock.now.Round(0).Add(-back)) {
+				t.Fatalf("%v set back by %v is %v", clock.now, back, set)
+			}
+			c.write(h.element)
+			clock.now = set
+			for _, step := range []struct {
+				after time.Duration
+				want  int
+			}{{time.Hour - time.Second, 1}, {time.Second, 2}} {
+				clock.advance(step.after)
+				c.write(h.element)
+				if got := strings.Count(h.log.String(), "level=WARN"); got != step.want {
+					t.Errorf("the log has %d warnings, want %d", got, step.want)
+				}
 			}
 		})
 	}
