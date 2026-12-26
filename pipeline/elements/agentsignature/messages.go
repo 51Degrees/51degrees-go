@@ -60,6 +60,8 @@ const (
 		"%s. The signature status is unaffected."
 	logRegistryFetchFailed = "The agent card registry at '%s' could not be " +
 		"read because %s. The signature status is unaffected."
+	logRegistryCardsNotRead = "%d of the %d agent cards in the registry at " +
+		"'%s' could not be read."
 	logRegistryIgnored = "The agent card registry at '%s' is ignored. The " +
 		"element reads a registry only at an HTTPS address that carries no " +
 		"user information and is not written as an IP address the element " +

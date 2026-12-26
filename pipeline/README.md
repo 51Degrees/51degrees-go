@@ -65,7 +65,9 @@ fine against other versions, but additional caution should be applied.
     Device Detection and before the Derived Property Element. Its own client
     fetches key directories directly and uses no proxy from the environment.
     Where outbound HTTPS must go through a proxy, give it a client of your
-    own in code with `SetHTTPClient`.
+    own in code with `SetHTTPClient`. With a client of your own, a host name
+    that resolves to an address that may not be fetched counts as a failed
+    fetch, so it is logged as a warning.
 - **did** - Reads a 51Did, the 51Degrees identifier, and exposes each of its
   fields by name. Its client verifies a 51Did with the remote server and
   redeems a sealed creator context result, and its Human Confidence client

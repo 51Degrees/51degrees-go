@@ -24,6 +24,7 @@ package agentsignature
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -107,18 +108,32 @@ type Element struct {
 	settings settings
 	client   *http.Client
 	fetcher  *fetcher
-	cache    *directoryCache
+	// registryFetcher reads the registries and their cards, and remembers the
+	// cards it warned of apart from the addresses that requests name.
+	registryFetcher *fetcher
+	cache           *directoryCache
 
 	cardsOnce sync.Once
 	cards     *cardsPending
 
 	loggedMu            sync.Mutex
-	sharedSecretsLogged map[string]struct{}
-	pendingLogged       map[string]struct{}
-	failuresLogged      map[string]struct{}
+	sharedSecretsLogged warnedSet
+	pendingLogged       warnedSet
+	failuresLogged      warnedSet
+	cardFailuresLogged  warnedSet
 
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+// warnedSet holds a SHA-256 digest of each key a warning was written for, up to
+// maximumLoggedKeys of them, and is emptied every warnedReset. A digest has one
+// size, where a key can be as long as what was sent.
+type warnedSet struct {
+	keys map[string]struct{}
+	// since is when the first of the keys was added, with the monotonic
+	// reading the clock gave it.
+	since time.Time
 }
 
 // cardsPending is the read of the registries, which requests wait on for at
@@ -140,12 +155,9 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		filterKeys = append(filterKeys, querySource.keys()...)
 	}
 	e := &Element{
-		BaseElement:         core.NewBaseElement(DataKey, core.NewWhitelistFilter(filterKeys...), logger),
-		settings:            s,
-		sharedSecretsLogged: map[string]struct{}{},
-		pendingLogged:       map[string]struct{}{},
-		failuresLogged:      map[string]struct{}{},
-		closed:              make(chan struct{}),
+		BaseElement: core.NewBaseElement(DataKey, core.NewWhitelistFilter(filterKeys...), logger),
+		settings:    s,
+		closed:      make(chan struct{}),
 	}
 	e.client = s.client
 	if e.client == nil {
@@ -179,8 +191,8 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
-		firstFailure: func(address string) bool {
-			return e.rememberOnce(e.failuresLogged, address)
+		firstFailure: func(key string) bool {
+			return e.rememberOnce(&e.failuresLogged, key)
 		},
 	}
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
@@ -189,6 +201,11 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		waitBudget:       s.waitBudget,
 		fetchTimeout:     s.fetchTimeout,
 	})
+	registryFetcher := *e.fetcher
+	registryFetcher.firstFailure = func(key string) bool {
+		return e.rememberOnce(&e.cardFailuresLogged, key)
+	}
+	e.registryFetcher = &registryFetcher
 	var props []core.PropertyMetadata
 	for _, name := range []string{PropertyStatus, PropertyReason, PropertyAgent,
 		PropertyKeyID, PropertyAlgorithm, PropertyCreated, PropertyExpires,
@@ -331,9 +348,11 @@ func (e *Element) startReachabilityCheck() {
 		ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 		defer cancel()
 		// The check logs its own outcome below, so the fetch logs nothing,
-		// as no request is involved.
+		// as no request is involved, and it leaves the address's warning to
+		// the first request that names it.
 		quiet := *e.fetcher
 		quiet.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		quiet.firstFailure = func(string) bool { return false }
 		entry := quiet.fetch(ctx, checkURL, AgentTypeDirectory)
 		if entry.succeeded() {
 			e.Logger().Info(fmt.Sprintf(logReachabilityGood, checkURL))
@@ -345,6 +364,13 @@ func (e *Element) startReachabilityCheck() {
 			e.Logger().Error(fmt.Sprintf(logReachabilityBad, checkURL, entry.failure))
 		}
 	}()
+}
+
+// withoutPanic runs a call to code of the application's HTTP client on a
+// goroutine that nothing waits for, where a panic would end the process.
+func withoutPanic(call func()) {
+	defer func() { _ = recover() }()
+	call()
 }
 
 // Process adds the Element Data, and sets IsCrawler in the device Element
@@ -631,9 +657,9 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 			defer close(p.done)
 			defer func() {
 				if r := recover(); r != nil {
+					p.cards = nil
 					e.fetcher.logRegistry(strings.Join(e.settings.registries, ", "),
 						"the read did not complete")
-					p.cards = nil
 				}
 			}()
 			p.cards = e.loadCards()
@@ -660,67 +686,91 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 
 // loadCards reads every configured registry and the cards it lists, one after
 // another, all within one fetch timeout. Where the timeout runs out, each
-// registry and card left unread is logged.
+// registry left unread is logged. A registry that was read has one warning
+// that gives how many of its cards could not be, if any, with the cards left
+// when the timeout ran out among them.
 func (e *Element) loadCards() map[string]*agentCard {
 	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 	defer cancel()
 	cards := map[string]*agentCard{}
 	for _, registry := range e.settings.registries {
 		if ctx.Err() != nil {
-			e.fetcher.logRegistry(registry, "the fetch timeout ran out before it was read")
+			e.registryFetcher.logRegistry(registry, "the fetch timeout ran out before it was read")
 			continue
 		}
-		listed := e.fetcher.fetchRegistry(ctx, registry)
-		for i, cardURL := range listed {
+		listed := e.registryFetcher.fetchRegistry(ctx, registry)
+		notRead := len(listed)
+		for _, cardURL := range listed {
 			if ctx.Err() != nil {
-				e.fetcher.logRegistry(registry, fmt.Sprintf(
-					"the fetch timeout ran out with %d of its cards not read", len(listed)-i))
 				break
 			}
-			if card := e.fetcher.fetchCard(ctx, cardURL); card != nil && card.jwksURI != "" {
+			card, _ := e.registryFetcher.fetchCard(ctx, cardURL)
+			if card == nil {
+				continue
+			}
+			notRead--
+			if card.jwksURI != "" {
 				cards[card.jwksURI] = card
 			}
+		}
+		if notRead > 0 {
+			e.registryFetcher.logCardsNotRead(registry, notRead, len(listed))
 		}
 	}
 	return cards
 }
 
 // reportUnsupportedAlgorithm logs a shared secret arriving from an agent,
-// which points at a misconfigured agent, once for each key rather than on
-// every request. The key id is chosen by whoever holds the directory, so the
-// set remembered is bounded.
+// which points at a misconfigured agent, at warning level once for each key in
+// warnedReset and at debug level after that. The key id is chosen by whoever
+// holds the directory, so the set remembered is bounded.
 func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
-	if algorithm != AlgorithmHMACSHA256 ||
-		!e.Logger().Enabled(context.Background(), slog.LevelWarn) ||
-		!e.rememberOnce(e.sharedSecretsLogged, keyID) {
+	if algorithm != AlgorithmHMACSHA256 {
 		return
 	}
-	e.Logger().Warn(fmt.Sprintf(logSharedSecretAlgorithm, algorithm, keyID))
+	level := slog.LevelDebug
+	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
+		e.rememberOnce(&e.sharedSecretsLogged, keyID) {
+		level = slog.LevelWarn
+	}
+	if e.Logger().Enabled(context.Background(), level) {
+		e.Logger().Log(context.Background(), level, fmt.Sprintf(logSharedSecretAlgorithm,
+			algorithm, loggable(keyID)))
+	}
 }
 
-// logDirectoryPending logs the first Timeout for each directory at warning
-// level, so a slow or unreachable directory shows in production logs, and
-// every later one at debug level, so a popular agent's slow directory does
-// not drown the log.
+// logDirectoryPending logs the first Timeout for each directory in
+// warnedReset at warning level, so a slow or unreachable directory shows in
+// production logs, and every later one at debug level, so a popular agent's
+// slow directory does not drown the log.
 func (e *Element) logDirectoryPending(keyURL string) {
-	message := fmt.Sprintf(logDirectoryPending, keyURL, e.settings.waitBudget.Milliseconds())
+	level := slog.LevelDebug
 	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
-		e.rememberOnce(e.pendingLogged, keyURL) {
-		e.Logger().Warn(message)
-		return
+		e.rememberOnce(&e.pendingLogged, keyURL) {
+		level = slog.LevelWarn
 	}
-	e.Logger().Debug(message)
+	if e.Logger().Enabled(context.Background(), level) {
+		e.Logger().Log(context.Background(), level, fmt.Sprintf(logDirectoryPending,
+			loggable(keyURL), e.settings.waitBudget.Milliseconds()))
+	}
 }
 
 // rememberOnce adds key to set, giving true the first time and false
-// afterwards, or once the set holds as many as it may.
-func (e *Element) rememberOnce(set map[string]struct{}, key string) bool {
+// afterwards, or once the set holds as many as it may. A set whose
+// warnedReset has passed is emptied first.
+func (e *Element) rememberOnce(set *warnedSet, key string) bool {
+	now := e.settings.clock()
+	sum := sha256.Sum256([]byte(key))
+	digest := string(sum[:])
 	e.loggedMu.Lock()
 	defer e.loggedMu.Unlock()
-	if _, seen := set[key]; seen || len(set) >= maximumLoggedKeys {
+	if set.keys == nil || now.Sub(set.since) >= warnedReset {
+		set.keys, set.since = map[string]struct{}{}, now
+	}
+	if _, seen := set.keys[digest]; seen || len(set.keys) >= maximumLoggedKeys {
 		return false
 	}
-	set[key] = struct{}{}
+	set.keys[digest] = struct{}{}
 	return true
 }
 

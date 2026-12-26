@@ -35,8 +35,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // userAgentProduct names the product in the User-Agent of every fetch.
@@ -69,10 +71,14 @@ type fetcher struct {
 	clock            func() time.Time
 	userAgent        string
 	maxResponseBytes int
-	// firstFailure reports whether a failure of the address is the first one
-	// to be logged as a warning. It gives false once it has remembered as
-	// many addresses as it may.
-	firstFailure func(address string) bool
+	// firstFailure reports whether a failure of the document with the key
+	// that documentKey gives is the first one to be logged as a warning in
+	// the last warnedReset. It gives false once it has remembered as many
+	// documents as it may.
+	firstFailure func(key string) bool
+	// running counts the fetches running now, for the cache's limit on them.
+	// A request the client still has after its fetch ended counts too.
+	running *atomic.Int64
 }
 
 // fetch fetches the keys at rawURL for a member of type agentType, within
@@ -80,7 +86,7 @@ type fetcher struct {
 // gives a failed entry for anything that goes wrong.
 func (f *fetcher) fetch(ctx context.Context, rawURL, agentType string) *directoryEntry {
 	if !isSafeURL(rawURL) {
-		return f.failed(rawURL, errRefusedAddress.Error())
+		return f.notFetched(rawURL, errRefusedAddress.Error())
 	}
 	if agentType == AgentTypeCIMD {
 		return f.fetchCardAndKeys(ctx, rawURL)
@@ -92,41 +98,46 @@ func (f *fetcher) fetch(ctx context.Context, rawURL, agentType string) *director
 func (f *fetcher) readInline(value string, content []byte) *directoryEntry {
 	d, ok := parseDirectoryText(string(content))
 	if !ok {
-		return f.failed(value, "the directory could not be read")
+		return f.notFetched(value, "the directory could not be read")
 	}
 	f.reportMilliseconds(value, d)
 	return &directoryEntry{directory: d, fetchedAt: f.clock()}
 }
 
-// fetchCard fetches an agent card, or gives nil where it cannot be read.
-func (f *fetcher) fetchCard(ctx context.Context, cardURL string) *agentCard {
+// fetchCard fetches an agent card, or gives nil where it cannot be read. The
+// error is why no fetch was tried, and nil where one was.
+func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, error) {
 	response, err := f.send(ctx, cardURL, JSONMediaType)
+	if notTried(err) {
+		f.logFailure(logCardFetchFailed, cardURL, "", err.Error())
+		return nil, err
+	}
 	if err != nil {
 		f.logCard(cardURL, loggable(err.Error()))
-		return nil
+		return nil, nil
 	}
-	defer response.Body.Close()
+	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		f.logCard(cardURL, fmt.Sprintf("the response status was %d", response.StatusCode))
-		return nil
+		return nil, nil
 	}
 	// The registry draft says a card is returned directly with a 200, so a
 	// card reached through a redirect is not the card asked for.
 	if wasRedirected(response, cardURL) {
 		f.logCard(cardURL, "the request was redirected")
-		return nil
+		return nil, nil
 	}
-	body, ok := f.readBody(response)
-	if !ok {
-		f.logCard(cardURL, "the card was too long to read")
-		return nil
+	body, failure := f.readBody(ctx, response, "the card was too long to read")
+	if failure != "" {
+		f.logCard(cardURL, failure)
+		return nil, nil
 	}
 	card, ok := parseCard(string(body), cardURL)
 	if !ok {
 		f.logCard(cardURL, "the card could not be read")
-		return nil
+		return nil, nil
 	}
-	return card
+	return card, nil
 }
 
 // fetchRegistry fetches a registry of agent cards and gives the card
@@ -141,51 +152,57 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 		f.logRegistry(registryURL, loggable(err.Error()))
 		return nil
 	}
-	defer response.Body.Close()
+	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		f.logRegistry(registryURL, fmt.Sprintf("the response status was %d", response.StatusCode))
 		return nil
 	}
-	body, ok := f.readBody(response)
-	if !ok {
-		f.logRegistry(registryURL, "the registry was too long to read")
+	body, failure := f.readBody(ctx, response, "the registry was too long to read")
+	if failure != "" {
+		f.logRegistry(registryURL, failure)
 		return nil
 	}
 	return parseRegistry(string(body))
 }
 
 func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directoryEntry {
-	card := f.fetchCard(ctx, cardURL)
+	card, err := f.fetchCard(ctx, cardURL)
+	if err != nil {
+		return f.notFetched(cardURL, err.Error())
+	}
 	if card == nil {
-		return f.failed(cardURL, "the agent card could not be read")
+		return f.failed(cardURL, AgentTypeCIMD, "the agent card could not be read")
 	}
 	if card.jwks != nil {
 		return &directoryEntry{directory: card.jwks, card: card, fetchedAt: f.clock()}
 	}
 	if card.jwksURI == "" {
-		return f.failed(cardURL, "the agent card names no keys")
+		return f.failed(cardURL, AgentTypeCIMD, "the agent card names no keys")
 	}
 	// The card was fetched because of a header the sender wrote, so the
 	// address it names is checked as the header's own is.
 	if !isSafeURL(card.jwksURI) {
-		return f.failed(cardURL, "the agent card names an address that may not be fetched")
+		return f.notFetched(cardURL, "the agent card names an address that may not be fetched")
 	}
 	return f.fetchDirectory(ctx, card.jwksURI, AgentTypeJWKSURI, card)
 }
 
 func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, card *agentCard) *directoryEntry {
 	response, err := f.send(ctx, rawURL, DirectoryMediaType)
-	if err != nil {
-		return f.failed(rawURL, loggable(err.Error()))
+	if notTried(err) {
+		return f.notFetched(rawURL, err.Error())
 	}
-	defer response.Body.Close()
+	if err != nil {
+		return f.failed(rawURL, agentType, loggable(err.Error()))
+	}
+	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return f.failed(rawURL, fmt.Sprintf("the response status was %d", response.StatusCode))
+		return f.failed(rawURL, agentType, fmt.Sprintf("the response status was %d", response.StatusCode))
 	}
 	// The well known path is what ties a key set to a domain, so a response
 	// from anywhere else is not the document asked for.
 	if wasRedirected(response, rawURL) {
-		return f.failed(rawURL, "the request was redirected")
+		return f.failed(rawURL, agentType, "the request was redirected")
 	}
 	mediaType, hasType := mediaTypeOf(response)
 	if !acceptableMediaType(mediaType, hasType, agentType) {
@@ -193,19 +210,19 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		if !hasType {
 			shown = "absent"
 		}
-		return f.failed(rawURL, fmt.Sprintf("the media type was '%s'", loggable(shown)))
+		return f.failed(rawURL, agentType, fmt.Sprintf("the media type was '%s'", loggable(shown)))
 	}
-	body, ok := f.readBody(response)
-	if !ok {
-		return f.failed(rawURL, "the document was too long to read")
+	body, failure := f.readBody(ctx, response, "the document was too long to read")
+	if failure != "" {
+		return f.failed(rawURL, agentType, failure)
 	}
 	d, ok := parseDirectoryText(string(body))
 	if !ok {
-		return f.failed(rawURL, "the directory could not be read")
+		return f.failed(rawURL, agentType, "the directory could not be read")
 	}
 	f.reportMilliseconds(rawURL, d)
 	if reason := verifyResponseSignature(rawURL, response, body, d); reason != "" {
-		return f.failed(rawURL, reason)
+		return f.failed(rawURL, agentType, reason)
 	}
 	return &directoryEntry{directory: d, card: card, fetchedAt: f.clock(),
 		maxAge: maxAgeOf(response)}
@@ -213,6 +230,12 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 
 // errTimedOut is the error of a fetch whose time ran out before it started.
 var errTimedOut = errors.New("the fetch timed out")
+
+// notTried reports whether the error of send means that nothing was sent,
+// because the Element refuses the address or no time was left.
+func notTried(err error) bool {
+	return errors.Is(err, errRefusedAddress) || errors.Is(err, errTimedOut)
+}
 
 func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Response, error) {
 	if ctx.Err() != nil {
@@ -224,7 +247,13 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", f.userAgent)
-	response, err := f.client.Do(request)
+	response, err := within(ctx, f.running, func() (*http.Response, error) {
+		return f.client.Do(request)
+	}, func(late *http.Response) {
+		if late != nil && late.Body != nil {
+			late.Body.Close()
+		}
+	})
 	if errors.Is(err, errRefusedAddress) {
 		return nil, errRefusedAddress
 	}
@@ -237,80 +266,163 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 	return response, err
 }
 
-// readBody gives the body, or false where it is longer than the limit,
-// whether the response declared the length or not. No more than one byte
-// beyond the limit is read, because the address is chosen by whoever sent
-// the request being checked.
-func (f *fetcher) readBody(response *http.Response) ([]byte, bool) {
-	if response.ContentLength > int64(f.maxResponseBytes) {
-		return nil, false
+// within runs call, which is work of an HTTP client that the caller may have
+// supplied, on a goroutine of its own and gives what it returns. A panic in it
+// is given as an error, so it fails that request and no other. Where ctx ends
+// first it gives the error of ctx at once, so a client that does not stop at
+// the time limit cannot hold up the fetch or the line that logs it. What call
+// returns after that goes to late, and until then the call counts as running.
+func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, error), late func(T)) (T, error) {
+	type outcome struct {
+		value    T
+		err      error
+		panicked any
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(f.maxResponseBytes)+1))
-	if err != nil || len(body) > f.maxResponseBytes {
-		return nil, false
+	// taken is set by whichever comes first, the outcome or the end of ctx.
+	var taken atomic.Bool
+	outcomes := make(chan outcome, 1)
+	go func() {
+		var o outcome
+		func() {
+			defer func() { o.panicked = recover() }()
+			o.value, o.err = call()
+		}()
+		if !taken.Swap(true) {
+			outcomes <- o
+			return
+		}
+		defer running.Add(-1)
+		withoutPanic(func() { late(o.value) })
+	}()
+	var o outcome
+	select {
+	case o = <-outcomes:
+	case <-ctx.Done():
+		running.Add(1)
+		if !taken.Swap(true) {
+			return o.value, ctx.Err()
+		}
+		running.Add(-1)
+		o = <-outcomes
 	}
-	return body, true
+	if o.panicked != nil {
+		return o.value, fmt.Errorf("the HTTP client panicked with %v", o.panicked)
+	}
+	return o.value, o.err
 }
 
-func (f *fetcher) failed(rawURL, reason string) *directoryEntry {
-	f.logFailure(logDirectoryFetchFailed, rawURL, reason)
+// readBody gives the body, or why it could not be read, which is tooLong where
+// it is longer than the limit, whether the response declared the length or not.
+// No more than one byte beyond the limit is read, because the address is chosen
+// by whoever sent the request being checked.
+func (f *fetcher) readBody(ctx context.Context, response *http.Response, tooLong string) ([]byte, string) {
+	if response.ContentLength > int64(f.maxResponseBytes) {
+		return nil, tooLong
+	}
+	// The goroutine that reads the body closes it, as closing one that is
+	// still being read can wait for the read.
+	stream := response.Body
+	response.Body = http.NoBody
+	body, err := within(ctx, f.running, func() ([]byte, error) {
+		defer stream.Close()
+		return io.ReadAll(io.LimitReader(stream, int64(f.maxResponseBytes)+1))
+	}, func([]byte) {})
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err().Error()
+	}
+	if err != nil {
+		return nil, loggable(err.Error())
+	}
+	if len(body) > f.maxResponseBytes {
+		return nil, tooLong
+	}
+	return body, ""
+}
+
+// failed gives the failed entry of an address fetched as agentType.
+func (f *fetcher) failed(rawURL, agentType, reason string) *directoryEntry {
+	f.logFailure(logDirectoryFetchFailed, rawURL, agentType, reason)
+	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
+}
+
+// notFetched gives the failed entry of an address no fetch was tried for,
+// because the Element refuses it, the keys came in the header itself or no time
+// was left, or of an agent card whose keys are at an address the Element
+// refuses.
+func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
+	f.logFailure(logDirectoryFetchFailed, rawURL, "", reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
 }
 
 func (f *fetcher) logCard(rawURL, reason string) {
-	f.logFailure(logCardFetchFailed, rawURL, reason)
+	f.logFailure(logCardFetchFailed, rawURL, AgentTypeCIMD, reason)
 }
 
-// logFailure logs the first failure of each address at warning level, for as
-// many addresses as may be remembered, and every other one at debug level. The
-// address can come from a request or a response, so it is written by loggable,
-// as each caller writes such text in the reason.
-func (f *fetcher) logFailure(format, rawURL, reason string) {
-	address := loggable(rawURL)
-	message := fmt.Sprintf(format, address, reason)
-	if f.logger.Enabled(context.Background(), slog.LevelWarn) && f.firstFailure(address) {
-		f.logger.Warn(message)
+// logFailure logs the first failure of each address and what it was fetched as
+// at warning level, for as many of them as may be remembered, and every other
+// one at debug level. Where no fetch was tried agentType is empty, and it logs
+// at debug level and remembers nothing. The address can come from a request or
+// a response, so it is written by loggable, as each caller writes such text in
+// the reason.
+func (f *fetcher) logFailure(format, rawURL, agentType, reason string) {
+	ctx := context.Background()
+	warn := agentType != "" && f.logger.Enabled(ctx, slog.LevelWarn)
+	debug := f.logger.Enabled(ctx, slog.LevelDebug)
+	if !warn && !debug {
 		return
 	}
-	f.logger.Debug(message)
+	address := loggable(rawURL)
+	if warn && f.firstFailure(documentKey(agentType, rawURL)) {
+		f.logger.Warn(fmt.Sprintf(format, address, reason))
+	} else if debug {
+		f.logger.Debug(fmt.Sprintf(format, address, reason))
+	}
 }
 
 // loggable gives text as a log line holds it. A character that does not
 // print is written as an escape, and so is the quote mark the line puts around
 // the text. A backslash is written as two, so an escape and the same
-// characters sent as text read apart. No more than
-// maximumLoggedCharacters are kept, with "..." after them where there were
-// more.
+// characters sent as text read apart. The text is written one character at a
+// time, and ends with "..." before the first one that would pass
+// maximumLoggedCharacters, so an escape is never cut.
 func loggable(text string) string {
 	var b strings.Builder
+	length := 0
 	for _, r := range text {
+		written := string(r)
 		switch {
 		case r == '\\':
-			b.WriteString(`\\`)
+			written = `\\`
 		case r != '\'' && unicode.IsPrint(r):
-			b.WriteRune(r)
 		case r < 0x100:
-			fmt.Fprintf(&b, `\x%02x`, r)
+			written = fmt.Sprintf(`\x%02x`, r)
 		case r < 0x10000:
-			fmt.Fprintf(&b, `\u%04x`, r)
+			written = fmt.Sprintf(`\u%04x`, r)
 		default:
-			fmt.Fprintf(&b, `\U%08x`, r)
+			written = fmt.Sprintf(`\U%08x`, r)
 		}
+		length += utf8.RuneCountInString(written)
+		if length > maximumLoggedCharacters {
+			return b.String() + "..."
+		}
+		b.WriteString(written)
 	}
-	written := []rune(b.String())
-	if len(written) <= maximumLoggedCharacters {
-		return b.String()
-	}
-	return string(written[:maximumLoggedCharacters]) + "..."
+	return b.String()
 }
 
 func (f *fetcher) logRegistry(rawURL, reason string) {
 	f.logger.Warn(fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
 }
 
+// logCardsNotRead logs how many of the cards a registry lists could not be
+// read, once its read has ended.
+func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {
+	f.logger.Warn(fmt.Sprintf(logRegistryCardsNotRead, notRead, listed, rawURL))
+}
+
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {
-	if d.inMilliseconds {
-		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, rawURL))
+	if d.inMilliseconds && f.logger.Enabled(context.Background(), slog.LevelDebug) {
+		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, loggable(rawURL)))
 	}
 }
 
@@ -578,6 +690,14 @@ type responseResolver struct {
 }
 
 func (r responseResolver) resolve(name string, component sfItem) (string, bool) {
+	// The strict, byte sequence and trailer forms, and a named member of a
+	// dictionary header, need the value written again, which the Element
+	// does not do, for a header or for the authority.
+	for _, flag := range []string{"sf", "bs", "tr", "key"} {
+		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
 	_, req := parameter(component.parameters, "req")
 	if name == "@authority" {
 		// The directory draft has the response signature cover the

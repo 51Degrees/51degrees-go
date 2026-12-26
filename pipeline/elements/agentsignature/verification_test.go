@@ -737,8 +737,9 @@ func TestARegistryStillBeingReadChangesNoSignatureStatus(t *testing.T) {
 	}
 }
 
-// The registries share one fetch timeout, and the registries and cards left
-// unread when it runs out are logged.
+// The registries share one fetch timeout. When it runs out, the cards left
+// unread are counted in the warning that ends their registry's read, and each
+// registry left unread is logged.
 func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 	registryURL := "https://cards.test/registry.txt"
 	laterURL := "https://cards.test/later.txt"
@@ -760,7 +761,7 @@ func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 		t.Fatal("the registries were still being read after 5 seconds")
 	}
 	for _, want := range []string{
-		"'" + registryURL + "' could not be read because the fetch timeout ran out with 1 of its cards not read",
+		"2 of the 2 agent cards in the registry at '" + registryURL + "' could not be read.",
 		"'" + laterURL + "' could not be read because the fetch timeout ran out before it was read",
 	} {
 		if !strings.Contains(h.log.String(), want) {
@@ -1232,6 +1233,29 @@ func TestAHostOfOnlyWhiteSpaceIsUnavailable(t *testing.T) {
 					"header.host": host, "server.request-path": "/p", "server.request-query": ""})
 				wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
 			})
+		}
+	}
+}
+
+// A Host header that starts with a colon names no host, so neither
+// "@authority" nor "@target-uri" can be rebuilt. Each is signed over the value
+// with the default port removed and over the value as sent.
+func TestAHostThatStartsWithAColonIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, host := range []string{":443", ":", ":8443", " :443", "::1"} {
+		for _, authority := range []string{strings.TrimSuffix(strings.TrimSpace(host), ":443"),
+			strings.TrimSpace(host)} {
+			for _, c := range [][2]string{{`"@authority"`, authority},
+				{`"@target-uri"`, "https://" + authority + "/p"}} {
+				t.Run(fmt.Sprintf("%s from %q", c[0], host), func(t *testing.T) {
+					s := newSigner()
+					s.coverAuthority = false
+					s.extra = [][2]string{c}
+					evidence := merged(s.signRequest().evidence("header"), map[string]any{
+						"header.host": host, "server.request-path": "/p", "server.request-query": ""})
+					wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+				})
+			}
 		}
 	}
 }

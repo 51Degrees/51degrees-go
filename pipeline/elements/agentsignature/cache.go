@@ -106,7 +106,8 @@ type directoryCache struct {
 	clock   func() time.Time
 	times   cacheTimes
 	size    int
-	// running counts the fetches running now.
+	// running counts the fetches running now, and the requests that the HTTP
+	// client still has after their fetch ended at its time limit.
 	running atomic.Int64
 	// fetches counts the fetches started, for the tests.
 	fetches atomic.Int64
@@ -128,7 +129,7 @@ type cacheEntry struct {
 
 func newDirectoryCache(f *fetcher, clock func() time.Time, size int, times cacheTimes) *directoryCache {
 	stop, stopFunc := context.WithCancel(context.Background())
-	return &directoryCache{
+	c := &directoryCache{
 		fetcher:  f,
 		clock:    clock,
 		times:    times,
@@ -138,6 +139,8 @@ func newDirectoryCache(f *fetcher, clock func() time.Time, size int, times cache
 		order:    list.New(),
 		slots:    make(map[string]*list.Element),
 	}
+	f.running = &c.running
+	return c
 }
 
 // close abandons every fetch still running.
@@ -154,13 +157,18 @@ func (c *directoryCache) lookup(agent *signatureAgent, waitEnd time.Time) *direc
 	return c.slot(agent.keyURL, agent.agentType).resolve(c, waitEnd)
 }
 
+// documentKey is the key of a document in the cache, and among the documents a
+// failed fetch was warned of. It is what the address is fetched as, then the
+// address.
+func documentKey(agentType, rawURL string) string { return agentType + " " + rawURL }
+
 // slot gives the slot for an address. The key carries the member type as
 // well as the address, because what a fetch does with the address depends
 // on the type and the sender writes both, so a request naming another
 // agent's address under the wrong type must not cache a failure that answers
 // the real agent.
 func (c *directoryCache) slot(keyURL, agentType string) *slot {
-	key := agentType + " " + keyURL
+	key := documentKey(agentType, keyURL)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.slots[key]; ok {
@@ -184,11 +192,13 @@ func (c *directoryCache) slot(keyURL, agentType string) *slot {
 func (c *directoryCache) start(s *slot, p *pending) {
 	if c.running.Add(1) > maximumFetchesRunning {
 		c.running.Add(-1)
-		c.fetcher.logger.Debug(fmt.Sprintf("The key directory at '%s' was "+
-			"not fetched because %d fetches are already running.", s.url,
-			maximumFetchesRunning))
+		// The fetch is completed before the line is written, so a logger that
+		// panics leaves nothing waiting on it.
 		p.complete(&directoryEntry{failure: fmt.Sprintf(
 			"%d fetches were already running", maximumFetchesRunning)})
+		c.fetcher.logger.Debug(fmt.Sprintf("The key directory at '%s' was "+
+			"not fetched because %d fetches are already running.", loggable(s.url),
+			maximumFetchesRunning))
 		return
 	}
 	c.fetches.Add(1)

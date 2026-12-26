@@ -263,6 +263,12 @@ const maximumSignaturesChecked = 3
 // the warnings written once each.
 const maximumLoggedKeys = 1000
 
+// warnedReset is how long the key ids and the addresses warned of are
+// remembered, from the first in each set. The set is then emptied, so each can
+// be warned of again. It is measured on the monotonic readings of the times the
+// clock gives, so setting the system clock does not change it.
+const warnedReset = 60 * time.Minute
+
 // maximumLoggedCharacters is the most characters of a text from a request or
 // a response that a line about a failed fetch holds.
 const maximumLoggedCharacters = 200

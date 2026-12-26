@@ -175,7 +175,8 @@ func trimFieldSpace(value string) string { return strings.Trim(value, " \t") }
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.2.3
 func buildAuthority(host, scheme string) (string, bool) {
 	authority := lowerASCII(trimFieldSpace(host))
-	if authority == "" {
+	// A value that starts with a colon has no host before the port.
+	if authority == "" || authority[0] == ':' {
 		return "", false
 	}
 	defaultPort := ":443"
