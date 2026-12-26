@@ -22,7 +22,10 @@
 
 package agentsignature
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A type that is not one of the three names, whatever kind of value it is
 // written as, makes the Signature-Agent header unreadable. A member with no
@@ -49,5 +52,89 @@ func TestATypeThatIsNotANameIsMalformed(t *testing.T) {
 			}
 			wantOutcome(t, withTestKey(t).process(t, s.signRequest().evidence("header")), status, want)
 		})
+	}
+}
+
+// wantRead fails t unless a member naming the address is read, or is not,
+// for every type.
+func wantRead(t *testing.T, address string, want bool) {
+	t.Helper()
+	for _, agentType := range []string{AgentTypeDirectory, AgentTypeJWKSURI, AgentTypeCIMD} {
+		_, ok := parseSignatureAgents(`a="`+address+`";type=`+agentType, true)
+		if ok != want {
+			t.Errorf("%s of type %s is read %v, want %v", address, agentType, ok, want)
+		}
+	}
+}
+
+// The host of an agent's address is an IPv6 address in square brackets, or
+// labels of letters, digits, hyphens, and underscores, each starting with a
+// letter or a digit and no longer than 63 characters.
+func TestAnAgentHostIsHeldToItsForm(t *testing.T) {
+	for host, want := range map[string]bool{
+		"signer.example": true, "signer.example.": true, "localhost": true,
+		"a_1.example": true, "a-.example": true, "8.8.8.8": true, "127.1": true, "0x7f.1": true,
+		"[2001:db8::1]": true, "[::ffff:8.8.8.8]": true, "[2001:db8::1]:8443": true,
+		"1.2.3.256": true, "xn--a": true, "a.": true, "a-": true, "a_b": true, "A.Example": true,
+		strings.Repeat("a", 63) + ".example": true, strings.Repeat("a", 64) + ".example": false,
+		"a." + strings.Repeat("b", 64): false, strings.Repeat("a.", 200) + "example": true,
+		"-a": false, "_a": false, "-a.example": false, "a.-b": false, "a._b": false, "a.b.-c": false, "-": false,
+		".": false, "a..b": false, ".a": false, "a..": false, ":443": false,
+		"*": false, "*.example": false, "a%67ent.example": false, "a%C3%A9.example": false,
+		"a<b.example": false, "a>b.example": false, "a(b.example": false, "a=b.example": false,
+		"a,b.example": false, "a+b": false, "a;b.example": false, "a~b.example": false, "a]b.example": false,
+		"[fe80::1%25eth0]": false, "[2001:db8::1%25a]": false, "[8.8.8.8]": false,
+		"[v1.a]": false, "[]": false,
+	} {
+		wantRead(t, "https://"+host, want)
+	}
+}
+
+// A host with a label that starts with a hyphen, or that is longer than 63
+// characters, reports Invalid with the reason Malformed in every form of the
+// member.
+func TestAHostWithALabelOutOfFormIsMalformed(t *testing.T) {
+	h := withTestKey(t)
+	for _, host := range []string{"-a.example", strings.Repeat("a", 64) + ".example"} {
+		address := `"https://` + host + `"`
+		for _, header := range []string{address, "agent1=" + address,
+			"agent1=" + address + ";type=directory", "agent1=" + address + `;type="directory"`,
+			"agent1=" + address + ";type=jwks_uri", "agent1=" + address + ";type=cimd"} {
+			evidence := newSigner().signRequest().evidence("header")
+			evidence["header.signature-agent"] = header
+			t.Run(header, func(t *testing.T) {
+				wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonMalformed)
+			})
+		}
+	}
+}
+
+// An address holding a character RFC 3986 does not allow is not a URI, so the
+// member cannot be read, whatever its type.
+// See https://www.rfc-editor.org/rfc/rfc3986.html#appendix-A
+func TestAnAgentAddressHoldsOnlyURICharacters(t *testing.T) {
+	for rest, want := range map[string]bool{
+		"/keys.json": true, "/a%7Cb": true, "/a;b=c,d": true, "/@:!$&'()*+~": true,
+		"/a?b=c/d?e": true, "/a#b?c/d": true, "?a": true, "#a": true,
+		"/a|b": false, "/%": false, "/%2": false, "/%zz": false, "/a?b=%zz": false,
+		"/a#%zz": false, "/ ": false, " ": false, "/a b": false, "/a?b c": false,
+		"/a<b": false, "/a>b": false, "/a^b": false, "/a`b": false, "/a{b": false, "/a}b": false,
+		"/a[b": false, "/a]b": false, "/a?b[]=c": false, "/a#b#c": false, "/a#[": false,
+	} {
+		header := `a="https://signer.example` + rest + `";type=`
+		for _, agentType := range []string{AgentTypeJWKSURI, AgentTypeCIMD} {
+			if _, ok := parseSignatureAgents(header+agentType, true); ok != want {
+				t.Errorf("%s%s is read %v, want %v", header, agentType, ok, want)
+			}
+		}
+	}
+	wantRead(t, " https://signer.example", false)
+}
+
+// A port is a number no more than 65535.
+func TestAnAgentPortIsHeldToItsRange(t *testing.T) {
+	for port, want := range map[string]bool{"": true, "0": true, "443": true, "65535": true,
+		"65536": false, "99999": false, "99999999999999999999": false} {
+		wantRead(t, "https://signer.example:"+port, want)
 	}
 }
