@@ -201,6 +201,18 @@ var signatureHeaders = map[string]bool{
 	"signature-agent": true,
 }
 
+// joinLines joins the lines of a header with a comma and a space. The spaces
+// and tabs at the ends of a line are not part of its value, and net/http
+// keeps them over HTTP/2, so each line is trimmed first.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-2.1
+func joinLines(lines []string) string {
+	trimmed := make([]string, len(lines))
+	for i, line := range lines {
+		trimmed[i] = strings.Trim(line, " \t")
+	}
+	return strings.Join(trimmed, ", ")
+}
+
 // populateEvidence adds Evidence from the HTTP request: headers (except cookie),
 // cookies, query and form parameters, client IP, host and protocol, the
 // request line where an element accepts it, and the request itself as
@@ -215,7 +227,7 @@ func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 			key := strings.ToLower(name)
 			value := values[0]
 			if signatureHeaders[key] {
-				value = strings.Join(values, ", ")
+				value = joinLines(values)
 			}
 			fd.AddEvidence("header."+key, value)
 		}

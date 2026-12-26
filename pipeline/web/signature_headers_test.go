@@ -40,10 +40,10 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// sentEvidence sends the lines of a request to a server behind the
-// middleware, and returns the text Evidence a Pipeline that accepts every
-// key held for it.
-func sentEvidence(t *testing.T, lines ...string) map[string]string {
+// evidenceServer returns a server behind the middleware that is not started,
+// and the text Evidence a Pipeline that accepts every key held for each
+// request sent to it.
+func evidenceServer(t *testing.T) (*httptest.Server, <-chan map[string]string) {
 	t.Helper()
 	e := &acceptingEngine{core.NewBaseElement("accepting",
 		everyKeyFilter{}, nil)}
@@ -51,9 +51,9 @@ func sentEvidence(t *testing.T, lines ...string) map[string]string {
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	defer p.Close()
+	t.Cleanup(func() { p.Close() })
 	evidence := make(chan map[string]string, 1)
-	server := httptest.NewServer(NewMiddleware(p).Handler(http.HandlerFunc(
+	server := httptest.NewUnstartedServer(NewMiddleware(p).Handler(http.HandlerFunc(
 		func(_ http.ResponseWriter, r *http.Request) {
 			got := map[string]string{}
 			if fd, ok := FromContext(r.Context()); ok {
@@ -65,7 +65,16 @@ func sentEvidence(t *testing.T, lines ...string) map[string]string {
 			}
 			evidence <- got
 		})))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server, evidence
+}
+
+// sentEvidence sends the lines of a request to a server behind the
+// middleware, and returns the text Evidence held for it.
+func sentEvidence(t *testing.T, lines ...string) map[string]string {
+	t.Helper()
+	server, evidence := evidenceServer(t)
+	server.Start()
 
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
 	if err != nil {
@@ -126,8 +135,50 @@ func TestEveryLineOfASignatureHeaderIsJoined(t *testing.T) {
 	}
 }
 
+// The spaces and tabs at the ends of a line are not part of its value. HTTP/2
+// carries them to the server, so they are taken off each line before the
+// join. Any other header is as net/http gives it.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-2.1
+func TestTheEndsOfALineAreTrimmedOverHTTP2(t *testing.T) {
+	server, evidence := evidenceServer(t)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	for _, name := range []string{"Signature", "Signature-Input", "Signature-Agent"} {
+		for _, c := range []struct {
+			lines []string
+			want  string
+		}{
+			{[]string{"a=1 ", "\t b=2\t"}, "a=1, b=2"},
+			{[]string{" a=\"b  c\" \t"}, "a=\"b  c\""},
+			{[]string{"a=1", " \t"}, "a=1, "},
+		} {
+			request, err := http.NewRequest(http.MethodGet, server.URL, nil)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			request.Header[name] = c.lines
+			request.Header["X-Other"] = []string{"a=1 "}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			response.Body.Close()
+			if response.ProtoMajor != 2 {
+				t.Fatalf("the request was sent over %s, want HTTP/2", response.Proto)
+			}
+			got := <-evidence
+			if value := got["header."+strings.ToLower(name)]; value != c.want {
+				t.Errorf("%s in lines %q: the Evidence is %q, want %q", name, c.lines, value, c.want)
+			}
+			if got["header.x-other"] != "a=1 " {
+				t.Errorf("header.x-other = %q, want %q", got["header.x-other"], "a=1 ")
+			}
+		}
+	}
+}
+
 // Where the request target is in absolute form, its authority is the host
-// Evidence, whatever the Host header says, with the port as sent.
+// Evidence,whatever the Host header says, with the port as sent.
 // See https://www.rfc-editor.org/rfc/rfc9112#section-3.2.2
 func TestTheAuthorityOfAnAbsoluteTargetIsTheHost(t *testing.T) {
 	for _, c := range []struct{ name, target, host, want string }{
