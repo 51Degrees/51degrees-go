@@ -108,7 +108,10 @@ type Element struct {
 	settings settings
 	client   *http.Client
 	fetcher  *fetcher
-	cache    *directoryCache
+	// registryFetcher reads the registries and their cards, and remembers the
+	// cards it warned of apart from the addresses that requests name.
+	registryFetcher *fetcher
+	cache           *directoryCache
 
 	cardsOnce sync.Once
 	cards     *cardsPending
@@ -117,6 +120,7 @@ type Element struct {
 	sharedSecretsLogged warnedSet
 	pendingLogged       warnedSet
 	failuresLogged      warnedSet
+	cardFailuresLogged  warnedSet
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -191,6 +195,11 @@ func newElement(s settings, logger *slog.Logger) *Element {
 			return e.rememberOnce(&e.failuresLogged, key)
 		},
 	}
+	registryFetcher := *e.fetcher
+	registryFetcher.firstFailure = func(key string) bool {
+		return e.rememberOnce(&e.cardFailuresLogged, key)
+	}
+	e.registryFetcher = &registryFetcher
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
 		negativeLifetime: s.negativeCacheLifetime,
@@ -682,26 +691,35 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 
 // loadCards reads every configured registry and the cards it lists, one after
 // another, all within one fetch timeout. Where the timeout runs out, each
-// registry and card left unread is logged.
+// registry left unread is logged. A registry that was read has one warning
+// that gives how many of its cards could not be, if any, with the cards left
+// when the timeout ran out among them.
 func (e *Element) loadCards() map[string]*agentCard {
 	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.fetchTimeout)
 	defer cancel()
 	cards := map[string]*agentCard{}
 	for _, registry := range e.settings.registries {
 		if ctx.Err() != nil {
-			e.fetcher.logRegistry(registry, "the fetch timeout ran out before it was read")
+			e.registryFetcher.logRegistry(registry, "the fetch timeout ran out before it was read")
 			continue
 		}
-		listed := e.fetcher.fetchRegistry(ctx, registry)
-		for i, cardURL := range listed {
+		listed := e.registryFetcher.fetchRegistry(ctx, registry)
+		notRead := len(listed)
+		for _, cardURL := range listed {
 			if ctx.Err() != nil {
-				e.fetcher.logRegistry(registry, fmt.Sprintf(
-					"the fetch timeout ran out with %d of its cards not read", len(listed)-i))
 				break
 			}
-			if card, _ := e.fetcher.fetchCard(ctx, cardURL); card != nil && card.jwksURI != "" {
+			card, _ := e.registryFetcher.fetchCard(ctx, cardURL)
+			if card == nil {
+				continue
+			}
+			notRead--
+			if card.jwksURI != "" {
 				cards[card.jwksURI] = card
 			}
+		}
+		if notRead > 0 {
+			e.registryFetcher.logCardsNotRead(registry, notRead, len(listed))
 		}
 	}
 	return cards

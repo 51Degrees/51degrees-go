@@ -346,6 +346,12 @@ func (f *fetcher) logRegistry(rawURL, reason string) {
 	f.logger.Warn(fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
 }
 
+// logCardsNotRead logs how many of the cards a registry lists could not be
+// read, once its read has ended.
+func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {
+	f.logger.Warn(fmt.Sprintf(logRegistryCardsNotRead, notRead, listed, rawURL))
+}
+
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {
 	if d.inMilliseconds && f.logger.Enabled(context.Background(), slog.LevelDebug) {
 		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, loggable(rawURL)))

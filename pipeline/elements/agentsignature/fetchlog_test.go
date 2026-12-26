@@ -400,8 +400,8 @@ func TestASystemClockSetBackKeepsNoWarningBack(t *testing.T) {
 }
 
 // An address has a warning for each kind of document it is fetched as, whether
-// a request, an agent card or a registry names it, and none when it fails as
-// the same kind again.
+// a request or an agent card names it, and none when it fails as the same kind
+// again.
 func TestAnAddressIsWarnedOfForEachKindOfDocument(t *testing.T) {
 	const address, card = "https://agent.test/a", "https://agent.test/card"
 	h := newHarness(t, newFakeTransport().with(card, &fakeResponse{status: http.StatusOK,
@@ -419,9 +419,7 @@ func TestAnAddressIsWarnedOfForEachKindOfDocument(t *testing.T) {
 		{"the keys a card names", fetch(card, AgentTypeCIMD), 2},
 		{"the same keys named by a request", fetch(address, AgentTypeJWKSURI), 2},
 		{"a card", fetch(address, AgentTypeCIMD), 3},
-		{"the same card named by a registry", func() {
-			h.element.fetcher.fetchCard(context.Background(), address)
-		}, 3},
+		{"the card again", fetch(address, AgentTypeCIMD), 3},
 		{"the directory once more", fetch(address, AgentTypeDirectory), 3},
 	} {
 		c.run()
@@ -630,5 +628,150 @@ func TestAFetchWithNoTimeLeftIsNotWarnedOf(t *testing.T) {
 				t.Errorf("the log has %d warnings after a fetch that was tried, want 1", got)
 			}
 		})
+	}
+}
+
+const testRegistryURL = "https://cards.test/registry.txt"
+
+// registryHarness gives a harness whose client serves a registry of the lines
+// and the cards among them.
+func registryHarness(t *testing.T, client http.RoundTripper, transport *fakeTransport, lines, cards []string) *harness {
+	t.Helper()
+	transport.with(testRegistryURL, &fakeResponse{status: http.StatusOK,
+		contentType: RegistryMediaType, body: strings.Join(lines, "\n")})
+	for i, card := range cards {
+		transport.with(card, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testCard(card, fmt.Sprintf("https://keys%d.test/keys", i))})
+	}
+	return newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(testRegistryURL).SetHTTPClient(&http.Client{Transport: client}).
+			SetFetchTimeout(30 * time.Second).SetWaitBudget(30 * time.Second)
+	})
+}
+
+// lines counts the lines of the log at a level that hold the text.
+func (h *harness) lines(level, text string) int {
+	n := 0
+	for _, line := range strings.Split(h.log.String(), "\n") {
+		if strings.Contains(line, "level="+level) && strings.Contains(line, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// Each card a registry lists that cannot be read is warned of once an hour,
+// and each read of the registry ends with one warning that gives how many
+// there were.
+func TestARegistryReadEndsWithTheNumberOfCardsNotRead(t *testing.T) {
+	cards := []string{"https://good1.test/card", "https://good2.test/card"}
+	transport := newFakeTransport()
+	h := registryHarness(t, transport, transport, append([]string{"https://bad1.test/card",
+		"https://bad2.test/card", "https://bad3.test/card"}, cards...), cards)
+	for i, want := range []struct{ warned, debug, closing int }{{3, 0, 1}, {3, 3, 2}} {
+		h.element.loadCards()
+		if warned, debug := h.lines("WARN", "The agent card at"), h.lines("DEBUG", "The agent card at"); warned != want.warned || debug != want.debug {
+			t.Errorf("the log has %d warnings and %d debug lines of cards after read %d, want %d and %d",
+				warned, debug, i+1, want.warned, want.debug)
+		}
+		if got := h.lines("WARN", "3 of the 5 agent cards in the registry at '"+testRegistryURL+"' could not be read."); got != want.closing {
+			t.Errorf("the log gives the number %d times after read %d, want %d. The log is:\n%s", got, i+1, want.closing, h.log)
+		}
+	}
+}
+
+func TestARegistryWithEveryCardReadHasNoWarning(t *testing.T) {
+	cards := []string{"https://good1.test/card", "https://good2.test/card"}
+	transport := newFakeTransport()
+	h := registryHarness(t, transport, transport, cards, cards)
+	if got := len(h.element.loadCards()); got != 2 {
+		t.Errorf("%d cards were read, want 2", got)
+	}
+	if got := h.lines("WARN", ""); got != 0 {
+		t.Errorf("the log has %d warnings, want none. The log is:\n%s", got, h.log)
+	}
+}
+
+// refusingTransport refuses one address, as the Element's own client does where
+// a name has only addresses that may not be fetched.
+type refusingTransport struct {
+	*fakeTransport
+	refused string
+}
+
+func (r refusingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.String() == r.refused {
+		return nil, errRefusedAddress
+	}
+	return r.fakeTransport.RoundTrip(request)
+}
+
+// A registry with a line of each kind. A card counts where it was read, where
+// its fetch was tried and failed, where its name has only addresses the Element
+// refuses, and where the time ran out before it. An address refused as it is
+// written and a comment do not count. The cards are read one after another, so
+// none can fail to start because too many fetches are running.
+func TestTheCardsNotReadAreCountedByKindOfLine(t *testing.T) {
+	const good, refused = "https://good.test/card", "https://refused.test/card"
+	const failed, skipped = "https://failed.test/card", "https://skipped.test/card"
+	hold := make(chan struct{})
+	defer close(hold)
+	transport := newFakeTransport().with(failed, &fakeResponse{hold: hold})
+	h := registryHarness(t, refusingTransport{transport, refused}, transport, []string{
+		"# cards", "", good, "https://10.0.0.1/card", refused, failed, skipped}, []string{good})
+	h.element.settings.fetchTimeout = 500 * time.Millisecond
+	h.element.loadCards()
+	for _, want := range []struct {
+		level, text string
+		lines       int
+	}{
+		{"WARN", "", 2},
+		{"WARN", "The agent card at '" + failed + "'", 1},
+		{"WARN", "3 of the 4 agent cards in the registry at '" + testRegistryURL + "' could not be read.", 1},
+		{"DEBUG", "The agent card at", 1},
+		{"DEBUG", "The agent card at '" + refused + "'", 1},
+	} {
+		if got := h.lines(want.level, want.text); got != want.lines {
+			t.Errorf("the log has %d %s lines with %q, want %d. The log is:\n%s",
+				got, want.level, want.text, want.lines, h.log)
+		}
+	}
+	if got := transport.count(skipped); got != 0 {
+		t.Errorf("the card after the time ran out was asked for %d times, want none", got)
+	}
+}
+
+// The cards a registry names have a limit of their own, so more than
+// maximumLoggedKeys of them that cannot be read leave the warning of a card a
+// request names, and that warning leaves theirs.
+func TestRegistryCardsHaveALimitOfTheirOwn(t *testing.T) {
+	const over = 10
+	lines := make([]string, maximumLoggedKeys+over)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("https://bad%d.test/card", i)
+	}
+	transport := newFakeTransport()
+	h := registryHarness(t, transport, transport, lines, nil)
+	request := func(address string) {
+		h.element.fetcher.fetch(context.Background(), address, AgentTypeCIMD)
+	}
+	request(lines[0])
+	if got := h.lines("WARN", ""); got != 1 {
+		t.Fatalf("the log has %d warnings after a request, want 1", got)
+	}
+	before := h.lines("DEBUG", "The agent card at")
+	h.element.loadCards()
+	if got := h.lines("WARN", ""); got != maximumLoggedKeys+2 {
+		t.Errorf("the log has %d warnings after the registry, want %d", got, maximumLoggedKeys+2)
+	}
+	if got := h.lines("DEBUG", "The agent card at") - before; got != over {
+		t.Errorf("the registry added %d debug lines, want %d", got, over)
+	}
+	if got := h.lines("WARN", fmt.Sprintf("%d of the %[1]d agent cards", len(lines))); got != 1 {
+		t.Errorf("the log gives the number of cards %d times, want once", got)
+	}
+	request(lines[1])
+	if got := h.lines("WARN", ""); got != maximumLoggedKeys+3 {
+		t.Errorf("the log has %d warnings after the second request, want %d", got, maximumLoggedKeys+3)
 	}
 }

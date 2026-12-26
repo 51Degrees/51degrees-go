@@ -737,8 +737,9 @@ func TestARegistryStillBeingReadChangesNoSignatureStatus(t *testing.T) {
 	}
 }
 
-// The registries share one fetch timeout, and the registries and cards left
-// unread when it runs out are logged.
+// The registries share one fetch timeout. When it runs out, the cards left
+// unread are counted in the warning that ends their registry's read, and each
+// registry left unread is logged.
 func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 	registryURL := "https://cards.test/registry.txt"
 	laterURL := "https://cards.test/later.txt"
@@ -760,7 +761,7 @@ func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 		t.Fatal("the registries were still being read after 5 seconds")
 	}
 	for _, want := range []string{
-		"'" + registryURL + "' could not be read because the fetch timeout ran out with 1 of its cards not read",
+		"2 of the 2 agent cards in the registry at '" + registryURL + "' could not be read.",
 		"'" + laterURL + "' could not be read because the fetch timeout ran out before it was read",
 	} {
 		if !strings.Contains(h.log.String(), want) {
