@@ -210,6 +210,12 @@ func TestAnOrdinaryRequestHasItsEvidenceAsSent(t *testing.T) {
 			"Accept: text/html",
 			"Accept: text/plain",
 			"Signature: a=1")
+		// The test server listens on the IPv6 loopback address where the
+		// machine has no IPv4.
+		client := got["server.client-ip"]
+		if !net.ParseIP(client).IsLoopback() {
+			t.Errorf("server.client-ip = %q, want a loopback address", client)
+		}
 		want := map[string]string{
 			"header.host":             host,
 			"header.x-forwarded-host": "proxy.example",
@@ -218,7 +224,7 @@ func TestAnOrdinaryRequestHasItsEvidenceAsSent(t *testing.T) {
 			"header.connection":       "close",
 			"header.protocol":         "http",
 			"query.u":                 "http://target.example/",
-			"server.client-ip":        "127.0.0.1",
+			"server.client-ip":        client,
 			requestMethodKey:          "GET",
 			requestPathKey:            "/a",
 			requestQueryKey:           "u=http://target.example/",

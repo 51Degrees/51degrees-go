@@ -101,7 +101,11 @@ func TestStringsRefuseWhatTheStandardDoesNotAllow(t *testing.T) {
 }
 
 func TestMalformedDictionariesAreRefused(t *testing.T) {
-	for _, in := range []string{"a=1,", "a=(1 2", "A=1", "a=1 b=2"} {
+	for _, in := range []string{
+		"a=1,", "a=(1 2", "A=1", "a=1 b=2",
+		// An empty line first, in the middle, and last, once joined.
+		", a=1", "a=1, , b=2", "a=1, ",
+	} {
 		if _, ok := parseDictionary(in); ok {
 			t.Errorf("%s was read", in)
 		}
