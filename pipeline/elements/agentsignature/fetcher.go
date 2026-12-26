@@ -101,39 +101,39 @@ func (f *fetcher) readInline(value string, content []byte) *directoryEntry {
 }
 
 // fetchCard fetches an agent card, or gives nil where it cannot be read. The
-// second value is false where the Element refused to fetch the address.
-func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, bool) {
+// error is why no fetch was tried, and nil where one was.
+func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, error) {
 	response, err := f.send(ctx, cardURL, JSONMediaType)
-	if errors.Is(err, errRefusedAddress) {
+	if notTried(err) {
 		f.logFailure(logCardFetchFailed, cardURL, "", err.Error())
-		return nil, false
+		return nil, err
 	}
 	if err != nil {
 		f.logCard(cardURL, loggable(err.Error()))
-		return nil, true
+		return nil, nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		f.logCard(cardURL, fmt.Sprintf("the response status was %d", response.StatusCode))
-		return nil, true
+		return nil, nil
 	}
 	// The registry draft says a card is returned directly with a 200, so a
 	// card reached through a redirect is not the card asked for.
 	if wasRedirected(response, cardURL) {
 		f.logCard(cardURL, "the request was redirected")
-		return nil, true
+		return nil, nil
 	}
 	body, ok := f.readBody(response)
 	if !ok {
 		f.logCard(cardURL, "the card was too long to read")
-		return nil, true
+		return nil, nil
 	}
 	card, ok := parseCard(string(body), cardURL)
 	if !ok {
 		f.logCard(cardURL, "the card could not be read")
-		return nil, true
+		return nil, nil
 	}
-	return card, true
+	return card, nil
 }
 
 // fetchRegistry fetches a registry of agent cards and gives the card
@@ -162,9 +162,9 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 }
 
 func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directoryEntry {
-	card, tried := f.fetchCard(ctx, cardURL)
-	if !tried {
-		return f.notFetched(cardURL, errRefusedAddress.Error())
+	card, err := f.fetchCard(ctx, cardURL)
+	if err != nil {
+		return f.notFetched(cardURL, err.Error())
 	}
 	if card == nil {
 		return f.failed(cardURL, AgentTypeCIMD, "the agent card could not be read")
@@ -185,7 +185,7 @@ func (f *fetcher) fetchCardAndKeys(ctx context.Context, cardURL string) *directo
 
 func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, card *agentCard) *directoryEntry {
 	response, err := f.send(ctx, rawURL, DirectoryMediaType)
-	if errors.Is(err, errRefusedAddress) {
+	if notTried(err) {
 		return f.notFetched(rawURL, err.Error())
 	}
 	if err != nil {
@@ -226,6 +226,12 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 
 // errTimedOut is the error of a fetch whose time ran out before it started.
 var errTimedOut = errors.New("the fetch timed out")
+
+// notTried reports whether the error of send means that nothing was sent,
+// because the Element refuses the address or no time was left.
+func notTried(err error) bool {
+	return errors.Is(err, errRefusedAddress) || errors.Is(err, errTimedOut)
+}
 
 func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Response, error) {
 	if ctx.Err() != nil {
@@ -272,8 +278,9 @@ func (f *fetcher) failed(rawURL, agentType, reason string) *directoryEntry {
 }
 
 // notFetched gives the failed entry of an address no fetch was tried for,
-// because the Element refuses it or the keys came in the header itself, or of
-// an agent card whose keys are at an address the Element refuses.
+// because the Element refuses it, the keys came in the header itself or no time
+// was left, or of an agent card whose keys are at an address the Element
+// refuses.
 func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
 	f.logFailure(logDirectoryFetchFailed, rawURL, "", reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}

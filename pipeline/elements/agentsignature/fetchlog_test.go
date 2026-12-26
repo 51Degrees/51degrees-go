@@ -606,3 +606,29 @@ func TestALoggerThatPanicsEndsNoProcess(t *testing.T) {
 	// The line about the check is written just after its fetch.
 	time.Sleep(200 * time.Millisecond)
 }
+
+// A fetch whose time was up before anything was sent was not tried, so it is
+// logged at debug level only and the address keeps its warning.
+func TestAFetchWithNoTimeLeftIsNotWarnedOf(t *testing.T) {
+	for _, agentType := range []string{AgentTypeDirectory, AgentTypeJWKSURI, AgentTypeCIMD} {
+		t.Run(agentType, func(t *testing.T) {
+			h := newHarness(t, newFakeTransport(), nil)
+			ended, cancel := context.WithCancel(context.Background())
+			cancel()
+			entry := h.element.fetcher.fetch(ended, testDirectoryURL, agentType)
+			if entry.failure != "the fetch timed out" {
+				t.Errorf("the reason is %q, want that the fetch timed out", entry.failure)
+			}
+			if warned, debug := failureLines(h.log.String(), "WARN"), failureLines(h.log.String(), "DEBUG"); warned != 0 || debug == 0 {
+				t.Errorf("the log has %d warnings and %d debug lines, want none and at least one", warned, debug)
+			}
+			if got := h.transport.count(testDirectoryURL); got != 0 {
+				t.Errorf("the address was asked for %d times, want none", got)
+			}
+			h.element.fetcher.fetch(context.Background(), testDirectoryURL, agentType)
+			if got := failureLines(h.log.String(), "WARN"); got != 1 {
+				t.Errorf("the log has %d warnings after a fetch that was tried, want 1", got)
+			}
+		})
+	}
+}
