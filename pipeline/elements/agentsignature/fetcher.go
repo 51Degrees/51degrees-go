@@ -578,6 +578,14 @@ type responseResolver struct {
 }
 
 func (r responseResolver) resolve(name string, component sfItem) (string, bool) {
+	// The strict, byte sequence and trailer forms need the value written
+	// again, which the Element does not do, for a header or for the
+	// authority.
+	for _, flag := range []string{"sf", "bs", "tr"} {
+		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
 	_, req := parameter(component.parameters, "req")
 	if name == "@authority" {
 		// The directory draft has the response signature cover the

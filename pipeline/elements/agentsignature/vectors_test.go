@@ -344,6 +344,45 @@ func TestTheResponseSignatureAndDigestFollowTheirRules(t *testing.T) {
 	}
 }
 
+// processWithResponseSignedOver processes a signed request whose key
+// directory response is signed with the test key over the request's authority
+// and one more component, whose line in the signature base holds value. The
+// response has an X-Note header of "a=1".
+func processWithResponseSignedOver(t *testing.T, component, value string) *Data {
+	t.Helper()
+	params := `("@authority";req ` + component + `);created=1735689600;keyid="` +
+		testThumbprint + `";tag="` + TagDirectory + `"`
+	base := `"@authority";req: signature-agent.test` + "\n" + component + ": " + value +
+		"\n" + `"@signature-params": ` + params
+	signature := ed25519.Sign(ed25519.NewKeyFromSeed(testSeed), []byte(base))
+	r := directoryResponse(testDirectory(""))
+	r.headers = map[string]string{
+		"X-Note":          "a=1",
+		"Signature-Input": "sig=" + params,
+		"Signature":       "sig=:" + base64.StdEncoding.EncodeToString(signature) + ":",
+	}
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL, r), nil)
+	return h.process(t, newSigner().signRequest().evidence("header"))
+}
+
+// A component of a directory response's own signature that carries sf, bs, or
+// tr cannot be rebuilt, the authority included, so the directory is
+// unavailable. The same header without a parameter is rebuilt.
+func TestAResponseComponentWithSfBsOrTrIsNotRebuilt(t *testing.T) {
+	wantOutcome(t, processWithResponseSignedOver(t, `"x-note"`, "a=1"),
+		StatusVerified, ReasonVerified)
+	for _, flag := range []string{"sf", "bs", "tr"} {
+		for _, c := range [][2]string{{`"x-note"`, "a=1"},
+			{`"@authority";req`, "signature-agent.test"}} {
+			component := c[0] + ";" + flag
+			t.Run(component, func(t *testing.T) {
+				wantOutcome(t, processWithResponseSignedOver(t, component, c[1]),
+					StatusUnverified, ReasonDirectoryUnavailable)
+			})
+		}
+	}
+}
+
 // The Element serves the signed directory through a fetch, and a request
 // signed with the key in it is Verified.
 func TestASignedDirectoryIsFetched(t *testing.T) {
