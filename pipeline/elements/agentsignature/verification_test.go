@@ -1101,3 +1101,24 @@ func TestAnRSAKeyOverTheLimitIsNotChecked(t *testing.T) {
 		})
 	}
 }
+
+// The sf, bs, and tr parameters ask for a value to be written again, so a
+// derived component carrying one cannot be rebuilt, whatever the parameter's
+// value is.
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L546-L548
+func TestADerivedComponentWithSfBsOrTrIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, name := range []string{"sf", "bs", "tr", "sf=?0"} {
+		for _, c := range [][2]string{{`"@method"`, "GET"}, {`"@path"`, "/p"},
+			{`"@scheme"`, "https"}, {`"@target-uri"`, "https://example.com/p"}} {
+			t.Run(c[0]+";"+name, func(t *testing.T) {
+				s := newSigner()
+				s.extra = [][2]string{{c[0] + ";" + name, c[1]}}
+				evidence := merged(s.signRequest().evidence("header"), map[string]any{
+					"server.request-method": "GET", "server.request-path": "/p",
+					"server.request-query": ""})
+				wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+			})
+		}
+	}
+}

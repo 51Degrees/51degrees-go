@@ -796,6 +796,14 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	if _, req := parameter(component.parameters, "req"); req {
 		return "", false
 	}
+	// The strict, byte sequence and trailer forms need the value written
+	// again, which the Element does not do, for a header or for a derived
+	// component, with or without a key.
+	for _, flag := range []string{"sf", "bs", "tr"} {
+		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
 	if name[0] == '@' {
 		return r.derived(name)
 	}
@@ -805,13 +813,6 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	header, ok := r.get(r.src.prefix + "." + name)
 	if !ok {
 		return "", false
-	}
-	// The strict, byte sequence and trailer forms need the header written
-	// again, which the Element does not do, with or without a key.
-	for _, flag := range []string{"sf", "bs", "tr"} {
-		if _, ok := parameter(component.parameters, flag); ok {
-			return "", false
-		}
 	}
 	if _, keyed := parameter(component.parameters, "key"); keyed {
 		if _, ok := stringParameter(component.parameters, "key"); !ok {
