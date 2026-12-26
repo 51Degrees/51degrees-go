@@ -259,6 +259,10 @@ const idleConnectionTimeout = 90 * time.Second
 // and each can cost a directory wait.
 const maximumSignaturesChecked = 3
 
-// maximumLoggedKeys is the number of key ids and directories remembered for
+// maximumLoggedKeys is the number of key ids and addresses remembered for
 // the warnings written once each.
 const maximumLoggedKeys = 1000
+
+// maximumLoggedCharacters is the most characters of a text from a request or
+// a response that a line about a failed fetch holds.
+const maximumLoggedCharacters = 200

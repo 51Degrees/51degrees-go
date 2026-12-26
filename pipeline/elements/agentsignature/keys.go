@@ -272,9 +272,40 @@ func canonicalJSON(k *jsonWebKey) (string, bool) {
 	return b.String(), true
 }
 
+// maximumJSONDepth is the most levels a JSON document may nest, counting the
+// outermost object or array as one. A document that nests further is not
+// read.
+const maximumJSONDepth = 64
+
+// nestsTooDeep reports whether JSON text nests more than maximumJSONDepth
+// levels. A bracket inside a string opens and closes nothing.
+func nestsTooDeep(text string) bool {
+	depth, quoted := 0, false
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case quoted && c == '\\':
+			// The next character is escaped, so it does not end the string.
+			i++
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '{' || c == '[':
+			if depth++; depth > maximumJSONDepth {
+				return true
+			}
+		case c == '}' || c == ']':
+			depth--
+		}
+	}
+	return false
+}
+
 // jsonObject reads JSON text whose top level is an object, with numbers
 // kept as written so that whole numbers stay exact.
 func jsonObject(text string) (map[string]any, bool) {
+	if nestsTooDeep(text) {
+		return nil, false
+	}
 	d := json.NewDecoder(strings.NewReader(text))
 	d.UseNumber()
 	var root map[string]any

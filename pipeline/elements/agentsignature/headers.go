@@ -23,7 +23,9 @@
 package agentsignature
 
 import (
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -188,16 +190,19 @@ const (
 )
 
 // defaultHTTPSPort is the port an https address names when it names none.
-const defaultHTTPSPort = "443"
+const defaultHTTPSPort = 443
 
 func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	value, ok := item.asString()
 	if !ok {
 		return signatureAgent{}, false
 	}
-	agentType, ok := stringOrTokenParameter(item.parameters, "type")
-	if !ok {
-		agentType = AgentTypeDirectory
+	agentType := AgentTypeDirectory
+	if _, typed := parameter(item.parameters, "type"); typed {
+		// A type that is not a String or a Token names none of the types.
+		if agentType, ok = stringOrTokenParameter(item.parameters, "type"); !ok {
+			return signatureAgent{}, false
+		}
 	}
 	if agentType != AgentTypeDirectory && agentType != AgentTypeJWKSURI &&
 		agentType != AgentTypeCIMD {
@@ -223,7 +228,11 @@ func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	}
 	// A key fetched over plain HTTP proves nothing about the agent, so HTTPS
 	// is required even though the protocol draft allows HTTP.
-	if u.Scheme != "https" || u.Host == "" {
+	if u.Scheme != "https" || !isURIText(value) || !isAgentHost(u) {
+		return signatureAgent{}, false
+	}
+	port, ok := portOf(u)
+	if !ok {
 		return signatureAgent{}, false
 	}
 	if agentType != AgentTypeDirectory {
@@ -242,11 +251,70 @@ func newSignatureAgent(label string, item sfItem) (signatureAgent, bool) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	if port := u.Port(); port != "" && port != defaultHTTPSPort {
-		host += ":" + port
+	if port != defaultHTTPSPort {
+		host += ":" + strconv.FormatUint(port, 10)
 	}
 	agent.keyURL = "https://" + host + DirectoryPath
 	return agent, true
+}
+
+// isURIText reports whether an https address holds only the characters
+// RFC 3986 allows in a URI. A '%' must start two hexadecimal digits, a '#'
+// may appear once, and square brackets belong to the host alone.
+// See https://www.rfc-editor.org/rfc/rfc3986.html#appendix-A
+func isURIText(value string) bool {
+	_, afterScheme, _ := strings.Cut(value, "//")
+	if i := strings.IndexAny(afterScheme, "/?#"); i >= 0 &&
+		strings.ContainsAny(afterScheme[i:], "[]") {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] == '%' && (i+2 >= len(value) || !isHex(value[i+1]) || !isHex(value[i+2])) {
+			return false
+		}
+	}
+	return !strings.ContainsAny(value, " \"<>\\^`{|}") && strings.Count(value, "#") <= 1
+}
+
+// maximumLabelLength is the longest label of a host name, in characters.
+const maximumLabelLength = 63
+
+// isAgentHost reports whether the address names a host as every 51Degrees
+// package reads one. That is an IPv6 address in square brackets with no zone
+// id, or one or more labels of ASCII letters, digits, '-' and '_' separated by
+// single dots, with or without a dot after the last. Each label starts with a
+// letter or a digit and is no longer than maximumLabelLength. An IPv4 address
+// is labels of digits.
+func isAgentHost(u *url.URL) bool {
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Is6() && a.Zone() == ""
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if label == "" || len(label) > maximumLabelLength ||
+			(!isAlpha(label[0]) && !isDigit(label[0])) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			if c := label[i]; !isAlpha(c) && !isDigit(c) && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// portOf gives the port of an https address as a number, however many zeros
+// it is written with, or the default one where the address names none. It
+// gives false for a port above 65535.
+func portOf(u *url.URL) (uint64, bool) {
+	port := u.Port()
+	if port == "" {
+		return defaultHTTPSPort, true
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	return number, err == nil
 }
 
 // decodeDataURI gives the content of a data: URI, which must state the key
@@ -265,6 +333,12 @@ func decodeDataURI(value string) ([]byte, bool) {
 	}
 	if len(metadata) < len(DirectoryMediaType) ||
 		!strings.EqualFold(metadata[:len(DirectoryMediaType)], DirectoryMediaType) {
+		return nil, false
+	}
+	// RFC 2397 has the media type end at the comma, or at the ';' before a
+	// parameter, so a longer type or a space after it is another type.
+	// See https://www.rfc-editor.org/rfc/rfc2397.html#section-3
+	if rest := metadata[len(DirectoryMediaType):]; rest != "" && rest[0] != ';' {
 		return nil, false
 	}
 	if isBase64 {

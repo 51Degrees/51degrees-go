@@ -30,7 +30,6 @@ package agentsignature
 // See https://www.rfc-editor.org/rfc/rfc8941.html
 
 import (
-	"bytes"
 	"encoding/base64"
 	"strconv"
 	"strings"
@@ -666,18 +665,3 @@ func decodeURLSafe(text string) ([]byte, bool) {
 // encodeURLSafe encodes as URL safe base64 with no padding, the form a JSON
 // Web Key thumbprint takes.
 func encodeURLSafe(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
-
-// asciiBytes gives the bytes a signature is checked over. RFC 9421 builds the
-// base as ASCII, so a character outside ASCII becomes '?', as it does in the
-// .NET package.
-func asciiBytes(text string) []byte {
-	var b bytes.Buffer
-	for _, r := range text {
-		if r < 0x80 {
-			b.WriteByte(byte(r))
-		} else {
-			b.WriteByte('?')
-		}
-	}
-	return b.Bytes()
-}

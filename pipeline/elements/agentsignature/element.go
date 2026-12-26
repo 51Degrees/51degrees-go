@@ -115,6 +115,7 @@ type Element struct {
 	loggedMu            sync.Mutex
 	sharedSecretsLogged map[string]struct{}
 	pendingLogged       map[string]struct{}
+	failuresLogged      map[string]struct{}
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -143,6 +144,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		settings:            s,
 		sharedSecretsLogged: map[string]struct{}{},
 		pendingLogged:       map[string]struct{}{},
+		failuresLogged:      map[string]struct{}{},
 		closed:              make(chan struct{}),
 	}
 	e.client = s.client
@@ -177,6 +179,9 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		clock:            s.clock,
 		userAgent:        userAgentProduct + "/" + version(),
 		maxResponseBytes: s.maxResponseBytes,
+		firstFailure: func(address string) bool {
+			return e.rememberOnce(e.failuresLogged, address)
+		},
 	}
 	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
@@ -570,7 +575,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID)
 		return o.fail(StatusUnverified, ReasonUnsupportedAlgorithm, noValueNotSent)
 	}
-	if !verify(algorithm.name, key, asciiBytes(base), c.signature) {
+	if !verify(algorithm.name, key, []byte(base), c.signature) {
 		return o.fail(StatusInvalid, ReasonSignatureMismatch, noValueNotSent)
 	}
 	o.status, o.reason = StatusVerified, ReasonVerified
@@ -796,6 +801,14 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	if _, req := parameter(component.parameters, "req"); req {
 		return "", false
 	}
+	// The strict, byte sequence and trailer forms need the value written
+	// again, which the Element does not do, for a header or for a derived
+	// component, with or without a key.
+	for _, flag := range []string{"sf", "bs", "tr"} {
+		if _, ok := parameter(component.parameters, flag); ok {
+			return "", false
+		}
+	}
 	if name[0] == '@' {
 		return r.derived(name)
 	}
@@ -805,13 +818,6 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	header, ok := r.get(r.src.prefix + "." + name)
 	if !ok {
 		return "", false
-	}
-	// The strict, byte sequence and trailer forms need the header written
-	// again, which the Element does not do, with or without a key.
-	for _, flag := range []string{"sf", "bs", "tr"} {
-		if _, ok := parameter(component.parameters, flag); ok {
-			return "", false
-		}
 	}
 	if _, keyed := parameter(component.parameters, "key"); keyed {
 		if _, ok := stringParameter(component.parameters, "key"); !ok {
@@ -835,7 +841,7 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 		}
 		return serializeMember(m), true
 	}
-	return strings.TrimSpace(header), true
+	return trimFieldSpace(header), true
 }
 
 // isCoveredHeader reports whether the Element reads a covered header.
@@ -850,7 +856,7 @@ func isCoveredHeader(name string) bool {
 
 func (r evidenceResolver) scheme() (string, bool) {
 	protocol, ok := r.get(r.src.protocol)
-	return strings.ToLower(strings.TrimSpace(protocol)), ok
+	return lowerASCII(trimFieldSpace(protocol)), ok
 }
 
 func (r evidenceResolver) derived(name string) (string, bool) {

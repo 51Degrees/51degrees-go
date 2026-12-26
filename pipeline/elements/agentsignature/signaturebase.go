@@ -22,7 +22,10 @@
 
 package agentsignature
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // signatureParamsName names the last line of every signature base.
 const signatureParamsName = "@signature-params"
@@ -47,7 +50,7 @@ const (
 	// baseBuilt is a base that was built.
 	baseBuilt baseStatus = iota
 	// baseUnavailable is a base with a component that is not a string, is
-	// listed twice, or cannot be rebuilt.
+	// listed twice, cannot be rebuilt, or has a value outside ASCII.
 	baseUnavailable
 	// baseTooLarge is a base longer than maximumSignatureBaseBytes.
 	baseTooLarge
@@ -58,15 +61,12 @@ const (
 // saying "each component identifier MUST occur only once". Identifiers are
 // compared in their strict serialization, so two spellings of one identifier
 // are the same identifier, and identifiers whose parameters differ are not.
-// A component that is not a string is not an identifier, so it is left for
-// buildSignatureBase to refuse.
+// A component that is not a string repeats in the same way, and one that is
+// listed once is left for buildSignatureBase to refuse.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
 func repeatsAnIdentifier(components []sfItem) bool {
 	seen := make(map[string]struct{}, len(components))
 	for _, component := range components {
-		if _, ok := component.asString(); !ok {
-			continue
-		}
 		identifier := serializeItem(component)
 		if _, dup := seen[identifier]; dup {
 			return true
@@ -76,6 +76,29 @@ func repeatsAnIdentifier(components []sfItem) bool {
 	return false
 }
 
+// isASCII reports whether every character of text is ASCII.
+func isASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerASCII writes the letters A to Z of text in lower case, and leaves any
+// other character as it is, so a character outside ASCII never becomes one
+// inside it.
+func lowerASCII(text string) string {
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
 // buildSignatureBase builds the signature base RFC 9421 section 2.5 sets
 // out, being one line for each covered component in the order the signer
 // listed them, then the @signature-params line. Every identifier is checked
@@ -83,7 +106,8 @@ func repeatsAnIdentifier(components []sfItem) bool {
 // signature before any value is read, as RFC 9421 section 2.1 says "each
 // component identifier MUST occur only once". The length of the base is then
 // added up as each value is read, and nothing is built where it would pass
-// maximumSignatureBaseBytes.
+// maximumSignatureBaseBytes. The components are taken in order, and one that
+// cannot be rebuilt decides before the length is looked at for it.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
 // and https://www.rfc-editor.org/rfc/rfc9421.html#section-2.5
 func buildSignatureBase(components []sfItem, params string, r componentResolver) (string, baseStatus) {
@@ -108,14 +132,13 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 	}
 	paramsLine := `"` + signatureParamsName + `": ` + params
 	size := len(paramsLine)
-	if size > maximumSignatureBaseBytes {
-		return "", baseTooLarge
-	}
 	values := make([]string, len(components))
 	for i, component := range components {
 		name, _ := component.asString()
 		value, ok := r.resolve(name, component)
-		if !ok {
+		// RFC 9421 section 2.5 builds the base as ASCII, so a value holding
+		// any other character cannot be put on its line.
+		if !ok || !isASCII(value) {
 			return "", baseUnavailable
 		}
 		size += len(identifiers[i]) + len(": ") + len(value) + len("\n")
@@ -123,6 +146,10 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 			return "", baseTooLarge
 		}
 		values[i] = value
+	}
+	// With no component, the @signature-params line is the whole base.
+	if size > maximumSignatureBaseBytes {
+		return "", baseTooLarge
 	}
 	var b strings.Builder
 	b.Grow(size)
@@ -136,16 +163,21 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 	return b.String(), baseBuilt
 }
 
+// trimFieldSpace removes the space and tab around a value, which is all the
+// white space RFC 9110 section 5.6.3 allows around a field value.
+// See https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3
+func trimFieldSpace(value string) string { return strings.Trim(value, " \t") }
+
 // buildAuthority gives the @authority value RFC 9421 section 2.2.3
 // describes, being the host lowercased, with the port removed where it is
 // the default one for the scheme. A host in square brackets keeps them, and
 // only a port after the closing bracket is removed.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.2.3
 func buildAuthority(host, scheme string) (string, bool) {
-	if host == "" {
+	authority := lowerASCII(trimFieldSpace(host))
+	if authority == "" {
 		return "", false
 	}
-	authority := strings.ToLower(strings.TrimSpace(host))
 	defaultPort := ":443"
 	if scheme == "http" {
 		defaultPort = ":80"

@@ -1,0 +1,112 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+package agentsignature
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// failureLines counts the lines of the log at a level that say a key
+// directory or an agent card could not be read.
+func failureLines(log, level string) int {
+	n := 0
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "level="+level) && strings.Contains(line, "could not be read because") {
+			n++
+		}
+	}
+	return n
+}
+
+// Many requests that each name another address write no more than
+// maximumLoggedKeys warnings, and the failures after that are logged at debug
+// level. Every line has the address cleaned.
+func TestFailedFetchesOfManyAddressesAreWarnedOfUpToTheLimit(t *testing.T) {
+	const over = 25
+	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
+		return b.SetWaitBudget(10 * time.Second)
+	})
+	for i := 0; i < maximumLoggedKeys+over; i++ {
+		s := newSigner()
+		s.agent = fmt.Sprintf("https://agent%d.test/x'y", i)
+		s.agentParams = ";type=jwks_uri"
+		wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
+			StatusUnverified, ReasonDirectoryUnavailable)
+	}
+	if strings.Contains(h.log.String(), "x'y") {
+		t.Error("the log holds a quote mark from an address as it was sent")
+	}
+	if got := failureLines(h.log.String(), "WARN"); got != maximumLoggedKeys {
+		t.Errorf("the log has %d warnings, want %d", got, maximumLoggedKeys)
+	}
+	if got := failureLines(h.log.String(), "DEBUG"); got != over {
+		t.Errorf("the log has %d debug lines, want %d", got, over)
+	}
+}
+
+// One address that keeps failing is warned of once, and each later failure
+// is logged at debug level.
+func TestARepeatedFailureOfOneAddressIsWarnedOfOnce(t *testing.T) {
+	h := newHarness(t, newFakeTransport(), nil)
+	for i := 0; i < 5; i++ {
+		h.element.fetcher.failed(testDirectoryURL, "the request was redirected")
+	}
+	if got := failureLines(h.log.String(), "WARN"); got != 1 {
+		t.Errorf("the log has %d warnings, want 1", got)
+	}
+	if got := failureLines(h.log.String(), "DEBUG"); got != 4 {
+		t.Errorf("the log has %d debug lines, want 4", got)
+	}
+}
+
+// Text from a request or a response is written in a line about a failed fetch
+// with each character that does not print, and each quote mark, as an escape,
+// with each backslash as two, and cut to maximumLoggedCharacters.
+func TestTheTextOfAFailedFetchIsCleanedAndCut(t *testing.T) {
+	for _, c := range []struct{ name, address, contentType, want string }{
+		{"an address", "https://10.0.0.1/x' could not be read. FAKE\n\\", "",
+			`'https://10.0.0.1/x\x27 could not be read. FAKE\x0a\\' could not be read because`},
+		{"a long address", "https://a.test/" + strings.Repeat("b", 500), "",
+			"'https://a.test/" + strings.Repeat("b", 185) + "...' could not be read because"},
+		{"a media type", testDirectoryURL, "c'd\u202e\\",
+			`the media type was 'c\x27d\u202e\\'.`},
+		{"a long media type", testDirectoryURL, strings.Repeat("e", 500),
+			"the media type was '" + strings.Repeat("e", 200) + "...'."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, newFakeTransport().with(testDirectoryURL, &fakeResponse{
+				status: http.StatusOK, contentType: c.contentType, body: testDirectory("")}), nil)
+			h.element.fetcher.fetch(context.Background(), c.address, AgentTypeDirectory)
+			// The text handler writes the message as a quoted string.
+			if want := strings.Trim(strconv.Quote(c.want), `"`); !strings.Contains(h.log.String(), want) {
+				t.Errorf("the log has no %s. The log is:\n%s", want, h.log)
+			}
+		})
+	}
+}

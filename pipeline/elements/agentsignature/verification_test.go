@@ -1049,6 +1049,7 @@ func TestAnRSAKeyUnderTheMinimumIsNotUsed(t *testing.T) {
 				t.Fatal(err)
 			}
 			k := &jsonWebKey{
+				keyType:  "RSA",
 				modulus:  base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
 				exponent: base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
 			}
@@ -1098,6 +1099,160 @@ func TestAnRSAKeyOverTheLimitIsNotChecked(t *testing.T) {
 			if got := checks > 0; got != c.checked {
 				t.Errorf("the key reached the check %d times, want checked %v", checks, c.checked)
 			}
+		})
+	}
+}
+
+// The sf, bs, and tr parameters ask for a value to be written again, so a
+// derived component carrying one cannot be rebuilt, whatever the parameter's
+// value is.
+// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L546-L548
+func TestADerivedComponentWithSfBsOrTrIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, name := range []string{"sf", "bs", "tr", "sf=?0"} {
+		for _, c := range [][2]string{{`"@method"`, "GET"}, {`"@path"`, "/p"},
+			{`"@scheme"`, "https"}, {`"@target-uri"`, "https://example.com/p"}} {
+			t.Run(c[0]+";"+name, func(t *testing.T) {
+				s := newSigner()
+				s.extra = [][2]string{{c[0] + ";" + name, c[1]}}
+				evidence := merged(s.signRequest().evidence("header"), map[string]any{
+					"server.request-method": "GET", "server.request-path": "/p",
+					"server.request-query": ""})
+				wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+			})
+		}
+	}
+}
+
+// A value in the signature base is trimmed of space and tab, and of no
+// other character. The values are signed without what surrounds them here,
+// so the signature verifies only where that is trimmed.
+// See https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.3
+func TestOnlySpaceAndTabAreTrimmedInTheSignatureBase(t *testing.T) {
+	h := withTestKey(t)
+	for _, key := range []string{"header.protocol", "header.host"} {
+		for _, c := range []struct {
+			around, status, reason string
+		}{
+			{" \t", StatusVerified, ReasonVerified},
+			{"\v", StatusInvalid, ReasonSignatureMismatch},
+			{"\f", StatusInvalid, ReasonSignatureMismatch},
+			{"\r\n", StatusInvalid, ReasonSignatureMismatch},
+		} {
+			t.Run(fmt.Sprintf("%s %q", key, c.around), func(t *testing.T) {
+				s := newSigner()
+				s.extra = [][2]string{{`"@scheme"`, "https"}, {`"host"`, "example.com"}}
+				evidence := s.signRequest().evidence("header")
+				evidence[key] = c.around + evidence[key].(string) + c.around
+				wantOutcome(t, h.process(t, evidence), c.status, c.reason)
+			})
+		}
+	}
+}
+
+// A covered component whose value holds a character outside ASCII cannot be
+// rebuilt, whether the base was signed over the character's UTF-8 bytes, over
+// a question mark, or over the letter it folds to in lower case.
+func TestAComponentOutsideASCIIIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, c := range []struct{ key, component, sent, signed string }{
+		{"header.host", `"host"`, "example.com\u00e9", "example.com\u00e9"},
+		{"header.host", `"host"`, "example.com\u00e9", "example.com?"},
+		{"header.host", `"host"`, "example.com\u00a0", "example.com"},
+		{"header.protocol", `"@scheme"`, "https\u00a0", "https"},
+		{"header.protocol", `"@scheme"`, "http\u017f", "http\u017f"},
+		{"server.request-method", `"@method"`, "G\u00c9T", "G\u00c9T"},
+		{"server.request-path", `"@path"`, "/\u00e9", "/\u00e9"},
+		{"server.request-path", `"@path"`, "/\xff", "/\xff"},
+		{"server.request-query", `"@query"`, "\u00e9", "?\u00e9"},
+	} {
+		t.Run(fmt.Sprintf("%s %q signed as %q", c.component, c.sent, c.signed), func(t *testing.T) {
+			s := newSigner()
+			if c.key == "header.host" {
+				// The authority comes from the same header.
+				s.coverAuthority = false
+				s.extra = [][2]string{{`"@authority"`, c.signed}}
+			}
+			s.extra = append([][2]string{{c.component, c.signed}}, s.extra...)
+			evidence := s.signRequest().evidence("header")
+			evidence[c.key] = c.sent
+			wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+		})
+	}
+	t.Run("the Kelvin sign in a host", func(t *testing.T) {
+		s := newSigner()
+		s.host = "kelvin.example"
+		evidence := s.signRequest().evidence("header")
+		evidence["header.host"] = "\u212aelvin.example"
+		wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+	})
+}
+
+// A component that is not a string, listed twice, reports Malformed before
+// any later check, and is compared as it is written strictly. Listed once,
+// it cannot be rebuilt.
+func TestARepeatedComponentThatIsNotAStringIsMalformed(t *testing.T) {
+	h := withTestKey(t)
+	for _, c := range []struct {
+		components     []string
+		status, reason string
+	}{
+		{[]string{"1", "1"}, StatusInvalid, ReasonMalformed},
+		{[]string{"1", "01"}, StatusInvalid, ReasonMalformed},
+		{[]string{"a", "a"}, StatusInvalid, ReasonMalformed},
+		{[]string{"?1", "?1"}, StatusInvalid, ReasonMalformed},
+		{[]string{"1", "2"}, StatusUnverified, ReasonComponentUnavailable},
+		{[]string{"a", `"a"`}, StatusUnverified, ReasonComponentUnavailable},
+	} {
+		t.Run(strings.Join(c.components, " and "), func(t *testing.T) {
+			s := newSigner()
+			for _, component := range c.components {
+				s.extra = append(s.extra, [2]string{component, ""})
+			}
+			wantOutcome(t, h.process(t, s.signRequest().evidence("header")), c.status, c.reason)
+			if c.reason == ReasonMalformed {
+				s.created = nil
+				wantOutcome(t, h.process(t, s.signRequest().evidence("header")), c.status, c.reason)
+			}
+		})
+	}
+}
+
+// A Host header holding only white space names no host, so neither
+// "@authority" nor "@target-uri" can be rebuilt.
+func TestAHostOfOnlyWhiteSpaceIsUnavailable(t *testing.T) {
+	h := withTestKey(t)
+	for _, host := range []string{"", " ", " \t "} {
+		for _, c := range [][2]string{{`"@authority"`, ""}, {`"@target-uri"`, "https:///p"}} {
+			t.Run(fmt.Sprintf("%s from %q", c[0], host), func(t *testing.T) {
+				s := newSigner()
+				s.coverAuthority = false
+				s.extra = [][2]string{c}
+				evidence := merged(s.signRequest().evidence("header"), map[string]any{
+					"header.host": host, "server.request-path": "/p", "server.request-query": ""})
+				wantOutcome(t, h.process(t, evidence), StatusUnverified, ReasonComponentUnavailable)
+			})
+		}
+	}
+}
+
+// The components are taken in the order written. One that cannot be rebuilt
+// decides before the length of the base is looked at for it, even where the
+// @signature-params line alone passes the limit, and the length decides
+// before any component after the one that passes it.
+func TestAComponentIsRebuiltBeforeTheLengthIsChecked(t *testing.T) {
+	h := withTestKey(t)
+	for _, c := range []struct{ name, first, reason string }{
+		{"unavailable first", `("x-none" "@authority"`, ReasonComponentUnavailable},
+		{"unavailable second", `("@authority" "x-none"`, ReasonBaseTooLarge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSigner()
+			s.nonce = ptr(strings.Repeat("a", maximumSignatureBaseBytes))
+			evidence := s.signRequest().evidence("header")
+			evidence["header.signature-input"] = strings.Replace(
+				evidence["header.signature-input"].(string), `("@authority"`, c.first, 1)
+			wantOutcome(t, h.process(t, evidence), StatusUnverified, c.reason)
 		})
 	}
 }
