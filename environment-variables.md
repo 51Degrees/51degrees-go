@@ -69,3 +69,4 @@ The `Examples vs Published Modules` workflow sets the name below from its `versi
 | Name | Holds |
 | --- | --- |
 | `_51DEGREES_WEB_ETAG_CHILD` | Set by the ETag test for the child process it starts |
+| `_51DEGREES_AGENT_SIGNATURE_LOGGER_CHILD` | Set by the agent signature test of a logger that panics, for the child process it starts |

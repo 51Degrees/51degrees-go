@@ -569,14 +569,16 @@ func TestALoggerThatPanicsLeavesNoFetchUnfinished(t *testing.T) {
 	}
 }
 
+// panickingLoggerEnv is set for the child process of the test below.
+const panickingLoggerEnv = "_51DEGREES_AGENT_SIGNATURE_LOGGER_CHILD"
+
 // A logger that panics on every line of a read of the registries or of the
 // reachability check ends that work and not the process, so the work is done in
 // a process of its own.
 func TestALoggerThatPanicsEndsNoProcess(t *testing.T) {
-	const child = "AGENT_SIGNATURE_PANICKING_LOGGER"
-	if os.Getenv(child) == "" {
+	if os.Getenv(panickingLoggerEnv) == "" {
 		command := exec.Command(os.Args[0], "-test.run=^TestALoggerThatPanicsEndsNoProcess$")
-		command.Env = append(os.Environ(), child+"=1")
+		command.Env = append(os.Environ(), panickingLoggerEnv+"=1")
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Errorf("the process ended with %v. Its output is:\n%.300s", err, output)
 		}
