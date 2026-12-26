@@ -452,3 +452,29 @@ func TestASharedSecretNotWarnedOfIsLoggedAtDebugLevel(t *testing.T) {
 		}
 	}
 }
+
+// The keys warned of are remembered in a digest of one size, however long the
+// address or the key id is, and two that differ only at the end stay apart.
+func TestTheKeysWarnedOfAreRememberedAsDigests(t *testing.T) {
+	h := newHarness(t, newFakeTransport(), nil)
+	long := "https://agent.test/" + strings.Repeat("a", 5000)
+	for _, key := range []string{long + "1", long + "2"} {
+		h.element.fetcher.fetch(context.Background(), key, AgentTypeDirectory)
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key)
+		h.element.logDirectoryPending(key)
+	}
+	for name, set := range map[string]warnedSet{
+		"failed fetches": h.element.failuresLogged,
+		"shared secrets": h.element.sharedSecretsLogged,
+		"first Timeouts": h.element.pendingLogged,
+	} {
+		if len(set.keys) != 2 {
+			t.Errorf("the %s hold %d keys, want 2", name, len(set.keys))
+		}
+		for key := range set.keys {
+			if len(key) != 32 {
+				t.Errorf("the %s hold a key of %d bytes, want 32", name, len(key))
+			}
+		}
+	}
+}

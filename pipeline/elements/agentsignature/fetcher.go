@@ -272,7 +272,8 @@ func (f *fetcher) failed(rawURL, agentType, reason string) *directoryEntry {
 }
 
 // notFetched gives the failed entry of an address no fetch was tried for,
-// because the Element refuses it or the keys came in the header itself.
+// because the Element refuses it or the keys came in the header itself, or of
+// an agent card whose keys are at an address the Element refuses.
 func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
 	f.logFailure(logDirectoryFetchFailed, rawURL, "", reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}

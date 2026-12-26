@@ -24,6 +24,7 @@ package agentsignature
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -121,8 +122,9 @@ type Element struct {
 	closed    chan struct{}
 }
 
-// warnedSet holds the keys a warning was written for, up to
-// maximumLoggedKeys of them, and is emptied every warnedReset.
+// warnedSet holds a SHA-256 digest of each key a warning was written for, up to
+// maximumLoggedKeys of them, and is emptied every warnedReset. A digest has one
+// size, where a key can be as long as what was sent.
 type warnedSet struct {
 	keys map[string]struct{}
 	// since is when the first of the keys was added, with the monotonic
@@ -733,15 +735,17 @@ func (e *Element) logDirectoryPending(keyURL string) {
 // warnedReset has passed is emptied first.
 func (e *Element) rememberOnce(set *warnedSet, key string) bool {
 	now := e.settings.clock()
+	sum := sha256.Sum256([]byte(key))
+	digest := string(sum[:])
 	e.loggedMu.Lock()
 	defer e.loggedMu.Unlock()
 	if set.keys == nil || now.Sub(set.since) >= warnedReset {
 		set.keys, set.since = map[string]struct{}{}, now
 	}
-	if _, seen := set.keys[key]; seen || len(set.keys) >= maximumLoggedKeys {
+	if _, seen := set.keys[digest]; seen || len(set.keys) >= maximumLoggedKeys {
 		return false
 	}
-	set.keys[key] = struct{}{}
+	set.keys[digest] = struct{}{}
 	return true
 }
 
