@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,6 +67,8 @@ const (
 type recordingCloud struct {
 	mu    sync.Mutex
 	forms []url.Values
+	// down fails the request for the Evidence keys.
+	down atomic.Bool
 }
 
 func (c *recordingCloud) handler(t *testing.T) http.Handler {
@@ -74,6 +77,10 @@ func (c *recordingCloud) handler(t *testing.T) http.Handler {
 		io.WriteString(w, `{"Products":{}}`)
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
+		if c.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		io.WriteString(w, passThroughEvidenceKeys)
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {

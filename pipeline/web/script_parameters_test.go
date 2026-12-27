@@ -23,12 +23,40 @@
 package web
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// scriptParameters gives the parameters a served script holds, as the values
+// of the form body it posts. The script encodes nothing again.
+func scriptParameters(t *testing.T, script string) url.Values {
+	t.Helper()
+	_, rest, found := strings.Cut(script, "var renderedParameters =")
+	start := strings.Index(rest, "return {")
+	if !found || start < 0 {
+		t.Fatal("the script holds no parameters")
+	}
+	encoded := map[string]string{}
+	object := strings.NewReader(rest[start+len("return "):])
+	if err := json.NewDecoder(object).Decode(&encoded); err != nil {
+		t.Fatalf("read the script's parameters: %v", err)
+	}
+	var body []string
+	for name, value := range encoded {
+		body = append(body, name+"="+value)
+	}
+	parameters, err := url.ParseQuery(strings.Join(body, "&"))
+	if err != nil {
+		t.Fatalf("read the script's parameters: %v", err)
+	}
+	return parameters
+}
 
 // The page's script carries the query values a Flow Element in the Pipeline
 // accepts, and each round of the page still brings the server the browser
@@ -57,10 +85,9 @@ func TestThePageKeepsItsValuesOnEveryRound(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet,
 		srv.URL+DefaultJavaScriptURL+"?"+query.Encode(), nil)
 	script := send(t, srv, req)
-	for _, kept := range []string{visitorIP, visitorJA4} {
-		if !strings.Contains(script, kept) {
-			t.Errorf("the script does not carry %q", kept)
-		}
+	parameters := scriptParameters(t, script)
+	if !reflect.DeepEqual(parameters, supplied()) {
+		t.Errorf("the script's parameters are %v, want %v", parameters, supplied())
 	}
 	if strings.Contains(script, "left-out") {
 		t.Error("the script carries a value no Flow Element accepts")
@@ -75,7 +102,7 @@ func TestThePageKeepsItsValuesOnEveryRound(t *testing.T) {
 	// stored, the values the page gives it, and the session id and sequence.
 	// The page gives the sealed result once.
 	for round := 1; round <= 3; round++ {
-		form := supplied()
+		form := scriptParameters(t, script)
 		form.Set("51D_field", "a-51d-value")
 		form.Set(answerName, answers)
 		form.Set("session-id", sessionID)
@@ -110,5 +137,45 @@ func TestThePageKeepsItsValuesOnEveryRound(t *testing.T) {
 			expect(t, got, "transaction", "")
 		}
 		expect(t, got, "humanconfidencepage", "")
+	}
+}
+
+// Until the keys the cloud service lists are known, no Flow Element accepts
+// the values that only that list names, so a script made then holds none of
+// them. It isn't cached, and a script made for a request that comes once the
+// list is known holds them.
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process
+func TestAScriptMadeBeforeTheListIsKnownHoldsNoListedValue(t *testing.T) {
+	cloud := &recordingCloud{}
+	cloud.down.Store(true)
+	srv := passThroughServer(t, cloud)
+	address := srv.URL + DefaultJavaScriptURL + "?" + supplied().Encode()
+
+	resp, err := srv.Client().Get(address)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the script: %v", err)
+	}
+	if got := scriptParameters(t, string(body)); len(got) != 0 {
+		t.Errorf("the script's parameters are %v, want none", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Errorf("Cache-Control is %q, want private, no-cache", got)
+	}
+	if got := resp.Header.Get("ETag"); got != "" {
+		t.Errorf("the ETag is %q, want none", got)
+	}
+
+	// The next request fetches the list, and the one after it finds it known.
+	cloud.down.Store(false)
+	req, _ := http.NewRequest(http.MethodGet, address, nil)
+	send(t, srv, req)
+	req, _ = http.NewRequest(http.MethodGet, address, nil)
+	if got := scriptParameters(t, send(t, srv, req)); !reflect.DeepEqual(got, supplied()) {
+		t.Errorf("the script's parameters are %v, want %v", got, supplied())
 	}
 }
