@@ -809,7 +809,7 @@ func TestTheCardsNotReadAreCountedByKindOfLine(t *testing.T) {
 	h := registryHarness(t, limit.endedAt(failed, refusingTransport{transport, refused}), transport, []string{
 		"# cards", "", good, "https://10.0.0.1/card", refused, failed, skipped}, []string{good})
 	limit.start(h)
-	h.element.loadCards()
+	runToEnd(t, "the read of the registries", func() { h.element.loadCards() })
 	limit.wantOneTimeout(t, testRegistryURL, good, refused, failed)
 	for _, want := range []struct {
 		level, text string
@@ -1146,7 +1146,7 @@ func TestARegistryCardWhoseClientIgnoresTheTimeLimitEndsTheRead(t *testing.T) {
 	limit.start(h)
 	// The client is released only after the read, so a read that waits for the
 	// client never ends.
-	h.element.loadCards()
+	runToEnd(t, "the read of the registries", func() { h.element.loadCards() })
 	limit.wantOneTimeout(t, testRegistryURL, card)
 	lines := log.with("WARN ")
 	if len(lines) != 2 || !strings.Contains(lines[0], "'"+card+"' could not be read because context deadline exceeded") ||

@@ -85,8 +85,11 @@ func TestIfModifiedSinceUsesPublishedDate(t *testing.T) {
 // data source with the same interval counts as not polled.
 const pollsCompared = 20
 
-// Polling does not start before the date the data expects an update. Only the
-// time limit of the test run ends a wait for a poll that never comes.
+// longStop ends a wait for something that never comes. It is far longer than
+// any work of a test.
+const longStop = 5 * time.Minute
+
+// Polling does not start before the date the data expects an update.
 func TestFirstPollWaitsForNextUpdate(t *testing.T) {
 	cases := map[string]struct {
 		next     func() time.Time
@@ -124,13 +127,21 @@ func TestFirstPollWaitsForNextUpdate(t *testing.T) {
 				}
 			}
 			register("poll", c.next)
+			waitForPoll := func(path string) {
+				t.Helper()
+				select {
+				case <-polls[path]:
+				case <-time.After(longStop):
+					t.Fatalf("no poll of %s came in %v", path, longStop)
+				}
+			}
 			if c.wantPoll {
-				<-polls["/poll"]
+				waitForPoll("/poll")
 				return
 			}
 			register("no-date", nil)
 			for i := 0; i < pollsCompared; i++ {
-				<-polls["/no-date"]
+				waitForPoll("/no-date")
 			}
 			if got := len(polls["/poll"]); got != 0 {
 				t.Errorf("polled %d times before the date, want none", got)

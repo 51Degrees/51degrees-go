@@ -150,6 +150,13 @@ var (
 )
 
 func newElement(s settings, logger *slog.Logger) *Element {
+	// A Builder that NewBuilder didn't make has neither of these.
+	if s.clock == nil {
+		s.clock = time.Now
+	}
+	if s.newTimer == nil {
+		s.newTimer = systemTimer
+	}
 	filterKeys := headerSource.keys()
 	if s.trustForwardedEvidence {
 		filterKeys = append(filterKeys, querySource.keys()...)

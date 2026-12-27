@@ -676,7 +676,7 @@ func (c *budgetClock) newTimer(d time.Duration) (<-chan time.Time, func() bool) 
 func budgetHarness(t *testing.T, client http.RoundTripper, held string,
 	configure func(*Builder) *Builder) (*harness, *budgetClock) {
 	t.Helper()
-	clock := &budgetClock{newTestClock(), make(chan struct{})}
+	clock := &budgetClock{testClock: newTestClock(), reached: make(chan struct{})}
 	return newHarness(t, nil, func(b *Builder) *Builder {
 		return configure(b).setClock(clock.time).setTimer(clock.newTimer).
 			SetHTTPClient(&http.Client{Transport: reachedTransport{client, held, clock.reached}})
@@ -804,7 +804,7 @@ func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 	})
 	limit.start(h)
 	h.process(t, newSigner().signRequest().evidence("header"))
-	<-h.element.cards.done
+	runToEnd(t, "the read of the registries", func() { <-h.element.cards.done })
 	limit.wantOneTimeout(t, registryURL, "https://cards.test/slow.json")
 	for _, want := range []string{
 		"2 of the 2 agent cards in the registry at '" + registryURL + "' could not be read.",
@@ -892,7 +892,7 @@ func signedWithInputOf(t *testing.T, length int) map[string]any {
 }
 
 // The sizes the growth tests compare. The larger is eight times the
-// smaller, so work in proportion to the size takes about eight times as long
+// smaller, so work in proportion to the size takes about eight times as much,
 // and work in proportion to its square about sixty-four times.
 const (
 	smallHeaderBytes = 128 * 1024
@@ -902,35 +902,44 @@ const (
 	// for the noise of a shared runner, and a third of what quadratic
 	// work gives.
 	maximumGrowth = 24
-	// growthRuns is how many times each size is timed, the fastest counting,
+	// growthRuns is how many times each size is measured, the least counting,
 	// so that a pause for garbage collection in one run is not counted.
 	growthRuns = 3
+	// growthCPU is the processor time of one run, at least.
+	growthCPU = 200 * time.Millisecond
 )
 
-// fastest gives the shortest time f takes over growthRuns runs.
-func fastest(f func()) time.Duration {
+// leastCPU gives the least processor time f takes over growthRuns runs. Each
+// run repeats f for at least growthCPU, as a system can count that time in
+// steps of 16 milliseconds.
+func leastCPU(t *testing.T, f func()) time.Duration {
+	t.Helper()
 	var best time.Duration
 	for i := 0; i < growthRuns; i++ {
-		started := time.Now()
-		f()
-		if elapsed := time.Since(started); i == 0 || elapsed < best {
-			best = elapsed
+		var used time.Duration
+		times := 0
+		for started := cpuTime(t); used < growthCPU; times++ {
+			f()
+			used = cpuTime(t) - started
+		}
+		if each := used / time.Duration(times); i == 0 || each < best {
+			best = each
 		}
 	}
 	return best
 }
 
-// wantLinearGrowth fails t unless run takes at most maximumGrowth times as
-// long for largeHeaderBytes as for smallHeaderBytes, and logs both times.
+// wantLinearGrowth fails t unless run takes at most maximumGrowth times the
+// processor time for largeHeaderBytes as for smallHeaderBytes, and logs both.
 func wantLinearGrowth(t *testing.T, run func(size int)) {
 	t.Helper()
-	small := fastest(func() { run(smallHeaderBytes) })
-	large := fastest(func() { run(largeHeaderBytes) })
+	small := leastCPU(t, func() { run(smallHeaderBytes) })
+	large := leastCPU(t, func() { run(largeHeaderBytes) })
 	growth := float64(large) / float64(small)
-	t.Logf("%d bytes took %v and %d bytes took %v, %.1f times as long",
+	t.Logf("%d bytes took %v of processor time and %d bytes took %v, %.1f times as much",
 		smallHeaderBytes, small, largeHeaderBytes, large, growth)
 	if growth > maximumGrowth {
-		t.Errorf("eight times the header took %.1f times as long, more than %d",
+		t.Errorf("eight times the header took %.1f times the processor time, more than %d",
 			growth, maximumGrowth)
 	}
 }

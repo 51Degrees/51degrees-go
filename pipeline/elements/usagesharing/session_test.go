@@ -107,9 +107,12 @@ func (c *capture) entries() int {
 	return n
 }
 
+// longStop ends a wait for something that never comes. It is far longer than
+// any work of a test.
+const longStop = 5 * time.Minute
+
 // waitForEntries waits for the capture to hold at least want entries. It wakes
-// at each message, and only the time limit of the test run ends a wait for
-// entries that never come.
+// at each message, and fails t after longStop.
 func waitForEntries(t *testing.T, c *capture, want int) {
 	t.Helper()
 	c.mu.Lock()
@@ -117,7 +120,18 @@ func waitForEntries(t *testing.T, c *capture, want int) {
 	if c.arrived == nil {
 		c.arrived = sync.NewCond(&c.mu)
 	}
+	over := false
+	stop := time.AfterFunc(longStop, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		over = true
+		c.arrived.Broadcast()
+	})
+	defer stop.Stop()
 	for c.entries() < want {
+		if over {
+			t.Fatalf("%d entries arrived in %v, want %d", c.entries(), longStop, want)
+		}
 		c.arrived.Wait()
 	}
 }
