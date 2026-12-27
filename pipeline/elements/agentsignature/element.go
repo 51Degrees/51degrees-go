@@ -733,21 +733,23 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 
 // loadCards reads every configured registry and the cards it lists into read,
 // one after another, each within a fetch timeout of its own, so one that fails
-// leaves the ones after it to be read. A registry that was read has one warning that
-// gives how many of its cards could not be, if any. The read ends where the
+// leaves the ones after it to be read. A registry that was read has one warning
+// that gives how many of its cards could not be, if any. The read ends where the
 // HTTP client still has a request clientGrace after its fetch timeout, so at
-// most one is ever left with it, and at the limit on the whole read. Closing the
-// Element ends it too. The lines are then at debug level, and a registry left
-// unread says why. An address that is listed again, there or in a later
-// registry, is fetched once and counts once.
+// most one is ever left with it, and at the limit on the whole read. A warning
+// then says why, for the registry being read and for each one left unread.
+// Closing the Element ends the read too. The lines are then at debug level, and
+// only a registry left unread says why. An address that is listed again, there
+// or in a later registry, is fetched once and counts once.
 func (e *Element) loadCards(read *registryRead) {
 	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.registryReadLimit)
 	defer cancel()
+	const stillRunning = "an earlier fetch was still running"
 	ended := ""
 	// goesOn reports whether the next fetch may start, and sets why not.
 	goesOn := func() bool {
 		if ended == "" && ctx.Err() == nil && !e.registryFetcher.running.ends(ctx, e.settings.clientGrace) {
-			ended = "an earlier fetch was still running"
+			ended = stillRunning
 		}
 		if ended == "" && ctx.Err() != nil {
 			ended = "the time to read the registries ran out"
@@ -770,8 +772,10 @@ func (e *Element) loadCards(read *registryRead) {
 		}
 		listed := slices.DeleteFunc(e.readRegistry(ctx, registry), wasTried)
 		notRead := len(listed)
+		early := false
 		for _, cardURL := range listed {
 			if !goesOn() {
+				early = true
 				break
 			}
 			card := e.readCard(ctx, cardURL)
@@ -785,6 +789,12 @@ func (e *Element) loadCards(read *registryRead) {
 			if first := read.add(card); first != nil {
 				e.registryFetcher.logCardIgnored(card, first)
 			}
+		}
+		// The registry itself, or its last card, may be the fetch that the
+		// client does not return from.
+		early = early || !goesOn() && ended == stillRunning
+		if early && e.cache.stop.Err() == nil {
+			e.registryFetcher.logReadEnded(registry, ended)
 		}
 		if notRead > 0 {
 			e.registryFetcher.logCardsNotRead(registry, notRead, len(listed))

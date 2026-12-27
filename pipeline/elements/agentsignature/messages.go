@@ -62,6 +62,8 @@ const (
 		"at '%s' names the same keys and was read first."
 	logRegistryFetchFailed = "The agent card registry at '%s' could not be " +
 		"read because %s. The signature status is unaffected."
+	logRegistryReadEnded = "The read of the registry at '%s' ended early " +
+		"because %s."
 	logRegistryCardsNotRead = "%d of the %d agent cards in the registry at " +
 		"'%s' could not be read."
 	logRegistryIgnored = "The agent card registry at '%s' is ignored. The " +

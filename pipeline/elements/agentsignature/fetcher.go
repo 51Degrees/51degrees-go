@@ -491,6 +491,12 @@ func (f *fetcher) logCardIgnored(card, first *agentCard) {
 	}
 }
 
+// logReadEnded logs why the read of a registry ended before every card it lists
+// was fetched.
+func (f *fetcher) logReadEnded(rawURL, reason string) {
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryReadEnded, rawURL, reason))
+}
+
 // logCardsNotRead logs how many of the cards a registry lists could not be
 // read, once its read has ended.
 func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {

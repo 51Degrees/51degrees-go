@@ -238,6 +238,7 @@ func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
 	lines := log.with("WARN ")
 	for i, want := range []string{
 		"The agent card at '" + cards[0] + "' could not be read because context deadline exceeded",
+		"The read of the registry at '" + testRegistryURL + "' ended early because an earlier fetch was still running.",
 		fmt.Sprintf("%d of the %[1]d agent cards in the registry at '%s'", len(cards), testRegistryURL),
 		"The agent card registry at '" + second + "' could not be read because an earlier fetch was still running.",
 	} {
@@ -395,9 +396,71 @@ func TestTheWholeReadHasALimit(t *testing.T) {
 		t.Errorf("%d fetches started after the limit, want none", got)
 	}
 	lines := log.with("WARN ")
-	if len(lines) != 3 || !strings.Contains(lines[1], "2 of the 3 agent cards") ||
-		!strings.Contains(lines[2], "'"+second+"' could not be read because the time to read the registries ran out.") {
-		t.Errorf("the warnings are %q, want one for the card and one for each registry", lines)
+	if len(lines) != 4 || !strings.Contains(lines[1], "'"+testRegistryURL+"' ended early because the time to read the registries ran out.") ||
+		!strings.Contains(lines[2], "2 of the 3 agent cards") || !strings.Contains(lines[3], "'"+second+"' could not be read because the time to read the registries ran out.") {
+		t.Errorf("the warnings are %q, want one for the card, two for the first registry, and one for the second", lines)
+	}
+}
+
+// Where the read ends early in the only registry, one warning says why, before
+// the one that counts the cards. A registry that did not arrive has none to
+// count.
+func TestAReadThatEndsEarlySaysWhy(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, reason string
+		cards        int
+		stuck        string
+		set          func(*settings)
+	}{
+		{"the client does not return from a card", "an earlier fetch was still running", 3, "https://dead0.test/card",
+			func(s *settings) { s.fetchTimeout = readTestLimit }},
+		{"the client does not return from the last card", "an earlier fetch was still running", 1, "https://dead0.test/card",
+			func(s *settings) { s.fetchTimeout = readTestLimit }},
+		{"the client does not return from the registry", "an earlier fetch was still running", 0, testRegistryURL,
+			func(s *settings) { s.fetchTimeout = readTestLimit }},
+		{"no time is left", "the time to read the registries ran out", 3, "",
+			func(s *settings) { s.registryReadLimit = readTestLimit }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			hold := make(chan struct{})
+			defer close(hold)
+			transport := newFakeTransport()
+			cards := deadCardAddresses(transport, hold, c.cards)
+			transport.with(testRegistryURL, registry(cards...))
+			log := &lineLog{}
+			h := newHarness(t, transport, func(b *Builder) *Builder {
+				return b.SetRegistry(testRegistryURL).SetLogger(slog.New(log)).SetFetchTimeout(60 * time.Second).
+					SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+						if r.URL.String() == c.stuck {
+							<-hold
+						}
+						return transport.RoundTrip(r)
+					})})
+			})
+			c.set(&h.element.settings)
+			readCards(h.element)
+			failed := "The agent card registry at '" + testRegistryURL + "' could not be read because"
+			if c.cards > 0 {
+				failed = "The agent card at '" + cards[0] + "' could not be read because"
+			}
+			want := []string{failed,
+				"The read of the registry at '" + testRegistryURL + "' ended early because " + c.reason + "."}
+			if c.cards > 0 {
+				want = append(want, fmt.Sprintf("%d of the %[1]d agent cards in the registry at '%s' could not be read.",
+					c.cards, testRegistryURL))
+			}
+			lines := log.with("WARN ")
+			if len(lines) != len(want) {
+				t.Fatalf("the warnings are %q, want %d", lines, len(want))
+			}
+			for i := range want {
+				if !strings.Contains(lines[i], want[i]) {
+					t.Errorf("warning %d is %q, want %q", i+1, lines[i], want[i])
+				}
+			}
+		})
 	}
 }
 
