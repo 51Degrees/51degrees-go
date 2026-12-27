@@ -24,8 +24,11 @@ package onpremise
 
 import (
 	"errors"
+	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -74,4 +77,32 @@ func testDataPath(t *testing.T, name string) string {
 	}
 	t.Skipf(message, name, errors.Join(missing...))
 	return ""
+}
+
+// Without the data file a test skips, and fails where CI is set. Each case is
+// this test run again in a process of its own, since a test that fails fails
+// the run it is in.
+func TestAMissingDataFileSkipsTheTestOrFailsItInCI(t *testing.T) {
+	const again = "with-no-data-file"
+	if flag.Arg(0) == again {
+		testDataPath(t, "no-such-file.hash")
+		t.Fatal("the test went on without its data file")
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ci, want := range map[string]string{"": "--- SKIP: ", "true": "--- FAIL: "} {
+		run := exec.Command(program, "-test.v", "-test.run=^"+t.Name()+"$", again)
+		run.Env = append(os.Environ(), "CI="+ci)
+		output, err := run.CombinedOutput()
+		if failed := err != nil; failed != (ci != "") {
+			t.Errorf("with CI=%q the run ended with %v", ci, err)
+		}
+		for _, text := range []string{want + t.Name(), "put no-such-file.hash in device-detection or in cxx/data/device-detection"} {
+			if !strings.Contains(string(output), text) {
+				t.Errorf("with CI=%q the run doesn't say %q:\n%s", ci, text, output)
+			}
+		}
+	}
 }
