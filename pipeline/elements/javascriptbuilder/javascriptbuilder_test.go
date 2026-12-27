@@ -173,6 +173,7 @@ func min(a, b int) int {
 func renderWith(t *testing.T, evidence map[string]string) string {
 	t.Helper()
 	p, err := core.NewPipelineBuilder().
+		AddFlowElement(acceptsEveryKey()).
 		AddFlowElement(sequence.New(nil)).
 		AddFlowElement(jsonbuilder.New(nil, nil)).
 		AddFlowElement(NewBuilder().SetEndpoint("/51dpipeline/json").Build()).
