@@ -24,6 +24,7 @@ package agentsignature
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -177,14 +178,15 @@ func (c countingResolver) resolve(string, sfItem) (string, bool) {
 }
 
 // "Within a single list of covered components, each component identifier
-// MUST occur only once." A list that repeats an identifier stops the
-// signature before any value is read or any base is built, wherever the
-// repeat comes in the list.
+// MUST occur only once." A list that repeats an identifier gives no base,
+// wherever the repeat comes in the list, and only the values before the
+// repeat are read.
 // See https://www.rfc-editor.org/rfc/rfc9421#section-2.1
-func TestARepeatedIdentifierStopsTheSignatureBeforeAnyValueIsRead(t *testing.T) {
-	for _, list := range []string{
-		`("@authority" "@method" "@path" "@authority")`,
-		`("@authority" "signature-agent";key="a" "@method" "signature-agent";key="a")`,
+func TestARepeatedIdentifierGivesNoBaseWhereItIsFound(t *testing.T) {
+	for list, want := range map[string]int{
+		`("@authority" "@authority" "@method" "@path")`:                                1,
+		`("@authority" "@method" "@path" "@authority")`:                                3,
+		`("@authority" "signature-agent";key="a" "@method" "signature-agent";key="a")`: 3,
 	} {
 		d, _ := parseDictionary("sig=" + list)
 		calls := 0
@@ -192,8 +194,48 @@ func TestARepeatedIdentifierStopsTheSignatureBeforeAnyValueIsRead(t *testing.T) 
 			countingResolver{&calls}); built != baseUnavailable {
 			t.Errorf("%s gave %v, want baseUnavailable", list, built)
 		}
-		if calls != 0 {
-			t.Errorf("%s read %d values before the repeat was found, want none", list, calls)
+		if calls != want {
+			t.Errorf("%s read %d values before the repeat was found, want %d", list, calls, want)
 		}
+	}
+}
+
+// longResolver gives "host" a value as long as the whole base may be, and
+// every other component a short one.
+type longResolver struct{}
+
+func (longResolver) resolve(name string, _ sfItem) (string, bool) {
+	if name == "host" {
+		return strings.Repeat("a", maximumSignatureBaseBytes), true
+	}
+	return "value", true
+}
+
+// The components are checked in the order they are listed, so where the
+// component "host" passes the limit and another is listed twice or is not a
+// string, the one that comes first decides.
+func TestTheFirstComponentThatFailsDecidesTheOutcome(t *testing.T) {
+	for _, c := range []struct {
+		name, list string
+		want       baseStatus
+	}{
+		{"over the limit, then one listed twice", `("@method" "host" "@method")`, baseTooLarge},
+		{"over the limit, then itself again", `("host" "host")`, baseTooLarge},
+		{"one listed twice, then over the limit", `("@method" "@method" "host")`, baseUnavailable},
+		{"over the limit, then an integer", `("host" 1)`, baseTooLarge},
+		{"over the limit, then a word", `("host" method)`, baseTooLarge},
+		{"an integer, then over the limit", `(1 "host")`, baseUnavailable},
+		{"a word, then over the limit", `(method "host")`, baseUnavailable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, ok := parseDictionary("sig=" + c.list)
+			if !ok {
+				t.Fatalf("%s was not read", c.list)
+			}
+			base, got := buildSignatureBase(d.get("sig").items, "params", longResolver{})
+			if got != c.want || base != "" {
+				t.Errorf("%s gave %v and %d bytes, want %v and none", c.list, got, len(base), c.want)
+			}
+		})
 	}
 }

@@ -101,22 +101,25 @@ func lowerASCII(text string) string {
 
 // buildSignatureBase builds the signature base RFC 9421 section 2.5 sets
 // out, being one line for each covered component in the order the signer
-// listed them, then the @signature-params line. Every identifier is checked
-// first, so a component that is not a string or is listed twice stops the
-// signature before any value is read, as RFC 9421 section 2.1 says "each
-// component identifier MUST occur only once". The length of the base is then
-// added up as each value is read, and nothing is built where it would pass
-// maximumSignatureBaseBytes. The components are taken in order, and one that
-// cannot be rebuilt decides before the length is looked at for it.
+// listed them, then the @signature-params line. The components are taken in
+// that order, in one pass. A component that is not a string, that is listed
+// twice, as RFC 9421 section 2.1 says "each component identifier MUST occur
+// only once", or that cannot be rebuilt gives no base. The length of its line
+// is then added, and the first component to take the total past
+// maximumSignatureBaseBytes stops the pass, so nothing after it is looked at.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.1
 // and https://www.rfc-editor.org/rfc/rfc9421.html#section-2.5
 func buildSignatureBase(components []sfItem, params string, r componentResolver) (string, baseStatus) {
+	paramsLine := `"` + signatureParamsName + `": ` + params
+	size := len(paramsLine)
 	identifiers := make([]string, len(components))
+	values := make([]string, len(components))
 	seen := make(map[string]struct{}, len(components))
 	for i, component := range components {
 		// RFC 9421 section 2.1 requires every component identifier to be a
 		// string.
-		if _, ok := component.asString(); !ok {
+		name, ok := component.asString()
+		if !ok {
 			return "", baseUnavailable
 		}
 		// Each identifier is written in its strict serialization, which is
@@ -129,12 +132,6 @@ func buildSignatureBase(components []sfItem, params string, r componentResolver)
 			return "", baseUnavailable
 		}
 		seen[identifiers[i]] = struct{}{}
-	}
-	paramsLine := `"` + signatureParamsName + `": ` + params
-	size := len(paramsLine)
-	values := make([]string, len(components))
-	for i, component := range components {
-		name, _ := component.asString()
 		value, ok := r.resolve(name, component)
 		// RFC 9421 section 2.5 builds the base as ASCII, so a value holding
 		// any other character cannot be put on its line.

@@ -1291,6 +1291,8 @@ func TestAComponentIsRebuiltBeforeTheLengthIsChecked(t *testing.T) {
 	for _, c := range []struct{ name, first, reason string }{
 		{"unavailable first", `("x-none" "@authority"`, ReasonComponentUnavailable},
 		{"unavailable second", `("@authority" "x-none"`, ReasonBaseTooLarge},
+		{"not a string first", `(1 "@authority"`, ReasonComponentUnavailable},
+		{"not a string second", `("@authority" 1`, ReasonBaseTooLarge},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newSigner()
