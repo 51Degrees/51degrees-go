@@ -68,6 +68,7 @@ type settings struct {
 	maxLifetime               time.Duration
 	registries                []string
 	registryReadLimit         time.Duration
+	clientGrace               time.Duration
 	trustForwardedEvidence    bool
 	reachabilityCheckURL      string
 	allowLegacySignatureAgent bool
@@ -99,6 +100,7 @@ func NewBuilder() *Builder {
 		waitBudget:                DefaultWaitBudget,
 		fetchTimeout:              DefaultFetchTimeout,
 		registryReadLimit:         registryReadLimit,
+		clientGrace:               clientGrace,
 		clockSkew:                 DefaultClockSkew,
 		maxLifetime:               DefaultMaxLifetime,
 		allowLegacySignatureAgent: DefaultAllowLegacySignatureAgent,

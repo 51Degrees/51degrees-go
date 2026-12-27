@@ -744,7 +744,7 @@ func (e *Element) loadCards(read *registryRead) {
 	ended := ""
 	// goesOn reports whether the next fetch may start, and sets why not.
 	goesOn := func() bool {
-		if ended == "" && ctx.Err() == nil && !e.registryFetcher.running.ends(ctx, clientGrace) {
+		if ended == "" && ctx.Err() == nil && !e.registryFetcher.running.ends(ctx, e.settings.clientGrace) {
 			ended = "an earlier fetch was still running"
 		}
 		if ended == "" && ctx.Err() != nil {
