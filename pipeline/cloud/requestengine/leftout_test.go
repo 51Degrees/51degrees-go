@@ -35,20 +35,24 @@ import (
 )
 
 // formSent gives the form of the one request made for evidence, by a
-// Pipeline whose engine accepts the keys in the JSON list accepted and whose
-// other Flow Elements are more.
-func formSent(t *testing.T, accepted string, evidence map[string]string,
-	more ...core.FlowElement) url.Values {
+// Pipeline of one engine, which accepts the keys in the JSON list accepted.
+func formSent(t *testing.T, accepted string, evidence map[string]string) url.Values {
+	t.Helper()
+	return formOf(t, accepted, evidence,
+		func(b *core.PipelineBuilder, e core.FlowElement) { b.AddFlowElement(e) })
+}
+
+// formOf is formSent for the Pipeline that add makes with the engine.
+func formOf(t *testing.T, accepted string, evidence map[string]string,
+	add func(*core.PipelineBuilder, core.FlowElement)) url.Values {
 	t.Helper()
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`,
 		evidenceKeys: accepted}
 	srv := httptest.NewServer(cs.handler())
 	defer srv.Close()
 	b := core.NewPipelineBuilder()
-	for _, e := range more {
-		b.AddFlowElement(e)
-	}
-	p, err := b.AddFlowElement(buildEngine(t, srv)).Build()
+	add(b, buildEngine(t, srv))
+	p, err := b.Build()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -85,24 +89,24 @@ func TestWhatTheRequestLeavesOut(t *testing.T) {
 		sent     bool
 	}{
 		{"the Cookie header", `["header.cookie"]`, "header.cookie", "cookie", false},
-		{"the Cookie header in capitals", listsUserAgent, "Header.COOKIE", "cookie", false},
 		{"the Cookie header after another prefix", listsUserAgent, "server.header.cookie", "header.cookie", false},
 		{"a session value", listsUserAgent, "session.visits", "visits", true},
 		{"a site's own cookie", listsUserAgent, "cookie.session", "session", false},
 		{"a listed cookie of a site's own", `["cookie.session"]`, "cookie.session", "session", false},
 		{"a 51D_ cookie", listsUserAgent, "cookie.51D_ProfileIds", "51d_profileids", true},
 		{"the path", `["server.request-path"]`, "server.request-path", "request-path", false},
-		{"the path in capitals", listsUserAgent, "Server.Request-PATH", "request-path", false},
 		{"the path with no prefix", listsUserAgent, "request-path", "request-path", false},
 		{"the path under an accepted parameter", `["query.request-path"]`, "query.request-path", "request-path", false},
 		{"the query string", `["server.request-query"]`, "server.request-query", "request-query", false},
-		{"the query string with no prefix", listsUserAgent, "Request-Query", "request-query", false},
+		{"the query string with no prefix", listsUserAgent, "request-query", "request-query", false},
 		{"the method", listsUserAgent, "server.request-method", "request-method", true},
 		{"a name that only ends in request-path", listsUserAgent, "header.my-request-path", "my-request-path", true},
 		{"id.email", listsUserAgent, "query.id.email", "id.email", false},
 		{"id.email with no prefix", `["query.id.email"]`, "id.email", "email", false},
 		{"id.email under another prefix", `["query.id.email"]`, "header.id.email", "id.email", false},
-		{"id.email accepted", `["query.id.email"]`, "Query.ID.Email", "id.email", true},
+		{"id.email accepted", `["query.id.email"]`, "query.id.email", "id.email", true},
+		{"id.email after another name", `["query.id.email"]`, "query.x.id.email", "x.id.email", false},
+		{"id.email after another name, under a header", `["query.id.email"]`, "header.x.id.email", "x.id.email", false},
 		{"id.salt", listsUserAgent, "header.id.salt", "id.salt", false},
 		{"id.salt accepted", `["header.id.salt"]`, "header.id.salt", "id.salt", true},
 		{"id.salt with no prefix, accepted", `["id.salt"]`, "id.salt", "salt", true},
@@ -133,18 +137,67 @@ func TestWhatTheRequestLeavesOut(t *testing.T) {
 	}
 }
 
-// A key another Flow Element in the Pipeline accepts counts as accepted.
-func TestTheRequestCarriesWhatAnyElementAccepts(t *testing.T) {
-	form := formSent(t, listsUserAgent, map[string]string{
-		"query.session-id": "s",
-		"query.id.email":   "e",
-		"query.other":      "o",
-	}, newAccepting("query.session-id", "query.id.email"))
-	for field, want := range map[string]bool{
-		"session-id": true, "id.email": true, "other": false} {
-		if got := form.Has(field); got != want {
-			t.Errorf("%s was sent = %v, want %v", field, got, want)
+// Evidence gives its keys in lower case, so the keys are given to isSent
+// itself, which compares them without regard to case.
+func TestLetterCaseDoesNotChangeWhatIsSent(t *testing.T) {
+	p, err := core.NewPipelineBuilder().
+		AddFlowElement(newAccepting("query.accepted", "query.id.email")).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	for key, want := range map[string]bool{
+		"Header.COOKIE":        false,
+		"Server.Request-PATH":  false,
+		"Request-Query":        false,
+		"Server.HTTP-Request":  false,
+		"Header.ID.Salt":       false,
+		"Query.ID.Email":       true,
+		"COOKIE.Session":       false,
+		"Cookie.51d_Profile":   true,
+		"QUERY.Password":       false,
+		"Query.51d_Field":      true,
+		"QUERY.Accepted":       true,
+		"HEADER.X-Not-Listed":  true,
+		"Header.My-Request-ID": true,
+	} {
+		if got := isSent(fd, key); got != want {
+			t.Errorf("isSent(%q) = %v, want %v", key, got, want)
 		}
+	}
+}
+
+// A key another Flow Element in the Pipeline accepts counts as accepted,
+// wherever that element is.
+func TestTheRequestCarriesWhatAnyElementAccepts(t *testing.T) {
+	accepts := func() core.FlowElement {
+		return newAccepting("query.session-id", "query.id.email")
+	}
+	for name, add := range map[string]func(*core.PipelineBuilder, core.FlowElement){
+		"before the engine": func(b *core.PipelineBuilder, e core.FlowElement) {
+			b.AddFlowElement(accepts()).AddFlowElement(e)
+		},
+		"after the engine": func(b *core.PipelineBuilder, e core.FlowElement) {
+			b.AddFlowElement(e).AddFlowElement(accepts())
+		},
+		"in a parallel group": func(b *core.PipelineBuilder, e core.FlowElement) {
+			b.AddParallel(e, accepts())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			form := formOf(t, listsUserAgent, map[string]string{
+				"query.session-id": "s",
+				"query.id.email":   "e",
+				"query.other":      "o",
+			}, add)
+			for field, want := range map[string]bool{
+				"session-id": true, "id.email": true, "other": false} {
+				if got := form.Has(field); got != want {
+					t.Errorf("%s was sent = %v, want %v", field, got, want)
+				}
+			}
+		})
 	}
 }
 

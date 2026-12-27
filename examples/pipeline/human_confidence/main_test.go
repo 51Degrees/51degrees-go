@@ -69,7 +69,7 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 	mux.HandleFunc("/api/v4/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]string{
 			"header.user-agent", "header.ja4", "header.h2", "header.client-ip",
-			"query.client-ip", "query.humanconfidence"})
+			"query.client-ip"})
 	})
 	mux.HandleFunc("/api/v4/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("resource") != testResource {

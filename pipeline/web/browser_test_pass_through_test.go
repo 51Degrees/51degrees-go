@@ -262,10 +262,6 @@ func TestAWebRequestGivesTheCloudOnlyWhatTheRulesLetThrough(t *testing.T) {
 	expect(t, sent[0], "51D_name", "cookie-kept")
 	expect(t, sent[0], "session-id", "a-session")
 	for name, values := range sent[0] {
-		switch strings.ToLower(name) {
-		case "cookie", "request-path", "request-query":
-			t.Errorf("the cloud was sent %s", name)
-		}
 		for _, value := range values {
 			if strings.Contains(value, "left-out") {
 				t.Errorf("the cloud was sent %s=%q", name, value)

@@ -705,11 +705,12 @@ func isSent(fd core.FlowData, key string) bool {
 // humanConfidenceFields sets. It gives why a sealed Human Confidence result
 // the Flow Data carries isn't redeemed, or "" where it's sent or there's
 // none.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, string) {
 	form := e.credentials()
-	evidence := e.resolveEvidence(fd)
-	transaction, notRedeemed := e.humanConfidenceFields(fd, evidence)
+	all := fd.Evidence().AsMap()
+	evidence := e.resolveEvidence(fd, all)
+	transaction, notRedeemed := e.humanConfidenceFields(fd, all, evidence)
 	// A sealed request always names both Human Confidence Properties, with
 	// or without a configured list, so the answer carries
 	// HumanConfidenceSource where the Resource Key alone doesn't include it.
@@ -743,21 +744,22 @@ func withProperties(names, more []string) []string {
 	return out
 }
 
-// resolveEvidence returns the Evidence values isSent lets through, each with
-// its prefix removed, leaving out any that strips to a field the engine
-// writes itself. The keys the cloud service accepts do not limit it, as what
-// the service uses changes and the other Evidence helps it improve.
+// resolveEvidence returns the values of all, the Evidence of fd, that isSent
+// lets through, each with its prefix removed, leaving out any that strips to
+// a field the engine writes itself. The keys the cloud service accepts do not
+// limit it, as what the service uses changes and the other Evidence helps it
+// improve.
 // Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
 // prefix is the whole key, giving query the precedence of query Evidence
 // and anything else the lowest precedence.
-func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData) map[string]string {
+func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, all map[string]any) map[string]string {
 	type choice struct {
 		prefix string
 		value  string
 	}
 	best := map[string]choice{}
-	for key, raw := range fd.Evidence().AsMap() {
+	for key, raw := range all {
 		if !isSent(fd, key) {
 			continue
 		}
