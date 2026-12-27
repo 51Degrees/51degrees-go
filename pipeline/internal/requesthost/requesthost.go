@@ -23,14 +23,30 @@
 // Package requesthost gives the host that a request names.
 package requesthost
 
-import "net/http"
+import (
+	"net/http"
+	"net/url"
+	"strings"
+)
 
-// Of returns the host that r names, with any port, exactly as it was sent. It
-// is empty where the request line has an http or https URL that names no host,
-// as RFC 9110 section 4.2.1 requires a URL to name one.
+// Of returns the host of r, with any port. It is empty where the request line
+// has an http or https URL that names no host, as RFC 9110 section 4.2.1
+// requires a URL to name one. A CONNECT request has a host and a port there, and
+// no URL.
 func Of(r *http.Request) string {
-	if u := r.URL; u != nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == "" {
+	if r.Method != http.MethodConnect && targetNamesNoHost(r.RequestURI) {
 		return ""
 	}
 	return r.Host
+}
+
+// targetNamesNoHost reports whether target, the request target as it was sent,
+// is an http or https URL with no host. The URL of a request does not tell, as
+// a middleware can set its scheme.
+func targetNamesNoHost(target string) bool {
+	if target == "" || strings.HasPrefix(target, "/") {
+		return false
+	}
+	u, err := url.ParseRequestURI(target)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == ""
 }

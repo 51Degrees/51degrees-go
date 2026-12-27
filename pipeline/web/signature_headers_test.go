@@ -73,7 +73,19 @@ func evidenceServer(t *testing.T) (*httptest.Server, <-chan map[string]string) {
 // middleware, and returns the text Evidence held for it.
 func sentEvidence(t *testing.T, lines ...string) map[string]string {
 	t.Helper()
+	return sentEvidenceBehind(t, func(*http.Request) {}, lines...)
+}
+
+// sentEvidenceBehind is sentEvidence with a middleware of the application in
+// front, which gives each request to before.
+func sentEvidenceBehind(t *testing.T, before func(*http.Request), lines ...string) map[string]string {
+	t.Helper()
 	server, evidence := evidenceServer(t)
+	next := server.Config.Handler
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		before(r)
+		next.ServeHTTP(w, r)
+	})
 	server.Start()
 
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
@@ -208,16 +220,64 @@ func TestATargetThatNamesNoHostGivesNone(t *testing.T) {
 	for _, target := range []string{"http:", "http:/a", "http:?b", "http:///p", "http://",
 		"HTTPS:///p", "http://:8080/p", "http://user@/p"} {
 		t.Run(target, func(t *testing.T) {
-			got := sentEvidence(t, "GET "+target+" HTTP/1.1", "Host: other.example")
-			if host, ok := got["header.host"]; !ok || host != "" {
-				t.Errorf("header.host = %q, want it empty", host)
+			for _, scheme := range []string{"http", ""} {
+				var shared string
+				got := sentEvidenceBehind(t, func(r *http.Request) {
+					r.URL.Scheme = scheme
+					shared = core.NewWebRequest(r).Headers().Get("Host")
+				}, "GET "+target+" HTTP/1.1", "Host: other.example")
+				if host, ok := got["header.host"]; !ok || host != "" {
+					t.Errorf("header.host = %q, want it empty", host)
+				}
+				if shared != "" {
+					t.Errorf("the shared Host = %q, want none", shared)
+				}
 			}
 		})
 	}
-	r := httptest.NewRequest("GET", "/", nil)
-	r.URL.Scheme = "http"
-	if host := core.NewWebRequest(r).Headers().Get("Host"); host != "" {
-		t.Errorf("the shared Host = %q, want none", host)
+}
+
+// A middleware in front can set the scheme and the host of a request. The
+// scheme leaves the host as it is, and a host that it sets is the host.
+func TestAMiddlewareInFrontCanSetTheSchemeAndTheHost(t *testing.T) {
+	for _, target := range []string{"/a?b", "//a", "http://www.site.example/a?b"} {
+		for _, scheme := range []string{"", "http", "https"} {
+			for _, set := range []string{"", "public.example:8443"} {
+				t.Run(target+" "+scheme+" "+set, func(t *testing.T) {
+					want := "www.site.example"
+					if set != "" {
+						want = set
+					}
+					var shared string
+					got := sentEvidenceBehind(t, func(r *http.Request) {
+						r.URL.Scheme = scheme
+						if set != "" {
+							r.Host = set
+						}
+						shared = core.NewWebRequest(r).Headers().Get("Host")
+					}, "GET "+target+" HTTP/1.1", "Host: www.site.example")
+					if got["header.host"] != want {
+						t.Errorf("header.host = %q, want %q", got["header.host"], want)
+					}
+					if shared != want {
+						t.Errorf("the shared Host = %q, want %q", shared, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A request with no request line, which a server did not read, keeps its host
+// with any scheme.
+func TestARequestThatNoServerReadKeepsItsHost(t *testing.T) {
+	for _, target := range []string{"", "/"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RequestURI = target
+		r.URL.Scheme = "http"
+		if host := core.NewWebRequest(r).Headers().Get("Host"); host != "example.com" {
+			t.Errorf("the target %q: the shared Host = %q, want %q", target, host, "example.com")
+		}
 	}
 }
 
