@@ -309,8 +309,9 @@ func (b *Builder) Build() *Element {
 const prefixSession = "session"
 
 // neverShared lists the keys that are never shared, matched as the whole key
-// or after a ".". "humanconfidence" is a sealed result, which is redeemed
-// once, and "humanconfidencepage" names the page it came from.
+// or after a ".". "humanconfidence" is a sealed Human Confidence result and
+// "humanconfidencepage" the page id it is sent back with, which only the
+// server that served the page may use.
 var neverShared = []string{"id.email", "id.salt", "request-query",
 	"request-path", "header.cookie", "humanconfidence",
 	"humanconfidencepage"}

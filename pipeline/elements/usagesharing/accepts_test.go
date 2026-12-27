@@ -23,8 +23,10 @@
 package usagesharing
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
@@ -177,6 +179,10 @@ func TestUsageSharingNeverSharesASealedResultOrItsPage(t *testing.T) {
 		e := NewBuilder().SetShareAllEvidence(shareAll).Build()
 		for key, want := range map[string]bool{
 			"humanconfidence":           false,
+			"humanconfidencepage":       false,
+			"header.humanconfidence":    false,
+			"cookie.humanconfidence":    false,
+			"session.humanconfidence":   false,
 			"query.humanconfidence":     false,
 			"Query.HumanConfidence":     false,
 			"query.humanconfidencepage": false,
@@ -189,6 +195,64 @@ func TestUsageSharingNeverSharesASealedResultOrItsPage(t *testing.T) {
 			}
 		}
 		e.Close()
+	}
+}
+
+// An element before usage sharing accepts a sealed result, its page, and a
+// campaign, in the Evidence or in the web request. Only the campaign is sent.
+func TestUsageSharingSendsNoSealedResultOrItsPage(t *testing.T) {
+	for _, shareAll := range []bool{false, true} {
+		for _, inRequest := range []bool{false, true} {
+			t.Run(fmt.Sprintf("share all %v, in the request %v", shareAll,
+				inRequest), func(t *testing.T) {
+				sent := &capture{}
+				srv := sent.server()
+				defer srv.Close()
+				engine := &userAgentEngine{BaseElement: core.NewBaseElement(
+					"device", core.NewWhitelistFilter("query.humanconfidence",
+						"query.humanconfidencepage", "query.campaign"), nil)}
+				p, err := core.NewPipelineBuilder().AddFlowElement(engine).
+					AddFlowElement(NewBuilder().SetHTTPClient(srv.Client()).
+						SetShareUsageURL(srv.URL).
+						SetMinimumEntriesPerMessage(1).
+						SetShareAllEvidence(shareAll).Build()).Build()
+				if err != nil {
+					t.Fatalf("build: %v", err)
+				}
+				defer p.Close()
+
+				fd := p.CreateFlowData()
+				if inRequest {
+					fd.AddEvidence(httpRequestKey, core.NewWebRequest(
+						httptest.NewRequest("GET", "/page?humanconfidence="+
+							"sealed-value&humanconfidencepage=page-value&"+
+							"campaign=spring", nil)))
+				} else {
+					fd.AddEvidenceMap(map[string]any{
+						"query.humanconfidence":     "sealed-value",
+						"query.humanconfidencepage": "page-value",
+						"query.campaign":            "spring",
+					})
+				}
+				if err := fd.Process(); err != nil {
+					t.Fatalf("process: %v", err)
+				}
+				sent.waitFor(t, 1)
+
+				sent.mu.Lock()
+				body := string(sent.bodies[0])
+				sent.mu.Unlock()
+				for _, value := range []string{"sealed-value", "page-value"} {
+					if strings.Contains(body, value) {
+						t.Errorf("sent %s: %s", value, body)
+					}
+				}
+				if !strings.Contains(body,
+					`<query Name="campaign">spring</query>`) {
+					t.Errorf("the campaign was not sent: %s", body)
+				}
+			})
+		}
 	}
 }
 
