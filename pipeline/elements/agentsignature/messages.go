@@ -58,6 +58,8 @@ const (
 		"switched off until this is fixed."
 	logCardFetchFailed = "The agent card at '%s' could not be read because " +
 		"%s. The signature status is unaffected."
+	logCardIgnored = "The agent card at '%s' is ignored, because the agent card " +
+		"at '%s' names the same keys and was read first."
 	logRegistryFetchFailed = "The agent card registry at '%s' could not be " +
 		"read because %s. The signature status is unaffected."
 	logRegistryCardsNotRead = "%d of the %d agent cards in the registry at " +

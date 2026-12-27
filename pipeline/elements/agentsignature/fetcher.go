@@ -437,6 +437,13 @@ func (f *fetcher) logRegistry(rawURL, reason string) {
 	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
 }
 
+// logCardIgnored logs a card whose keys a card read before it names.
+func (f *fetcher) logCardIgnored(card, first *agentCard) {
+	if f.logger.Enabled(context.Background(), slog.LevelDebug) {
+		f.logger.Debug(fmt.Sprintf(logCardIgnored, loggable(card.clientID), loggable(first.clientID)))
+	}
+}
+
 // logCardsNotRead logs how many of the cards a registry lists could not be
 // read, once its read has ended.
 func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {

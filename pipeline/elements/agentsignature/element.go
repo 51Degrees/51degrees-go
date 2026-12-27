@@ -153,13 +153,19 @@ func newRegistryRead() *registryRead {
 		changed: make(chan struct{})}
 }
 
-// add makes a card usable, under the address of its keys.
-func (r *registryRead) add(card *agentCard) {
+// add makes a card usable, under the address of its keys, and gives nil. Where
+// a card read before it names the same keys, that one stands and is given, so
+// the answer for an agent stays the same while the read goes on.
+func (r *registryRead) add(card *agentCard) *agentCard {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if first := r.cards[card.jwksURI]; first != nil {
+		return first
+	}
 	r.cards[card.jwksURI] = card
 	close(r.changed)
 	r.changed = make(chan struct{})
+	return nil
 }
 
 // end says that no more cards will be read.
@@ -747,8 +753,11 @@ func (e *Element) loadCards(read *registryRead) {
 				continue
 			}
 			notRead--
-			if card.jwksURI != "" {
-				read.add(card)
+			if card.jwksURI == "" {
+				continue
+			}
+			if first := read.add(card); first != nil {
+				e.registryFetcher.logCardIgnored(card, first)
 			}
 		}
 		if notRead > 0 {

@@ -2,6 +2,7 @@ package agentsignature
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -109,5 +110,37 @@ func TestARequestWaitsForTheReadOnlyInItsFirstFetchTimeout(t *testing.T) {
 	}
 	if h.element.registryCard(testDirectoryURL, start) == nil {
 		t.Error("the card already read was not given")
+	}
+}
+
+// Of two cards that name the same keys, the first stands, by the order of the
+// registries and their lines, so an agent has the same card while the read goes
+// on and after it. The other has a debug line.
+func TestTheFirstOfTwoCardsForTheSameKeysStands(t *testing.T) {
+	const second = "https://second.test/registry"
+	const first, same, later = "https://first.test/card", "https://same.test/card", "https://later.test/card"
+	answer := make(chan struct{})
+	held := cardFor(same, testDirectoryURL)
+	held.hold = answer
+	log := &lineLog{}
+	h := newHarness(t, newFakeTransport().with(testDirectoryURL, directoryResponse(testDirectory(""))).
+		with(testRegistryURL, registry(first, same)).with(second, registry(later)).
+		with(first, cardFor(first, testDirectoryURL)).with(same, held).with(later, cardFor(later, testDirectoryURL)),
+		func(b *Builder) *Builder {
+			return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
+				SetWaitBudget(30 * time.Second).SetFetchTimeout(30 * time.Second)
+		})
+	wantCard(t, h.process(t, signedEvidence()), first)
+	wantReading(t, h)
+	close(answer)
+	waitForRead(t, h)
+	wantCard(t, h.process(t, signedEvidence()), first)
+	for _, card := range []string{same, later} {
+		if lines := log.with("DEBUG The agent card at '" + card + "' is ignored, because the agent card at '" + first + "' names the same keys and was read first."); len(lines) != 1 {
+			t.Errorf("the lines of %s are %q, want one at debug level", card, lines)
+		}
+	}
+	if lines := log.with("WARN "); len(lines) != 0 {
+		t.Errorf("the warnings are %q, want none", lines)
 	}
 }
