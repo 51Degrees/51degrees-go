@@ -138,7 +138,9 @@ Set Headers Element, exposes the result via `web.FromContext`, and serves the
 intercepted client-side endpoints `/51Degrees.core.js` and `/51dpipeline/json`.
 The script's callbacks carry a value from the script's address, such as
 `?tenant=acme`, only where a Flow Element in the Pipeline accepts its key,
-which is `query.tenant`.
+which is `query.tenant`. If you add a JavaScript Builder of your own, put it
+after the Cloud Request Engine, which learns from the cloud service which keys
+it accepts.
 
 ```go
 pipeline, err := web.AssemblePipeline(web.PipelineConfig{}, myElements...)

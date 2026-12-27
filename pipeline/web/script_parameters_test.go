@@ -142,8 +142,9 @@ func TestThePageKeepsItsValuesOnEveryRound(t *testing.T) {
 
 // Until the keys the cloud service lists are known, no Flow Element accepts
 // the values that only that list names, so a script made then holds none of
-// them. It isn't cached, and a script made for a request that comes once the
-// list is known holds them.
+// them. It isn't cached. The Cloud Request Engine runs before the JavaScript
+// Builder here, so the script of the request that fetches the list holds them,
+// and so does each one after it.
 // See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process
 func TestAScriptMadeBeforeTheListIsKnownHoldsNoListedValue(t *testing.T) {
 	cloud := &recordingCloud{}
@@ -151,31 +152,35 @@ func TestAScriptMadeBeforeTheListIsKnownHoldsNoListedValue(t *testing.T) {
 	srv := passThroughServer(t, cloud)
 	address := srv.URL + DefaultJavaScriptURL + "?" + supplied().Encode()
 
-	resp, err := srv.Client().Get(address)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read the script: %v", err)
-	}
-	if got := scriptParameters(t, string(body)); len(got) != 0 {
-		t.Errorf("the script's parameters are %v, want none", got)
-	}
-	if got := resp.Header.Get("Cache-Control"); got != "private, no-cache" {
-		t.Errorf("Cache-Control is %q, want private, no-cache", got)
-	}
-	if got := resp.Header.Get("ETag"); got != "" {
-		t.Errorf("the ETag is %q, want none", got)
-	}
-
-	// The next request fetches the list, and the one after it finds it known.
-	cloud.down.Store(false)
-	req, _ := http.NewRequest(http.MethodGet, address, nil)
-	send(t, srv, req)
-	req, _ = http.NewRequest(http.MethodGet, address, nil)
-	if got := scriptParameters(t, send(t, srv, req)); !reflect.DeepEqual(got, supplied()) {
-		t.Errorf("the script's parameters are %v, want %v", got, supplied())
+	for _, request := range []struct {
+		name         string
+		down         bool
+		parameters   url.Values
+		cacheControl string
+		hasETag      bool
+	}{
+		{"the list can't be fetched", true, url.Values{}, "private, no-cache", false},
+		{"the request that fetches the list", false, supplied(), "private, max-age=1800", true},
+		{"the request after it", false, supplied(), "private, max-age=1800", true},
+	} {
+		cloud.down.Store(request.down)
+		resp, err := srv.Client().Get(address)
+		if err != nil {
+			t.Fatalf("%s: %v", request.name, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatalf("%s: read the script: %v", request.name, err)
+		}
+		if got := scriptParameters(t, string(body)); !reflect.DeepEqual(got, request.parameters) {
+			t.Errorf("%s: the script's parameters are %v, want %v", request.name, got, request.parameters)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != request.cacheControl {
+			t.Errorf("%s: Cache-Control is %q, want %q", request.name, got, request.cacheControl)
+		}
+		if got := resp.Header.Get("ETag"); (got != "") != request.hasETag {
+			t.Errorf("%s: the ETag is %q, want one = %v", request.name, got, request.hasETag)
+		}
 	}
 }
