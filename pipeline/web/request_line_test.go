@@ -123,6 +123,29 @@ func TestAnAbsoluteFormRequestLineGivesThePathAsSent(t *testing.T) {
 	wantRequestLine(t, got, "GET", "/a|b/c", "q=%7C")
 }
 
+// The path of a URL in the request line is its own, also where the URL names no
+// host, and it is empty where the URL has none.
+func TestThePathOfAUrlInTheRequestLineIsItsOwn(t *testing.T) {
+	for _, c := range [][3]string{
+		{"http:/a", "/a", ""},
+		{"http:/a?u=http://b.example/c", "/a", "u=http://b.example/c"},
+		{"http:/a://b/c", "/a://b/c", ""},
+		{"http:", "", ""},
+		{"http:?b", "", "b"},
+		{"http:///p", "/p", ""},
+		{"http://", "", ""},
+		{"http://example.com", "", ""},
+		{"http://example.com?b", "", "b"},
+		{"http://example.com:8080/a:b//c", "/a:b//c", ""},
+	} {
+		got := sentEvidence(t, "GET "+c[0]+" HTTP/1.1", "Host: example.com")
+		if got[requestPathKey] != c[1] || got[requestQueryKey] != c[2] {
+			t.Errorf("%s gives the path %q and the query %q, want %q and %q",
+				c[0], got[requestPathKey], got[requestQueryKey], c[1], c[2])
+		}
+	}
+}
+
 // A Pipeline whose elements accept one of the three keys gets all three, so
 // that an absent query always means the request line is not supplied.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/web-integration.md?plain=1#L133-L140

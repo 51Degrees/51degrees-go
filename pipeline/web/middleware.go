@@ -41,6 +41,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/javascriptbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/setheaders"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/requesthost"
 )
 
 // Default intercepted URL paths.
@@ -232,7 +233,7 @@ func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 			fd.AddEvidence("header."+key, value)
 		}
 	}
-	fd.AddEvidence("header.host", r.Host)
+	fd.AddEvidence("header.host", requesthost.Of(r))
 
 	for _, c := range r.Cookies() {
 		fd.AddEvidence("cookie."+c.Name, c.Value)

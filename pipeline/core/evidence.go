@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/requesthost"
 )
 
 // Evidence is the set of input values added to a Flow Data instance, stored as
@@ -150,8 +152,8 @@ func (w WebRequest) Headers() http.Header {
 	if h == nil {
 		h = http.Header{}
 	}
-	if w.request.Host != "" {
-		h.Set("Host", w.request.Host)
+	if host := requesthost.Of(w.request); host != "" {
+		h.Set("Host", host)
 	}
 	return h
 }
@@ -215,8 +217,9 @@ func (w WebRequest) RawQuery() string {
 
 // requestTarget splits the request line's target into its path and query
 // string. An absolute-form target, which a client sends to a proxy, gives the
-// path after its authority. The asterisk form is its own path and the
-// authority form has none (RFC 9112 section 3.2).
+// path after its authority, or after its scheme where it has no authority. The
+// asterisk form is its own path and the authority form has none (RFC 9112
+// section 3.2).
 func (w WebRequest) requestTarget() (path, query string) {
 	if w.request == nil {
 		return "", ""
@@ -228,11 +231,12 @@ func (w WebRequest) requestTarget() (path, query string) {
 	if strings.HasPrefix(target, "/") || target == "*" {
 		return target, query
 	}
-	if i := strings.Index(target, "://"); i >= 0 {
-		authorityAndPath := target[i+len("://"):]
-		if j := strings.IndexByte(authorityAndPath, '/'); j >= 0 {
-			return authorityAndPath[j:], query
-		}
+	_, rest, _ := strings.Cut(target, ":")
+	if authorityAndPath, ok := strings.CutPrefix(rest, "//"); ok {
+		rest = authorityAndPath
+	}
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		return rest[i:], query
 	}
 	return "", query
 }

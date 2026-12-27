@@ -201,6 +201,34 @@ func TestTheAuthorityOfAnAbsoluteTargetIsTheHost(t *testing.T) {
 	}
 }
 
+// Where the request target is a URL that names no host, the request has none,
+// in the Evidence and in the headers that are shared.
+// See https://www.rfc-editor.org/rfc/rfc9110#section-4.2.1
+func TestATargetThatNamesNoHostGivesNone(t *testing.T) {
+	for _, target := range []string{"http:", "http:/a", "http:?b", "http:///p", "http://",
+		"HTTPS:///p", "http://:8080/p", "http://user@/p"} {
+		t.Run(target, func(t *testing.T) {
+			got := sentEvidence(t, "GET "+target+" HTTP/1.1", "Host: other.example")
+			if host, ok := got["header.host"]; !ok || host != "" {
+				t.Errorf("header.host = %q, want it empty", host)
+			}
+		})
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.URL.Scheme = "http"
+	if host := core.NewWebRequest(r).Headers().Get("Host"); host != "" {
+		t.Errorf("the shared Host = %q, want none", host)
+	}
+}
+
+// A target with another scheme leaves the host as it is.
+func TestATargetWithAnotherSchemeLeavesTheHost(t *testing.T) {
+	got := sentEvidence(t, "GET ftp:///a HTTP/1.1", "Host: other.example")
+	if got["header.host"] != "other.example" {
+		t.Errorf("header.host = %q, want %q", got["header.host"], "other.example")
+	}
+}
+
 // An ordinary request has the Evidence its lines give and no more. The host
 // is the Host header as sent, and any other repeated header has its first
 // line.
