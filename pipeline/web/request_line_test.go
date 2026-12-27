@@ -130,6 +130,11 @@ func TestThePathOfAUrlInTheRequestLineIsItsOwn(t *testing.T) {
 		{"http:/a", "/a", ""},
 		{"http:/a?u=http://b.example/c", "/a", "u=http://b.example/c"},
 		{"http:/a://b/c", "/a://b/c", ""},
+		{"http:a", "a", ""},
+		{"http:a/b", "a/b", ""},
+		{"HTTPS:a/b?c", "a/b", "c"},
+		{"http:a://b/c", "a://b/c", ""},
+		{"http:/", "/", ""},
 		{"http:", "", ""},
 		{"http:?b", "", "b"},
 		{"http:///p", "/p", ""},
@@ -142,6 +147,27 @@ func TestThePathOfAUrlInTheRequestLineIsItsOwn(t *testing.T) {
 		if got[requestPathKey] != c[1] || got[requestQueryKey] != c[2] {
 			t.Errorf("%s gives the path %q and the query %q, want %q and %q",
 				c[0], got[requestPathKey], got[requestQueryKey], c[1], c[2])
+		}
+	}
+}
+
+// The asterisk form is its own path. A CONNECT request names a host and a port,
+// so it has no path, whatever the host is called.
+func TestTheAsteriskIsItsOwnPathAndConnectHasNone(t *testing.T) {
+	for _, c := range []struct{ method, target, path, host string }{
+		{"GET", "*", "*", "example.com"},
+		{"CONNECT", "h:443", "", "h:443"},
+		{"CONNECT", "[::1]:443", "", "[::1]:443"},
+		{"CONNECT", "h:443/x", "", "h:443"},
+		{"CONNECT", "http:443", "", "http:443"},
+		{"CONNECT", "https:443/x", "", "https:443"},
+	} {
+		got := sentEvidence(t, c.method+" "+c.target+" HTTP/1.1", "Host: example.com")
+		if path, ok := got[requestPathKey]; !ok || path != c.path {
+			t.Errorf("%s %s gives the path %q, want %q", c.method, c.target, path, c.path)
+		}
+		if got["header.host"] != c.host {
+			t.Errorf("%s %s gives the host %q, want %q", c.method, c.target, got["header.host"], c.host)
 		}
 	}
 }

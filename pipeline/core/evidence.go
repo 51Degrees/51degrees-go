@@ -217,9 +217,9 @@ func (w WebRequest) RawQuery() string {
 
 // requestTarget splits the request line's target into its path and query
 // string. An absolute-form target, which a client sends to a proxy, gives the
-// path after its authority, or after its scheme where it has no authority. The
-// asterisk form is its own path and the authority form has none (RFC 9112
-// section 3.2).
+// path after its authority, and an http or https one with no authority gives
+// all that follows its scheme. The asterisk form is its own path and the
+// authority form of a CONNECT request has none (RFC 9112 section 3.2).
 func (w WebRequest) requestTarget() (path, query string) {
 	if w.request == nil {
 		return "", ""
@@ -231,12 +231,16 @@ func (w WebRequest) requestTarget() (path, query string) {
 	if strings.HasPrefix(target, "/") || target == "*" {
 		return target, query
 	}
-	_, rest, _ := strings.Cut(target, ":")
+	scheme, rest, _ := strings.Cut(target, ":")
 	if authorityAndPath, ok := strings.CutPrefix(rest, "//"); ok {
-		rest = authorityAndPath
+		if i := strings.IndexByte(authorityAndPath, '/'); i >= 0 {
+			return authorityAndPath[i:], query
+		}
+		return "", query
 	}
-	if i := strings.IndexByte(rest, '/'); i >= 0 {
-		return rest[i:], query
+	if w.request.Method != http.MethodConnect &&
+		(strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
+		return rest, query
 	}
 	return "", query
 }
