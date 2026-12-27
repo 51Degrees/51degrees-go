@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -737,7 +738,8 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 // HTTP client still has a request clientGrace after its fetch timeout, so at
 // most one is ever left with it, and at the limit on the whole read. Closing the
 // Element ends it too. The lines are then at debug level, and a registry left
-// unread says why.
+// unread says why. An address that is listed again, there or in a later
+// registry, is fetched once and counts once.
 func (e *Element) loadCards(read *registryRead) {
 	ctx, cancel := context.WithTimeout(e.cache.stop, e.settings.registryReadLimit)
 	defer cancel()
@@ -755,12 +757,18 @@ func (e *Element) loadCards(read *registryRead) {
 		}
 		return ended == ""
 	}
+	tried := map[string]struct{}{}
+	wasTried := func(cardURL string) bool {
+		_, found := tried[cardURL]
+		tried[cardURL] = struct{}{}
+		return found
+	}
 	for _, registry := range e.settings.registries {
 		if !goesOn() {
 			e.registryFetcher.logRegistry(registry, ended)
 			continue
 		}
-		listed := e.readRegistry(ctx, registry)
+		listed := slices.DeleteFunc(e.readRegistry(ctx, registry), wasTried)
 		notRead := len(listed)
 		for _, cardURL := range listed {
 			if !goesOn() {

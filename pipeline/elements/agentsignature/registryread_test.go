@@ -153,6 +153,44 @@ func TestTheFirstOfTwoCardsForTheSameKeysStands(t *testing.T) {
 	}
 }
 
+// A card that is listed again, in the same registry or in a later one, is
+// fetched once and counts once, whether or not it could be read.
+func TestACardThatIsListedTwiceIsFetchedOnce(t *testing.T) {
+	const second = "https://second.test/registry"
+	const good, bad, gone = "https://good.test/card", "https://bad.test/card", "https://gone.test/card"
+	transport := newFakeTransport().with(testRegistryURL, registry(good, bad, good, bad)).
+		with(second, registry(bad, good, gone)).with(good, cardFor(good, testDirectoryURL))
+	log := &lineLog{}
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log))
+	})
+	if readCards(h.element)[testDirectoryURL] == nil {
+		t.Error("the good card was not read")
+	}
+	for _, card := range []string{good, bad, gone} {
+		if got := transport.count(card); got != 1 {
+			t.Errorf("%s was fetched %d times, want once", card, got)
+		}
+	}
+	lines := log.with("WARN ")
+	if len(lines) != 4 {
+		t.Fatalf("the warnings are %q, want one for each failed card and each registry", lines)
+	}
+	for i, want := range []string{
+		"The agent card at '" + bad + "'",
+		"1 of the 2 agent cards in the registry at '" + testRegistryURL + "'",
+		"The agent card at '" + gone + "'",
+		"1 of the 1 agent cards in the registry at '" + second + "'",
+	} {
+		if !strings.Contains(lines[i], want) {
+			t.Errorf("warning %d is %q, want %q", i+1, lines[i], want)
+		}
+	}
+	if lines := log.with("DEBUG The agent card at"); len(lines) != 0 {
+		t.Errorf("the debug lines of cards are %q, want none", lines)
+	}
+}
+
 // The read ends where the client does not return from a fetch, so a registry
 // with more cards like that than there are places for fetches leaves every place
 // to the key directories. What was left has one line for each registry, and what
