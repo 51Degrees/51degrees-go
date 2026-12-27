@@ -122,11 +122,14 @@ func TestBuiltWithTheNamesUsedInCode(t *testing.T) {
 // that says why, and builds no engine.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/features/pipeline-configuration.md?plain=1#L8-L10
 func TestARefusedConfiguration(t *testing.T) {
+	// The options are checked before the data file is read, so this one need not
+	// exist.
+	const unreadFile = `"DataFile": "51Degrees-LiteV4.1.hash"`
 	for _, c := range []struct{ name, parameters, says string }{
 		{"no data file", `"AutoUpdate": false`, "DataFile"},
-		{"an unknown option", dataFileParameter(t) +
+		{"an unknown option", unreadFile +
 			`, "AutoUpdate": false, "DataFiel": "x"`, "DataFiel"},
-		{"an unknown performance profile", dataFileParameter(t) +
+		{"an unknown performance profile", unreadFile +
 			`, "AutoUpdate": false, "PerformanceProfile": "Fastest"`, "Fastest"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

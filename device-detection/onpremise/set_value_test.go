@@ -66,7 +66,7 @@ func TestAValueSetReplacesTheDataFileValue(t *testing.T) {
 			name = "read before"
 		}
 		t.Run(name, func(t *testing.T) {
-			engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+			engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 				WithAutoUpdate(false))
 			if err != nil {
 				t.Fatal(err)

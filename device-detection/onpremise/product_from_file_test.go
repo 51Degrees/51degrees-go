@@ -39,39 +39,6 @@ const productNamesRules = "https://github.com/51Degrees/specifications/" +
 	"blob/a5699da253d13661478f5923964c22d1010c1df3/pipeline-specification/" +
 	"features/data-updates.md#product-names"
 
-// tacTestDataFile is the TAC data file the build fetches, which the tests
-// look for in the module folder.
-const tacTestDataFile = "TAC-HashV41.hash"
-
-// liteTestDataFile is the Lite data file the build fetches, which the tests
-// look for in the module folder.
-const liteTestDataFile = "51Degrees-LiteV4.1.hash"
-
-// liteDataFile gives the path of the Lite data file, or skips the test with
-// a message saying where to put it, as testDataPath does.
-func liteDataFile(t *testing.T) string {
-	t.Helper()
-	return testDataPath(t, liteTestDataFile)
-}
-
-// testDataPath is the absolute path of the data file the build put in the
-// module folder under name. The test fails without it in CI, and is skipped
-// without it elsewhere.
-func testDataPath(t *testing.T, name string) string {
-	t.Helper()
-	path, err := filepath.EvalSymlinks(filepath.Join("..", name))
-	if err == nil {
-		path, err = filepath.Abs(path)
-	}
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("put %s in the module folder to run this test: %v", name, err)
-	}
-	return path
-}
-
 // productsServer stands in for the Distributor for a license key that holds
 // the products offered. A request that names no product gets 300 (Multiple
 // Choices) with a URI for each product, one that names a product offered

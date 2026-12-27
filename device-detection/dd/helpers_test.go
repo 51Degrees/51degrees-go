@@ -25,7 +25,8 @@ package dd
 import (
 	"log"
 	"os"
-	"strings"
+	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -59,9 +60,6 @@ const testEnterpriseDataFile = "Enterprise-HashV41.hash"
 // Func to be iterated with different performance profiles
 type PerfProfileFunc func(perf PerformanceProfile, t *testing.T)
 
-// Test variables
-var testDataFilePath string = ""
-
 // Test function to be executed by a test decorator method
 type TestFunc func(manager *ResourceManager, t *testing.T)
 
@@ -84,6 +82,7 @@ func performMultiPerfProfiles(perfFunc PerfProfileFunc, t *testing.T) {
 // This is a decorator method which take a test function and execute it with
 // different performance profile
 func testDifferentPerformanceProfiles(properties string, testFunc TestFunc, t *testing.T) {
+	dataFile := testDataFilePath(t)
 	f := func(perf PerformanceProfile, t *testing.T) {
 		// The C library's memory tracking is on while the test runs, so
 		// anything made from the manager that the test does not free fails
@@ -100,11 +99,11 @@ func testDifferentPerformanceProfiles(properties string, testFunc TestFunc, t *t
 				manager,
 				*config,
 				properties,
-				testDataFilePath,
+				dataFile,
 			)
 			if err != nil {
 				log.Fatalf("Failed to initialize resource manager from file \"%s\"\n.",
-					testDataFilePath)
+					dataFile)
 			}
 			// Run the test
 			testFunc(manager, t)
@@ -117,15 +116,45 @@ func testDifferentPerformanceProfiles(properties string, testFunc TestFunc, t *t
 	performMultiPerfProfiles(f, t)
 }
 
-func TestMain(m *testing.M) {
-	// Search for test data files
-	dataFiles := []string{testLiteDataFile, testEnterpriseDataFile}
-	filePath, err := GetFilePath("..", dataFiles)
-	if err != nil {
-		log.Fatalf("Could not find any file that matches any of \"%s\".\n",
-			strings.Join(dataFiles, ", "))
-	}
+// testDataFolders are where the tests look for a data file, in this order. The
+// first is searched with its subfolders, and the scripts of the data repository
+// put the file in the second.
+var testDataFolders = []string{
+	"..",
+	filepath.Join("..", "..", "cxx", "data", "device-detection"),
+}
 
-	testDataFilePath = filePath
-	os.Exit(m.Run())
+// foundTestDataFile is the path of the data file in the first of
+// testDataFolders that holds one, or empty where none does. It is looked for
+// once, when a test first asks for it.
+var foundTestDataFile = sync.OnceValue(func() string {
+	for _, folder := range testDataFolders {
+		if _, err := os.Stat(folder); err != nil {
+			continue
+		}
+		path, err := GetFilePath(folder,
+			[]string{testLiteDataFile, testEnterpriseDataFile})
+		if err == nil {
+			return path
+		}
+	}
+	return ""
+})
+
+// testDataFilePath is the path of the data file the tests read. Without one the
+// test is skipped, or fails where the environment variable CI is set, as it is
+// on GitHub Actions. A build elsewhere sets CI to fail without the file.
+func testDataFilePath(t *testing.T) string {
+	t.Helper()
+	path := foundTestDataFile()
+	if path != "" {
+		return path
+	}
+	const message = "put %s in device-detection or in " +
+		"cxx/data/device-detection to run this test"
+	if os.Getenv("CI") != "" {
+		t.Fatalf(message, testLiteDataFile)
+	}
+	t.Skipf(message, testLiteDataFile)
+	return ""
 }
