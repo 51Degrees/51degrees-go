@@ -667,10 +667,15 @@ func isNamed(key string, names []string) bool {
 }
 
 // isAccepted reports whether a Flow Element in the Pipeline processing fd
-// accepts key, this engine included.
+// accepts key, this engine included. A Pipeline with no filter accepts
+// nothing.
 func isAccepted(fd core.FlowData, key string) bool {
 	p := fd.Pipeline()
-	return p != nil && p.EvidenceKeyFilter().Include(key)
+	if p == nil {
+		return false
+	}
+	filter := p.EvidenceKeyFilter()
+	return filter != nil && filter.Include(key)
 }
 
 // isSent reports whether the request carries the Evidence key of fd, by the

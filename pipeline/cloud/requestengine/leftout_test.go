@@ -217,3 +217,40 @@ func TestAKeyLeftOutTakesNoPrecedence(t *testing.T) {
 		}
 	}
 }
+
+// flowDataIn is Flow Data that gives the Pipeline it is told to.
+type flowDataIn struct {
+	core.FlowData
+	pipeline core.Pipeline
+}
+
+func (fd flowDataIn) Pipeline() core.Pipeline { return fd.pipeline }
+
+// noFilterPipeline is a Pipeline that gives no Evidence key filter.
+type noFilterPipeline struct{ core.Pipeline }
+
+func (noFilterPipeline) EvidenceKeyFilter() core.EvidenceKeyFilter { return nil }
+
+// With no Pipeline, or no filter, nothing accepts a key.
+func TestNoPipelineOrFilterAcceptsNoKey(t *testing.T) {
+	p, err := core.NewPipelineBuilder().
+		AddFlowElement(newAccepting("query.field")).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	for name, test := range map[string]struct {
+		pipeline core.Pipeline
+		want     bool
+	}{
+		"the Pipeline": {p, true},
+		"no Pipeline":  {nil, false},
+		"no filter":    {noFilterPipeline{p}, false},
+	} {
+		in := flowDataIn{fd, test.pipeline}
+		if got := isAccepted(in, "query.field"); got != test.want {
+			t.Errorf("%s: query.field is accepted = %v, want %v", name, got, test.want)
+		}
+	}
+}

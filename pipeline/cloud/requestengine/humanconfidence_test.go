@@ -251,8 +251,8 @@ func TestASealedResultNoElementAcceptsGivesTheSameReasonUnanswered(t *testing.T)
 	wantSealed(t, held, "Medium", "", msgNothingRedeems)
 }
 
-// Until the keys the service lists are known, no key is left out for want of
-// an element that accepts it, so the reason is the request's own.
+// Until the keys the service lists are known, the engine sends no Evidence, so
+// the reason is the request's own.
 func TestAFailedDiscoveryGivesTheReasonOfTheRequest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(
 		func(w http.ResponseWriter, _ *http.Request) {
