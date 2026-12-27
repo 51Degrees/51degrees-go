@@ -253,6 +253,10 @@ const maximumFetchesRunning = 64
 // returns at about the same moment.
 const clientGrace = time.Second
 
+// registryReadLimit is the most time the read of the registries and their cards
+// takes in all.
+const registryReadLimit = time.Hour
+
 // maximumResponseHeaderBytes is the most the Element's own client reads of
 // the headers of a response, which is the .NET HttpClientHandler default of
 // 64 KB, so a key directory cannot hold a fetch with megabytes of headers.

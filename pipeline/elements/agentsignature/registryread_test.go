@@ -247,3 +247,39 @@ func TestClosingEndsTheWaitForTheClient(t *testing.T) {
 		t.Errorf("the wait took %v after the close, want none", took)
 	}
 }
+
+// The whole read has one hour. Where that runs out, the read ends, each
+// registry left unread says why, and the cards already read stay.
+func TestTheWholeReadHasALimit(t *testing.T) {
+	const second = "https://second.test/registry"
+	const good, keys = "https://good.test/card", "https://good.test/keys"
+	hold := make(chan struct{})
+	defer close(hold)
+	transport := newFakeTransport().with(good, cardFor(good, keys)).with(second, registry())
+	transport.with(testRegistryURL, registry(append([]string{good}, deadCardAddresses(transport, hold, 2)...)...))
+	log := &lineLog{}
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
+			SetFetchTimeout(60 * time.Second)
+	})
+	if got := h.element.settings.registryReadLimit; got != time.Hour {
+		t.Errorf("the limit on the read is %v, want one hour", got)
+	}
+	h.element.settings.registryReadLimit = 2 * time.Second
+	start := time.Now()
+	cards := readCards(h.element)
+	if took := time.Since(start); took >= 60*time.Second {
+		t.Errorf("the read took %v, want its limit", took)
+	}
+	if cards[keys] == nil {
+		t.Error("the card read before the limit was not kept")
+	}
+	if got := transport.count("https://dead1.test/card") + transport.count(second); got != 0 {
+		t.Errorf("%d fetches started after the limit, want none", got)
+	}
+	lines := log.with("WARN ")
+	if len(lines) != 3 || !strings.Contains(lines[1], "2 of the 3 agent cards") ||
+		!strings.Contains(lines[2], "'"+second+"' could not be read because the time to read the registries ran out.") {
+		t.Errorf("the warnings are %q, want one for the card and one for each registry", lines)
+	}
+}

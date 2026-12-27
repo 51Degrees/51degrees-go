@@ -67,6 +67,7 @@ type settings struct {
 	clockSkew                 time.Duration
 	maxLifetime               time.Duration
 	registries                []string
+	registryReadLimit         time.Duration
 	trustForwardedEvidence    bool
 	reachabilityCheckURL      string
 	allowLegacySignatureAgent bool
@@ -97,6 +98,7 @@ func NewBuilder() *Builder {
 		negativeCacheLifetime:     DefaultNegativeCacheLifetime,
 		waitBudget:                DefaultWaitBudget,
 		fetchTimeout:              DefaultFetchTimeout,
+		registryReadLimit:         registryReadLimit,
 		clockSkew:                 DefaultClockSkew,
 		maxLifetime:               DefaultMaxLifetime,
 		allowLegacySignatureAgent: DefaultAllowLegacySignatureAgent,
@@ -200,8 +202,9 @@ func (b *Builder) SetMaxLifetime(lifetime time.Duration) *Builder {
 // that is slow leaves the ones after it to be read. A card is used as soon as
 // it is read, and requests wait for one only in the first fetch timeout of the
 // read. Of two cards that name the same keys, the first one read is used. The
-// read ends where a client given to SetHTTPClient does not stop at the time
-// limit of a fetch. Only the card Properties are affected.
+// read ends one hour after it started, and where a client given to
+// SetHTTPClient does not stop at the time limit of a fetch. Only the card
+// Properties are affected.
 func (b *Builder) SetRegistry(registryURL string) *Builder {
 	if registryURL != "" {
 		b.settings.registries = append(b.settings.registries, registryURL)
