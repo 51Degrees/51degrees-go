@@ -597,11 +597,7 @@ func TestALoggerThatPanicsEndsNoProcess(t *testing.T) {
 	})
 	wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
 		StatusVerified, ReasonVerified)
-	select {
-	case <-h.element.cards.done:
-	case <-time.After(5 * time.Second):
-		t.Error("the registries were still being read after 5 seconds")
-	}
+	waitForRead(t, h)
 	for i := 0; h.transport.count("https://check.test/keys") == 0 && i < 1000; i++ {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -673,7 +669,7 @@ func TestARegistryReadEndsWithTheNumberOfCardsNotRead(t *testing.T) {
 	h := registryHarness(t, transport, transport, append([]string{"https://bad1.test/card",
 		"https://bad2.test/card", "https://bad3.test/card"}, cards...), cards)
 	for i, want := range []struct{ warned, debug, closing int }{{3, 0, 1}, {3, 3, 2}} {
-		h.element.loadCards()
+		readCards(h.element)
 		if warned, debug := h.lines("WARN", "The agent card at"), h.lines("DEBUG", "The agent card at"); warned != want.warned || debug != want.debug {
 			t.Errorf("the log has %d warnings and %d debug lines of cards after read %d, want %d and %d",
 				warned, debug, i+1, want.warned, want.debug)
@@ -688,7 +684,7 @@ func TestARegistryWithEveryCardReadHasNoWarning(t *testing.T) {
 	cards := []string{"https://good1.test/card", "https://good2.test/card"}
 	transport := newFakeTransport()
 	h := registryHarness(t, transport, transport, cards, cards)
-	if got := len(h.element.loadCards()); got != 2 {
+	if got := len(readCards(h.element)); got != 2 {
 		t.Errorf("%d cards were read, want 2", got)
 	}
 	if got := h.lines("WARN", ""); got != 0 {
@@ -724,7 +720,7 @@ func TestTheCardsNotReadAreCountedByKindOfLine(t *testing.T) {
 	h := registryHarness(t, refusingTransport{transport, refused}, transport, []string{
 		"# cards", "", good, "https://10.0.0.1/card", refused, slow, missing}, []string{good})
 	h.element.settings.fetchTimeout = 500 * time.Millisecond
-	h.element.loadCards()
+	readCards(h.element)
 	for _, want := range []struct {
 		level, text string
 		lines       int
@@ -762,7 +758,7 @@ func TestRegistryCardsHaveALimitOfTheirOwn(t *testing.T) {
 		t.Fatalf("the log has %d warnings after a request, want 1", got)
 	}
 	before := h.lines("DEBUG", "The agent card at")
-	h.element.loadCards()
+	readCards(h.element)
 	if got := h.lines("WARN", ""); got != maximumLoggedKeys+2 {
 		t.Errorf("the log has %d warnings after the registry, want %d", got, maximumLoggedKeys+2)
 	}
@@ -1001,7 +997,7 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				h.element.loadCards()
+				readCards(h.element)
 			}()
 			<-reached
 			h.element.Close()
@@ -1063,7 +1059,7 @@ func TestARegistryCardWhoseClientIgnoresTheTimeLimitLeavesTheNextToBeRead(t *tes
 	var cards map[string]*agentCard
 	go func() {
 		defer close(ended)
-		cards = h.element.loadCards()
+		cards = readCards(h.element)
 	}()
 	select {
 	case <-ended:

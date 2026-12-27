@@ -759,16 +759,12 @@ func TestASlowRegistryOrCardLeavesTheNextToBeRead(t *testing.T) {
 		with(last, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
 			body: testCard(last, "https://last.test/keys")}), func(b *Builder) *Builder {
 		return b.SetRegistry(slowURL).SetRegistry(registryURL).SetRegistry(laterURL).
-			SetFetchTimeout(time.Second)
+			SetWaitBudget(30 * time.Second).SetFetchTimeout(time.Second)
 	})
 	h.process(t, newSigner().signRequest().evidence("header"))
-	select {
-	case <-h.element.cards.done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the registries were still being read after 30 seconds")
-	}
+	waitForRead(t, h)
 	for _, keys := range []string{"https://next.test/keys", "https://last.test/keys"} {
-		if h.element.cards.cards[keys] == nil {
+		if card, _ := h.element.cards.find(keys); card == nil {
 			t.Errorf("the card with the keys at %s was not read. The log is:\n%s", keys, h.log)
 		}
 	}

@@ -197,8 +197,9 @@ func (b *Builder) SetMaxLifetime(lifetime time.Duration) *Builder {
 // are read once for the life of the Element, so a registry or card that
 // cannot be fetched then is not tried again until the Element is built
 // again. Each registry and each card has a fetch timeout of its own, so one
-// that is slow leaves the ones after it to be read. Only the card Properties
-// are affected.
+// that is slow leaves the ones after it to be read. A card is used as soon as
+// it is read, and requests wait for one only in the first fetch timeout of the
+// read. Only the card Properties are affected.
 func (b *Builder) SetRegistry(registryURL string) *Builder {
 	if registryURL != "" {
 		b.settings.registries = append(b.settings.registries, registryURL)

@@ -114,7 +114,7 @@ type Element struct {
 	cache           *directoryCache
 
 	cardsOnce sync.Once
-	cards     *cardsPending
+	cards     *registryRead
 
 	loggedMu            sync.Mutex
 	sharedSecretsLogged warnedSet
@@ -136,11 +136,47 @@ type warnedSet struct {
 	since time.Time
 }
 
-// cardsPending is the read of the registries, which requests wait on for at
-// most the wait budget.
-type cardsPending struct {
-	done  chan struct{}
+// registryRead is the one read of the registries and their cards. Requests use
+// each card as soon as it is read.
+type registryRead struct {
+	started time.Time
+
+	mu    sync.Mutex
 	cards map[string]*agentCard
+	// changed is closed when a card is added, and another takes its place. It
+	// is nil once the read has ended.
+	changed chan struct{}
+}
+
+func newRegistryRead() *registryRead {
+	return &registryRead{started: time.Now(), cards: map[string]*agentCard{},
+		changed: make(chan struct{})}
+}
+
+// add makes a card usable, under the address of its keys.
+func (r *registryRead) add(card *agentCard) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cards[card.jwksURI] = card
+	close(r.changed)
+	r.changed = make(chan struct{})
+}
+
+// end says that no more cards will be read.
+func (r *registryRead) end() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	close(r.changed)
+	r.changed = nil
+}
+
+// find gives the card for the keys at keyURL, or nil where none has been read,
+// and what is closed when that may have changed, which is nil once the read
+// has ended.
+func (r *registryRead) find(keyURL string) (*agentCard, <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cards[keyURL], r.changed
 }
 
 // propertyTypes are the types of the Properties' values.
@@ -643,57 +679,58 @@ func (e *Element) withRegistryCard(o *outcome, waitEnd time.Time) *outcome {
 
 // registryCard gives the card from the configured registries whose jwks_uri
 // is keyURL, or nil. The registries are read once, on a goroutine of its own,
-// the first time a request needs them. A request that arrives before the
-// read finishes waits for it until waitEnd, the end of the request's wait
-// budget, and then gets no card, because a card never changes whether a
-// signature is valid.
+// the first time a request needs them. A card is used as soon as it is read. A
+// request whose card has not been read waits for it until waitEnd, the end of
+// the request's wait budget, and only in the first fetch timeout of the read.
+// It then gets no card, because a card never changes whether a signature is
+// valid.
 func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 	if len(e.settings.registries) == 0 {
 		return nil
 	}
 	e.cardsOnce.Do(func() {
-		p := &cardsPending{done: make(chan struct{})}
-		e.cards = p
+		read := newRegistryRead()
+		e.cards = read
 		go func() {
-			defer close(p.done)
+			defer read.end()
 			defer func() {
 				if r := recover(); r != nil {
-					p.cards = nil
 					e.fetcher.logRegistry(strings.Join(e.settings.registries, ", "),
 						"the read did not complete")
 				}
 			}()
-			p.cards = e.loadCards()
+			e.loadCards(read)
 		}()
 	})
-	select {
-	case <-e.cards.done:
-		return e.cards.cards[keyURL]
-	default:
+	if end := e.cards.started.Add(e.settings.fetchTimeout); end.Before(waitEnd) {
+		waitEnd = end
 	}
+	card, changed := e.cards.find(keyURL)
 	left := time.Until(waitEnd)
-	if left <= 0 {
-		return nil
+	if card != nil || changed == nil || left <= 0 {
+		return card
 	}
 	timer := time.NewTimer(left)
 	defer timer.Stop()
-	select {
-	case <-e.cards.done:
-		return e.cards.cards[keyURL]
-	case <-timer.C:
-		return nil
+	for card == nil && changed != nil {
+		select {
+		case <-changed:
+			card, changed = e.cards.find(keyURL)
+		case <-timer.C:
+			return nil
+		}
 	}
+	return card
 }
 
-// loadCards reads every configured registry and the cards it lists, one after
-// another, each within a fetch timeout of its own, so one that fails leaves
-// the ones after it to be read. A registry that was read has one warning that
+// loadCards reads every configured registry and the cards it lists into read,
+// one after another, each within a fetch timeout of its own, so one that fails
+// leaves the ones after it to be read. A registry that was read has one warning that
 // gives how many of its cards could not be, if any. Closing the Element ends
 // the read. These lines are then at debug level, and a registry left unread
 // says that the Element was closed.
-func (e *Element) loadCards() map[string]*agentCard {
+func (e *Element) loadCards(read *registryRead) {
 	stop := e.cache.stop
-	cards := map[string]*agentCard{}
 	for _, registry := range e.settings.registries {
 		if stop.Err() != nil {
 			e.registryFetcher.logRegistry(registry, "the element was closed before it was read")
@@ -711,14 +748,13 @@ func (e *Element) loadCards() map[string]*agentCard {
 			}
 			notRead--
 			if card.jwksURI != "" {
-				cards[card.jwksURI] = card
+				read.add(card)
 			}
 		}
 		if notRead > 0 {
 			e.registryFetcher.logCardsNotRead(registry, notRead, len(listed))
 		}
 	}
-	return cards
 }
 
 // readRegistry gives the cards a registry lists, within one fetch timeout.
