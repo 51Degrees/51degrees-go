@@ -256,6 +256,48 @@ func TestUsageSharingSendsNoSealedResultOrItsPage(t *testing.T) {
 	}
 }
 
+// Two requests that differ only in the sealed result and its page count as
+// identical, so the second is not shared. The third has another campaign and
+// is sent after both.
+func TestTheSealedResultAndItsPageAreNotComparedForARepeat(t *testing.T) {
+	sent := &capture{}
+	srv := sent.server()
+	defer srv.Close()
+	engine := &userAgentEngine{BaseElement: core.NewBaseElement(
+		"device", core.NewWhitelistFilter("query.humanconfidence",
+			"query.humanconfidencepage", "query.campaign"), nil)}
+	p, err := core.NewPipelineBuilder().AddFlowElement(engine).
+		AddFlowElement(NewBuilder().SetHTTPClient(srv.Client()).
+			SetShareUsageURL(srv.URL).
+			SetMinimumEntriesPerMessage(1).Build()).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	for _, request := range [][3]string{
+		{"sealed-1", "page-1", "spring"},
+		{"sealed-2", "page-2", "spring"},
+		{"sealed-3", "page-3", "summer"},
+	} {
+		fd := p.CreateFlowData()
+		fd.AddEvidence("query.humanconfidence", request[0])
+		fd.AddEvidence("query.humanconfidencepage", request[1])
+		fd.AddEvidence("query.campaign", request[2])
+		if err := fd.Process(); err != nil {
+			t.Fatalf("process: %v", err)
+		}
+	}
+	waitForEntries(t, sent, 2)
+
+	records := strings.Join(devices(sent), "\n")
+	for _, campaign := range []string{"spring", "summer"} {
+		if got := strings.Count(records, ">"+campaign+"<"); got != 1 {
+			t.Errorf("the campaign %s was sent %d times, want once:\n%s",
+				campaign, got, records)
+		}
+	}
+}
+
 // With all Evidence shared, the Cookie header is still left out, whether it
 // is in the Evidence or in the request, and the cookies starting 51D_ are
 // shared as their own cookie Evidence.

@@ -143,7 +143,8 @@ func (b *Builder) SetShareUsageURL(url string) *Builder { b.shareURL = url; retu
 
 // SetRepeatEvidenceInterval sets how long after Evidence is shared that
 // identical Evidence is not shared again. A repeat after that is shared and
-// starts a new interval.
+// starts a new interval. Evidence that is never shared isn't compared, so
+// requests that differ only in it count as identical.
 func (b *Builder) SetRepeatEvidenceInterval(d time.Duration) *Builder {
 	b.repeatInterval = d
 	return b
