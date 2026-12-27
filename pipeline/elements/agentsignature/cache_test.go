@@ -210,3 +210,105 @@ func TestNoMoreThan64FetchesRun(t *testing.T) {
 		t.Errorf("the refused fetch was not logged. The log is:\n%s", h.log)
 	}
 }
+
+// How long a document is kept is measured on a clock that setting the system
+// time doesn't move, for a directory and for a card.
+func TestSettingTheSystemTimeDoesNotChangeHowLongADocumentIsKept(t *testing.T) {
+	const cardURL = "https://agent.test/card"
+	failed := &fakeResponse{status: http.StatusInternalServerError}
+	directory := directoryResponse(testDirectory(""))
+	card := &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+		body: testCard(cardURL, testDirectoryURL)}
+	for _, document := range []struct {
+		name, address, agentType string
+		read                     *fakeResponse
+	}{
+		{"a directory", testDirectoryURL, AgentTypeDirectory, directory},
+		{"a card", cardURL, AgentTypeCIMD, card},
+	} {
+		for _, c := range []struct {
+			name  string
+			first *fakeResponse
+			// forward is how far the system time is set forward, or back where
+			// it is negative.
+			forward time.Duration
+			// kept is how long the first fetch answers for.
+			kept time.Duration
+		}{
+			{"a failed fetch, set back an hour", failed, -time.Hour, DefaultNegativeCacheLifetime},
+			{"a failed fetch, set forward an hour", failed, time.Hour, DefaultNegativeCacheLifetime},
+			{"keys, set back an hour", document.read, -time.Hour, DefaultCacheLifetime},
+			{"keys, set forward three lifetimes", document.read, 3 * DefaultCacheLifetime, DefaultCacheLifetime},
+		} {
+			t.Run(document.name+", "+c.name, func(t *testing.T) {
+				transport := newFakeTransport().with(testDirectoryURL, directory).
+					with(document.address, c.first)
+				h, clock := clockHarness(t, transport, nil)
+				// The clock the Element reads where no test gives it another.
+				clock.now = NewBuilder().settings.clock()
+				agent := &signatureAgent{keyURL: document.address, agentType: document.agentType}
+				// fetches looks the document up, and gives how many times it
+				// has been fetched in all.
+				fetches := func() int {
+					t.Helper()
+					entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+					if entry == nil || entry.succeeded() != (c.first != failed) {
+						t.Errorf("the lookup gave %v, want what the fetch gave", entry)
+					}
+					waitForFetches(t, h)
+					return transport.count(document.address)
+				}
+				if got := fetches(); got != 1 {
+					t.Fatalf("the document was fetched %d times at first, want once", got)
+				}
+				set := setBack(clock.now, -c.forward)
+				if set.Sub(clock.now) != 0 || !set.Round(0).Equal(clock.now.Round(0).Add(c.forward)) {
+					t.Fatalf("%v set forward by %v is %v", clock.now, c.forward, set)
+				}
+				clock.now = set
+				if got := fetches(); got != 1 {
+					t.Errorf("once the time was set, the document had been fetched %d times, want once", got)
+				}
+				clock.advance(c.kept - time.Second)
+				if got := fetches(); got != 1 {
+					t.Errorf("a second before %v had passed, the document had been fetched %d times, want once", c.kept, got)
+				}
+				clock.advance(time.Second)
+				if got := fetches(); got != 2 {
+					t.Errorf("after %v, the document had been fetched %d times, want twice", c.kept, got)
+				}
+			})
+		}
+	}
+}
+
+// Keys still answer for one further lifetime while refreshes fail, and no
+// longer, whatever the system time is set to.
+func TestSettingTheSystemTimeDoesNotChangeHowLongHeldKeysAnswer(t *testing.T) {
+	for _, forward := range []time.Duration{-time.Hour, 3 * DefaultCacheLifetime} {
+		t.Run(forward.String(), func(t *testing.T) {
+			transport := newFakeTransport().with(testDirectoryURL, directoryResponse(testDirectory("")))
+			h, clock := clockHarness(t, transport, nil)
+			clock.now = NewBuilder().settings.clock()
+			agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
+			answers := func() bool {
+				entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+				waitForFetches(t, h)
+				return entry != nil && entry.succeeded()
+			}
+			if !answers() {
+				t.Fatal("the directory was not read")
+			}
+			transport.with(testDirectoryURL, &fakeResponse{status: http.StatusInternalServerError})
+			clock.now = setBack(clock.now, -forward)
+			clock.advance(2*DefaultCacheLifetime - time.Second)
+			if !answers() {
+				t.Error("the keys did not answer a second before two lifetimes had passed")
+			}
+			clock.advance(time.Second)
+			if answers() {
+				t.Error("the keys answered after two lifetimes")
+			}
+		})
+	}
+}
