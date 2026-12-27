@@ -275,13 +275,20 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 // errTimedOut is the error of a fetch whose time ran out before it started.
 var errTimedOut = errors.New("the fetch timed out")
 
+// errClosed is the error of a fetch that the Element was closed before.
+var errClosed = errors.New("the element was closed")
+
 // notTried reports whether the error of send means that nothing was sent,
-// because the Element refuses the address or no time was left.
+// because the Element refuses the address, no time was left, or the Element was
+// closed.
 func notTried(err error) bool {
-	return errors.Is(err, errRefusedAddress) || errors.Is(err, errTimedOut)
+	return errors.Is(err, errRefusedAddress) || errors.Is(err, errTimedOut) || errors.Is(err, errClosed)
 }
 
 func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Response, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, errClosed
+	}
 	if ctx.Err() != nil {
 		return nil, errTimedOut
 	}

@@ -283,3 +283,34 @@ func TestTheWholeReadHasALimit(t *testing.T) {
 		t.Errorf("the warnings are %q, want one for the card and one for each registry", lines)
 	}
 }
+
+// A fetch that a close comes just before says so, and one with no time left
+// says that it timed out. Neither is a warning.
+func TestAFetchThatDidNotStartSaysWhy(t *testing.T) {
+	const card = "https://good.test/card"
+	for _, c := range []struct {
+		name, reason string
+		timeout      time.Duration
+	}{
+		{"closed", "the element was closed", time.Hour},
+		{"no time", "the fetch timed out", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := &lineLog{}
+			h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder { return b.SetLogger(slog.New(log)) })
+			ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+			defer cancel()
+			if c.timeout > 0 {
+				cancel()
+			}
+			h.element.registryFetcher.fetchCard(ctx, card)
+			lines := log.with("'" + card + "'")
+			if len(lines) != 1 || !strings.HasPrefix(lines[0], "DEBUG ") || !strings.Contains(lines[0], "because "+c.reason+".") {
+				t.Errorf("the lines are %q, want one at debug level that says %q", lines, c.reason)
+			}
+			if got := h.transport.count(card); got != 0 {
+				t.Errorf("%d requests were sent, want none", got)
+			}
+		})
+	}
+}

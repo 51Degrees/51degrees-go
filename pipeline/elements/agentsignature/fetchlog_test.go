@@ -611,8 +611,8 @@ func TestAFetchWithNoTimeLeftIsNotWarnedOf(t *testing.T) {
 	for _, agentType := range []string{AgentTypeDirectory, AgentTypeJWKSURI, AgentTypeCIMD} {
 		t.Run(agentType, func(t *testing.T) {
 			h := newHarness(t, newFakeTransport(), nil)
-			ended, cancel := context.WithCancel(context.Background())
-			cancel()
+			ended, cancel := context.WithTimeout(context.Background(), 0)
+			defer cancel()
 			entry := h.element.fetcher.fetch(ended, testDirectoryURL, agentType)
 			if entry.failure != "the fetch timed out" {
 				t.Errorf("the reason is %q, want that the fetch timed out", entry.failure)
