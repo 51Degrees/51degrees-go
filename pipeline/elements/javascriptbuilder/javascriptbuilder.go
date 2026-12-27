@@ -428,11 +428,18 @@ const (
 // relaying in client-side callbacks. The session id and sequence are excluded
 // (the template adds them explicitly), as are a sealed Human Confidence result
 // and its page id, and both keys and values are URL-encoded so the client can
-// append them to the callback URL directly.
+// append them to the callback URL directly. Flow Data with no Pipeline, or a
+// Pipeline with no filter, accepts nothing.
 // See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process
 func (e *Element) queryParameters(fd core.FlowData) string {
+	var accepted core.EvidenceKeyFilter
+	if p := fd.Pipeline(); p != nil {
+		accepted = p.EvidenceKeyFilter()
+	}
+	if accepted == nil {
+		return "{}"
+	}
 	params := map[string]string{}
-	accepted := fd.Pipeline().EvidenceKeyFilter()
 	for key, val := range fd.Evidence().AsMap() {
 		prefix, field := core.SplitEvidenceKey(key)
 		if prefix != core.PrefixQuery || !accepted.Include(key) {

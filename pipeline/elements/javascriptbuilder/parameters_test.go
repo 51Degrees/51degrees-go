@@ -24,6 +24,7 @@ package javascriptbuilder
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
@@ -85,5 +86,136 @@ func TestParametersAreTheQueryValuesThePipelineAccepts(t *testing.T) {
 	}
 	if strings.Contains(js, "left-out") {
 		t.Error("the script holds a value no Flow Element accepts")
+	}
+}
+
+// parametersOf gives the line of the script that holds its parameters, for a
+// request to p with query.field.
+func parametersOf(t *testing.T, p core.Pipeline) string {
+	t.Helper()
+	fd := p.CreateFlowData()
+	fd.AddEvidence("header.host", "example.com")
+	fd.AddEvidence("query.field", "a-value")
+	if err := fd.Process(); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	data, err := fd.Get(DataKey)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	return grepLine(data.(*Data).JavaScript(), "var renderedParameters =")
+}
+
+// builderWithoutMinify is the element the tests read the parameters from.
+func builderWithoutMinify() core.FlowElement {
+	return NewBuilder().SetEndpoint(DefaultEndpoint).SetMinify(false).Build()
+}
+
+// A value is a parameter wherever the Flow Element that accepts it is in the
+// Pipeline.
+func TestAParameterIsAcceptedByAnElementAnywhereInThePipeline(t *testing.T) {
+	accepts := func() core.FlowElement {
+		return acceptingElement{core.NewBaseElement("accepting",
+			core.NewWhitelistFilter("query.field"), nil)}
+	}
+	for name, test := range map[string]struct {
+		add  func(*core.PipelineBuilder)
+		want string
+	}{
+		"before the builder": {func(b *core.PipelineBuilder) {
+			b.AddFlowElement(accepts()).AddFlowElement(builderWithoutMinify())
+		}, `return {"field":"a-value"};`},
+		"after the builder": {func(b *core.PipelineBuilder) {
+			b.AddFlowElement(builderWithoutMinify()).AddFlowElement(accepts())
+		}, `return {"field":"a-value"};`},
+		"in a parallel group": {func(b *core.PipelineBuilder) {
+			b.AddParallel(builderWithoutMinify(), accepts())
+		}, `return {"field":"a-value"};`},
+		"nowhere": {func(b *core.PipelineBuilder) {
+			b.AddFlowElement(builderWithoutMinify())
+		}, `return {};`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := core.NewPipelineBuilder().
+				AddFlowElement(sequence.New(nil)).
+				AddFlowElement(jsonbuilder.New(nil, nil))
+			test.add(b)
+			p, err := b.Build()
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			defer p.Close()
+			if line := parametersOf(t, p); !strings.Contains(line, test.want) {
+				t.Errorf("the parameters are %q, want %q", line, test.want)
+			}
+		})
+	}
+}
+
+// An engine's keys can change when it refreshes, and each script follows the
+// keys accepted at that time.
+func TestTheParametersFollowTheKeysAnEngineAcceptsAfterARefresh(t *testing.T) {
+	var accepted atomic.Value
+	accepted.Store("query.other")
+	p, err := core.NewPipelineBuilder().
+		AddFlowElement(acceptingElement{core.NewBaseElement("accepting",
+			core.NewFuncFilter(func(key string) bool {
+				return strings.EqualFold(key, accepted.Load().(string))
+			}), nil)}).
+		AddFlowElement(sequence.New(nil)).
+		AddFlowElement(jsonbuilder.New(nil, nil)).
+		AddFlowElement(builderWithoutMinify()).
+		Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	for _, step := range []struct{ key, want string }{
+		{"query.other", `return {};`},
+		{"query.field", `return {"field":"a-value"};`},
+		{"query.other", `return {};`},
+	} {
+		accepted.Store(step.key)
+		if line := parametersOf(t, p); !strings.Contains(line, step.want) {
+			t.Errorf("with %s accepted the parameters are %q, want %q",
+				step.key, line, step.want)
+		}
+	}
+}
+
+// flowDataIn is Flow Data that gives the Pipeline it is told to.
+type flowDataIn struct {
+	core.FlowData
+	pipeline core.Pipeline
+}
+
+func (fd flowDataIn) Pipeline() core.Pipeline { return fd.pipeline }
+
+// noFilterPipeline is a Pipeline that gives no Evidence key filter.
+type noFilterPipeline struct{ core.Pipeline }
+
+func (noFilterPipeline) EvidenceKeyFilter() core.EvidenceKeyFilter { return nil }
+
+// With no Pipeline, or no filter, nothing accepts a value.
+func TestNoPipelineOrFilterAcceptsNoParameter(t *testing.T) {
+	p, err := core.NewPipelineBuilder().AddFlowElement(acceptsEveryKey()).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	fd.AddEvidence("query.field", "a-value")
+	e := New(nil)
+	for name, test := range map[string]struct {
+		pipeline core.Pipeline
+		want     string
+	}{
+		"the Pipeline": {p, `{"field":"a-value"}`},
+		"no Pipeline":  {nil, `{}`},
+		"no filter":    {noFilterPipeline{p}, `{}`},
+	} {
+		if got := e.queryParameters(flowDataIn{fd, test.pipeline}); got != test.want {
+			t.Errorf("%s: the parameters are %s, want %s", name, got, test.want)
+		}
 	}
 }
