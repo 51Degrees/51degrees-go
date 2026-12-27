@@ -101,7 +101,11 @@ func TestStringsRefuseWhatTheStandardDoesNotAllow(t *testing.T) {
 }
 
 func TestMalformedDictionariesAreRefused(t *testing.T) {
-	for _, in := range []string{"a=1,", "a=(1 2", "A=1", "a=1 b=2"} {
+	for _, in := range []string{
+		"a=1,", "a=(1 2", "A=1", "a=1 b=2",
+		// An empty line first, in the middle, and last, once joined.
+		", a=1", "a=1, , b=2", "a=1, ",
+	} {
 		if _, ok := parseDictionary(in); ok {
 			t.Errorf("%s was read", in)
 		}
@@ -138,7 +142,7 @@ func TestAComponentListedTwiceGivesNoBase(t *testing.T) {
 	}
 }
 
-func TestADefaultPortIsRemovedFromTheAuthority(t *testing.T) {
+func TestADefaultOrEmptyPortIsRemovedFromTheAuthority(t *testing.T) {
 	for _, c := range [][3]string{
 		{"Example.COM:443", "https", "example.com"},
 		{"example.com:80", "http", "example.com"},
@@ -146,6 +150,13 @@ func TestADefaultPortIsRemovedFromTheAuthority(t *testing.T) {
 		{"example.com:80", "https", "example.com:80"},
 		{"[2001:db8::1]:443", "", "[2001:db8::1]"},
 		{"[2001:db8::1]", "", "[2001:db8::1]"},
+		{"example.com:", "https", "example.com"},
+		{"example.com:", "http", "example.com"},
+		{"[::1]:", "https", "[::1]"},
+		{"[::1]:", "http", "[::1]"},
+		{"h:80:", "http", "h:80:"},
+		{"h::", "https", "h::"},
+		{"2001:db8::", "https", "2001:db8::"},
 	} {
 		if got, _ := buildAuthority(c[0], c[1]); got != c[2] {
 			t.Errorf("%s over %s is %s, want %s", c[0], c[1], got, c[2])

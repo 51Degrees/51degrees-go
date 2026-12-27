@@ -1237,6 +1237,28 @@ func TestAHostOfOnlyWhiteSpaceIsUnavailable(t *testing.T) {
 	}
 }
 
+// An empty port after the host is left out of "@authority" and "@target-uri",
+// as the default one is.
+func TestAnEmptyPortIsLeftOutOfTheAuthorityAndTheTargetURI(t *testing.T) {
+	h := withTestKey(t)
+	for _, scheme := range []string{"http", "https"} {
+		for host, authority := range map[string]string{"Example.com:": "example.com", "[::1]:": "[::1]"} {
+			for _, c := range [][2]string{{`"@authority"`, authority},
+				{`"@target-uri"`, scheme + "://" + authority + "/p"}} {
+				t.Run(fmt.Sprintf("%s from %q over %s", c[0], host, scheme), func(t *testing.T) {
+					s := newSigner()
+					s.coverAuthority = false
+					s.extra = [][2]string{c}
+					evidence := merged(s.signRequest().evidence("header"), map[string]any{
+						"header.host": host, "header.protocol": scheme,
+						"server.request-path": "/p", "server.request-query": ""})
+					wantOutcome(t, h.process(t, evidence), StatusVerified, ReasonVerified)
+				})
+			}
+		}
+	}
+}
+
 // A Host header that starts with a colon names no host, so neither
 // "@authority" nor "@target-uri" can be rebuilt. Each is signed over the value
 // with the default port removed and over the value as sent.
