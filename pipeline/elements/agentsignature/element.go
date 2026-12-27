@@ -150,6 +150,13 @@ var (
 )
 
 func newElement(s settings, logger *slog.Logger) *Element {
+	// A Builder that NewBuilder didn't make has neither of these.
+	if s.clock == nil {
+		s.clock = time.Now
+	}
+	if s.newTimer == nil {
+		s.newTimer = systemTimer
+	}
 	filterKeys := headerSource.keys()
 	if s.trustForwardedEvidence {
 		filterKeys = append(filterKeys, querySource.keys()...)
@@ -196,7 +203,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 			return e.rememberOnce(&e.failuresLogged, key)
 		},
 	}
-	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
+	e.cache = newDirectoryCache(e.fetcher, s.clock, s.newTimer, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
 		negativeLifetime: s.negativeCacheLifetime,
 		waitBudget:       s.waitBudget,
@@ -497,7 +504,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 	// header is written by the sender.
 	// The request waits for one wait budget in all, across every signature,
 	// directory and card, counted from here.
-	waitEnd := time.Now().Add(e.settings.waitBudget)
+	waitEnd := e.settings.clock().Add(e.settings.waitBudget)
 	var first *outcome
 	checked := 0
 	for i := range candidates {
@@ -683,16 +690,16 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 		return e.cards.cards[keyURL]
 	default:
 	}
-	left := time.Until(waitEnd)
+	left := waitEnd.Sub(e.settings.clock())
 	if left <= 0 {
 		return nil
 	}
-	timer := time.NewTimer(left)
-	defer timer.Stop()
+	fired, stopTimer := e.settings.newTimer(left)
+	defer stopTimer()
 	select {
 	case <-e.cards.done:
 		return e.cards.cards[keyURL]
-	case <-timer.C:
+	case <-fired:
 		return nil
 	}
 }

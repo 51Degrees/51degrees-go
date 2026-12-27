@@ -73,6 +73,7 @@ type settings struct {
 	allowInlineDirectory      bool
 	maxResponseBytes          int
 	clock                     func() time.Time
+	newTimer                  timerFunc
 	// lookup, dial and rootCAs replace the resolver, the connection and the
 	// trusted roots of the Element's own client, for the tests.
 	lookup  lookupFunc
@@ -104,6 +105,7 @@ func NewBuilder() *Builder {
 		trustForwardedEvidence:    DefaultTrustForwardedEvidence,
 		maxResponseBytes:          DefaultMaxResponseBytes,
 		clock:                     time.Now,
+		newTimer:                  systemTimer,
 	}}
 }
 
@@ -254,6 +256,13 @@ func (b *Builder) SetMaxResponseBytes(bytes int) *Builder {
 // setClock sets the clock the Element reads the time from, for the tests.
 func (b *Builder) setClock(clock func() time.Time) *Builder {
 	b.settings.clock = clock
+	return b
+}
+
+// setTimer sets what starts the timer of each wait of a request, for the
+// tests.
+func (b *Builder) setTimer(newTimer timerFunc) *Builder {
+	b.settings.newTimer = newTimer
 	return b
 }
 

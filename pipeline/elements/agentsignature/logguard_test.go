@@ -135,6 +135,7 @@ func TestALoggerThatPanicsLeavesThePipelineBuilt(t *testing.T) {
 		e, err := NewBuilder().SetLogger(slog.New(failingHandler{log, false})).SetHTTPClient(&http.Client{
 			Transport: newFakeTransport().with(testDirectoryURL, directoryResponse(testDirectory("")))}).
 			SetRegistry("http://cards.test/registry.txt").
+			SetWaitBudget(longLimit).SetFetchTimeout(longLimit).
 			setClock(func() time.Time { return testNow }).Build()
 		if err != nil {
 			t.Fatal(err)

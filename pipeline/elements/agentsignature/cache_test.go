@@ -64,6 +64,33 @@ func signedEvidence() map[string]any {
 	return newSigner().signRequest().evidence("header")
 }
 
+// A wait takes the timer it is given, for the budget it is given, and starts
+// none where the directory is there already.
+func TestAWaitUsesTheTimerItIsGiven(t *testing.T) {
+	var started []time.Duration
+	timer := func(d time.Duration) (<-chan time.Time, func() bool) {
+		started = append(started, d)
+		fired := make(chan time.Time, 1)
+		fired <- testNow
+		return fired, func() bool { return false }
+	}
+	p := newPending()
+	if e := p.wait(time.Hour, timer); e != nil {
+		t.Errorf("the wait gave %v before there was a directory", e)
+	}
+	if len(started) != 1 || started[0] != time.Hour {
+		t.Errorf("the wait started timers of %v, want one of 1h0m0s", started)
+	}
+	want := &directoryEntry{}
+	p.complete(want)
+	if e := p.wait(time.Hour, timer); e != want {
+		t.Errorf("the wait gave %v, want the directory that is there", e)
+	}
+	if len(started) != 1 {
+		t.Errorf("the waits started %d timers, want 1", len(started))
+	}
+}
+
 // A failed fetch is remembered for the negative lifetime, and fetched again
 // once that has passed.
 func TestAFailedFetchIsFetchedAgainAfterTheNegativeLifetime(t *testing.T) {
@@ -270,7 +297,7 @@ func TestSettingTheSystemTimeDoesNotChangeHowLongADocumentIsKept(t *testing.T) {
 				// has been fetched in all.
 				fetches := func() int {
 					t.Helper()
-					entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+					entry := h.element.cache.lookup(agent, h.waitEnd())
 					if entry == nil || entry.succeeded() != (c.first == document.read) {
 						t.Errorf("the lookup gave %v, want what the fetch gave", entry)
 					}
@@ -311,7 +338,7 @@ func TestSettingTheSystemTimeDoesNotChangeHowLongHeldKeysAnswer(t *testing.T) {
 			clock.now = NewBuilder().settings.clock()
 			agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
 			answers := func() bool {
-				entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+				entry := h.element.cache.lookup(agent, h.waitEnd())
 				waitForFetches(t, h)
 				return entry != nil && entry.succeeded()
 			}

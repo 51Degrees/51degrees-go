@@ -60,18 +60,28 @@ func (p *pending) get() *directoryEntry {
 	}
 }
 
+// timerFunc starts a timer that sends on the channel it gives once d has
+// passed, and gives a function that stops the timer.
+type timerFunc func(d time.Duration) (<-chan time.Time, func() bool)
+
+// systemTimer is the timerFunc of the machine's own time.
+func systemTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	t := time.NewTimer(d)
+	return t.C, t.Stop
+}
+
 // wait gives the result, waiting for at most budget, or nil where it is
 // still being worked out after that. The work carries on either way.
-func (p *pending) wait(budget time.Duration) *directoryEntry {
+func (p *pending) wait(budget time.Duration, newTimer timerFunc) *directoryEntry {
 	if e := p.get(); e != nil || budget <= 0 {
 		return e
 	}
-	timer := time.NewTimer(budget)
-	defer timer.Stop()
+	fired, stopTimer := newTimer(budget)
+	defer stopTimer()
 	select {
 	case <-p.done:
 		return p.result
-	case <-timer.C:
+	case <-fired:
 		return nil
 	}
 }
@@ -102,10 +112,11 @@ type cacheTimes struct {
 // withdraws a stolen key. No network call is made while a lock is held.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L568-L614
 type directoryCache struct {
-	fetcher *fetcher
-	clock   func() time.Time
-	times   cacheTimes
-	size    int
+	fetcher  *fetcher
+	clock    func() time.Time
+	newTimer timerFunc
+	times    cacheTimes
+	size     int
 	// running counts the fetches running now, and the requests that the HTTP
 	// client still has after their fetch ended at its time limit.
 	running atomic.Int64
@@ -127,11 +138,12 @@ type cacheEntry struct {
 	slot *slot
 }
 
-func newDirectoryCache(f *fetcher, clock func() time.Time, size int, times cacheTimes) *directoryCache {
+func newDirectoryCache(f *fetcher, clock func() time.Time, newTimer timerFunc, size int, times cacheTimes) *directoryCache {
 	stop, stopFunc := context.WithCancel(context.Background())
 	c := &directoryCache{
 		fetcher:  f,
 		clock:    clock,
+		newTimer: newTimer,
 		times:    times,
 		size:     max(size, 1),
 		stop:     stop,
@@ -271,7 +283,7 @@ func (s *slot) wait(c *directoryCache, p *pending, waitEnd time.Time) *directory
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
-	entry := p.wait(time.Until(waitEnd))
+	entry := p.wait(waitEnd.Sub(c.clock()), c.newTimer)
 	if entry == nil {
 		return nil
 	}
