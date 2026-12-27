@@ -212,19 +212,32 @@ func TestNoMoreThan64FetchesRun(t *testing.T) {
 }
 
 // How long a document is kept is measured on a clock that setting the system
-// time doesn't move, for a directory and for a card.
+// time doesn't move, for a directory, for a card that points to one, and for a
+// card with keys of its own. So is how long an address is not tried again for,
+// whatever its fetch ended with.
 func TestSettingTheSystemTimeDoesNotChangeHowLongADocumentIsKept(t *testing.T) {
 	const cardURL = "https://agent.test/card"
 	failed := &fakeResponse{status: http.StatusInternalServerError}
 	directory := directoryResponse(testDirectory(""))
-	card := &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
-		body: testCard(cardURL, testDirectoryURL)}
+	card := func(body string) *fakeResponse {
+		return &fakeResponse{status: http.StatusOK, contentType: JSONMediaType, body: body}
+	}
+	ownKeys := strings.Replace(testCard(cardURL, ""), `"jwks_uri":""`, `"jwks":`+testDirectory(""), 1)
 	for _, document := range []struct {
 		name, address, agentType string
-		read                     *fakeResponse
+		// read is the response that gives keys, or nil where none does.
+		read, failed *fakeResponse
+		// prepare changes the Element before its first fetch.
+		prepare func(e *Element)
 	}{
-		{"a directory", testDirectoryURL, AgentTypeDirectory, directory},
-		{"a card", cardURL, AgentTypeCIMD, card},
+		{"a directory", testDirectoryURL, AgentTypeDirectory, directory, failed, nil},
+		{"a card", cardURL, AgentTypeCIMD, card(testCard(cardURL, testDirectoryURL)), failed, nil},
+		{"a card with its own keys", cardURL, AgentTypeCIMD, card(ownKeys), failed, nil},
+		{"a card whose keys are at an address the Element refuses", cardURL, AgentTypeCIMD, nil,
+			card(testCard(cardURL, "https://127.0.0.1/keys")), nil},
+		{"a fetch that panics", testDirectoryURL, AgentTypeDirectory, nil, failed, func(e *Element) {
+			e.cache.fetcher.clock = func() time.Time { panic("the fetch failed") }
+		}},
 	} {
 		for _, c := range []struct {
 			name  string
@@ -235,24 +248,30 @@ func TestSettingTheSystemTimeDoesNotChangeHowLongADocumentIsKept(t *testing.T) {
 			// kept is how long the first fetch answers for.
 			kept time.Duration
 		}{
-			{"a failed fetch, set back an hour", failed, -time.Hour, DefaultNegativeCacheLifetime},
-			{"a failed fetch, set forward an hour", failed, time.Hour, DefaultNegativeCacheLifetime},
+			{"a failed fetch, set back an hour", document.failed, -time.Hour, DefaultNegativeCacheLifetime},
+			{"a failed fetch, set forward an hour", document.failed, time.Hour, DefaultNegativeCacheLifetime},
 			{"keys, set back an hour", document.read, -time.Hour, DefaultCacheLifetime},
 			{"keys, set forward three lifetimes", document.read, 3 * DefaultCacheLifetime, DefaultCacheLifetime},
 		} {
+			if c.first == nil {
+				continue
+			}
 			t.Run(document.name+", "+c.name, func(t *testing.T) {
 				transport := newFakeTransport().with(testDirectoryURL, directory).
 					with(document.address, c.first)
 				h, clock := clockHarness(t, transport, nil)
 				// The clock the Element reads where no test gives it another.
 				clock.now = NewBuilder().settings.clock()
+				if document.prepare != nil {
+					document.prepare(h.element)
+				}
 				agent := &signatureAgent{keyURL: document.address, agentType: document.agentType}
 				// fetches looks the document up, and gives how many times it
 				// has been fetched in all.
 				fetches := func() int {
 					t.Helper()
 					entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
-					if entry == nil || entry.succeeded() != (c.first != failed) {
+					if entry == nil || entry.succeeded() != (c.first == document.read) {
 						t.Errorf("the lookup gave %v, want what the fetch gave", entry)
 					}
 					waitForFetches(t, h)
