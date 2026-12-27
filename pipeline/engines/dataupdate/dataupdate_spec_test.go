@@ -81,7 +81,12 @@ func TestIfModifiedSinceUsesPublishedDate(t *testing.T) {
 	}
 }
 
-// Polling does not start before the date the data expects an update.
+// pollsCompared is how many times a data source with no date is polled before a
+// data source with the same interval counts as not polled.
+const pollsCompared = 20
+
+// Polling does not start before the date the data expects an update. Only the
+// time limit of the test run ends a wait for a poll that never comes.
 func TestFirstPollWaitsForNextUpdate(t *testing.T) {
 	cases := map[string]struct {
 		next     func() time.Time
@@ -93,23 +98,42 @@ func TestFirstPollWaitsForNextUpdate(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			recorder := &requestRecorder{status: http.StatusNotModified}
-			srv := httptest.NewServer(recorder)
+			// The path of each request is the data source polled.
+			polls := map[string]chan struct{}{
+				"/poll": make(chan struct{}, pollsCompared), "/no-date": make(chan struct{}, pollsCompared)}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case polls[r.URL.Path] <- struct{}{}:
+				default:
+				}
+				w.WriteHeader(http.StatusNotModified)
+			}))
 			defer srv.Close()
 			svc := New(nil, srv.Client())
 			defer svc.Close()
-			if err := svc.Register(&fakeEngine{}, "poll", Config{
-				Identifier:              "poll",
-				DataUpdateURL:           srv.URL,
-				AutomaticUpdatesEnabled: true,
-				PollingInterval:         10 * time.Millisecond,
-				NextUpdate:              c.next,
-			}); err != nil {
-				t.Fatal(err)
+			register := func(name string, next func() time.Time) {
+				t.Helper()
+				if err := svc.Register(&fakeEngine{}, name, Config{
+					Identifier:              name,
+					DataUpdateURL:           srv.URL + "/" + name,
+					AutomaticUpdatesEnabled: true,
+					PollingInterval:         10 * time.Millisecond,
+					NextUpdate:              next,
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			time.Sleep(400 * time.Millisecond)
-			if polled := len(recorder.requests()) > 0; polled != c.wantPoll {
-				t.Errorf("polled = %v, want %v", polled, c.wantPoll)
+			register("poll", c.next)
+			if c.wantPoll {
+				<-polls["/poll"]
+				return
+			}
+			register("no-date", nil)
+			for i := 0; i < pollsCompared; i++ {
+				<-polls["/no-date"]
+			}
+			if got := len(polls["/poll"]); got != 0 {
+				t.Errorf("polled %d times before the date, want none", got)
 			}
 		})
 	}
