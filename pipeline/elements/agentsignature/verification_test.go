@@ -638,6 +638,51 @@ func TestARegistryCardIsMatchedToTheDirectory(t *testing.T) {
 	}
 }
 
+// budgetClock is a test clock with the timers of the waits on it. Time stands
+// still while a request waits, until the address that never answers has been
+// asked for. The clock then goes straight to the end of the wait, so it shows
+// how long the request waits in all.
+type budgetClock struct {
+	*testClock
+	reached chan struct{}
+}
+
+func (c *budgetClock) newTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	fired, stopped := make(chan time.Time, 1), false
+	end := c.time().Add(d)
+	go func() {
+		<-c.reached
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if stopped {
+			return
+		}
+		if end.After(c.now) {
+			c.now = end
+		}
+		fired <- c.now
+	}()
+	return fired, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		was := stopped
+		stopped = true
+		return !was
+	}
+}
+
+// budgetHarness gives a harness on a budgetClock, where held is the address
+// that never answers.
+func budgetHarness(t *testing.T, client http.RoundTripper, held string,
+	configure func(*Builder) *Builder) (*harness, *budgetClock) {
+	t.Helper()
+	clock := &budgetClock{newTestClock(), make(chan struct{})}
+	return newHarness(t, nil, func(b *Builder) *Builder {
+		return configure(b).setClock(clock.time).setTimer(clock.newTimer).
+			SetHTTPClient(&http.Client{Transport: reachedTransport{client, held, clock.reached}})
+	}), clock
+}
+
 // A request waits for one wait budget in all, across its signatures, their
 // directories and the registry cards. Three signatures, the first naming an
 // agent whose directory is read but whose card waits on a registry still
@@ -653,7 +698,7 @@ func TestARequestWaitsOneBudgetAcrossItsSignatures(t *testing.T) {
 		with("https://agent3.test"+DirectoryPath, &fakeResponse{hold: hold}).
 		with(registryURL, &fakeResponse{hold: hold})
 	const budget = 300 * time.Millisecond
-	h := newHarness(t, transport, func(b *Builder) *Builder {
+	h, clock := budgetHarness(t, transport, "https://agent2.test"+DirectoryPath, func(b *Builder) *Builder {
 		return b.SetWaitBudget(budget).SetRegistry(registryURL)
 	})
 	var signatures, inputs, agents []string
@@ -677,12 +722,9 @@ func TestARequestWaitsOneBudgetAcrossItsSignatures(t *testing.T) {
 		"header.host":            "example.com",
 		"header.protocol":        "https",
 	}
-	start := time.Now()
-	d := h.process(t, evidence)
-	elapsed := time.Since(start)
-	wantOutcome(t, d, StatusInvalid, ReasonUnknownKey)
-	if elapsed > budget+200*time.Millisecond {
-		t.Errorf("the request took %v, want no more than the one wait budget of %v", elapsed, budget)
+	wantOutcome(t, h.process(t, evidence), StatusInvalid, ReasonUnknownKey)
+	if waited := clock.time().Sub(testNow); waited != budget {
+		t.Errorf("the request waited %v, want the one wait budget of %v", waited, budget)
 	}
 }
 
@@ -693,14 +735,20 @@ func TestARegistryStillBeingReadChangesNoSignatureStatus(t *testing.T) {
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
 	registryURL := "https://cards.test/registry.txt"
-	slow := directoryResponse(testDirectory(""))
-	slow.delay = 100 * time.Millisecond
+	const slowURL = "https://agent2.test" + DirectoryPath
 	transport := newFakeTransport().
 		with("https://agent1.test"+DirectoryPath, directoryResponse(testDirectory(""))).
-		with("https://agent2.test"+DirectoryPath, slow).
+		with(slowURL, directoryResponse(testDirectory(""))).
 		with(registryURL, &fakeResponse{hold: hold})
-	const budget = 600 * time.Millisecond
-	h := newHarness(t, transport, func(b *Builder) *Builder {
+	const budget, delay = 600 * time.Millisecond, 100 * time.Millisecond
+	var clock *budgetClock
+	slow := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == slowURL {
+			clock.advance(delay)
+		}
+		return transport.RoundTrip(r)
+	})
+	h, clock := budgetHarness(t, slow, registryURL, func(b *Builder) *Builder {
 		return b.SetWaitBudget(budget).SetRegistry(registryURL)
 	})
 	var signatures, inputs, agents []string
@@ -724,16 +772,14 @@ func TestARegistryStillBeingReadChangesNoSignatureStatus(t *testing.T) {
 		"header.host":            "example.com",
 		"header.protocol":        "https",
 	}
-	start := time.Now()
 	d := h.process(t, evidence)
-	elapsed := time.Since(start)
 	wantOutcome(t, d, StatusVerified, ReasonVerified)
 	if name := d.AgentSignatureName(); name.HasValue() {
 		value, _ := name.Value()
 		t.Errorf("the card name has a value, %q, though the registry wasn't read", value)
 	}
-	if elapsed > budget+200*time.Millisecond {
-		t.Errorf("the request took %v, want no more than the one wait budget of %v", elapsed, budget)
+	if waited := clock.time().Sub(testNow); waited != budget {
+		t.Errorf("the request waited %v, want the one wait budget of %v", waited, budget)
 	}
 }
 
@@ -745,21 +791,21 @@ func TestRegistriesLeftUnreadAreLogged(t *testing.T) {
 	laterURL := "https://cards.test/later.txt"
 	hold := make(chan struct{})
 	defer close(hold)
-	h := newHarness(t, newFakeTransport().
+	transport := newFakeTransport().
 		with(testDirectoryURL, directoryResponse(testDirectory(""))).
 		with(registryURL, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType,
 			body: "https://cards.test/slow.json\nhttps://cards.test/next.json\n"}).
 		with("https://cards.test/slow.json", &fakeResponse{status: http.StatusOK,
-			contentType: JSONMediaType, hold: hold}), func(b *Builder) *Builder {
-		return b.SetRegistry(registryURL).SetRegistry(laterURL).
-			SetFetchTimeout(200 * time.Millisecond)
+			contentType: JSONMediaType, hold: hold})
+	limit := newFetchLimit()
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(registryURL).SetRegistry(laterURL).SetHTTPClient(
+			&http.Client{Transport: limit.endedAt("https://cards.test/slow.json", transport)})
 	})
+	limit.start(h)
 	h.process(t, newSigner().signRequest().evidence("header"))
-	select {
-	case <-h.element.cards.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the registries were still being read after 5 seconds")
-	}
+	<-h.element.cards.done
+	limit.wantOneTimeout(t, registryURL, "https://cards.test/slow.json")
 	for _, want := range []string{
 		"2 of the 2 agent cards in the registry at '" + registryURL + "' could not be read.",
 		"'" + laterURL + "' could not be read because the fetch timeout ran out before it was read",

@@ -681,6 +681,7 @@ func TestDeviceDetectionAfterTheElementIsWarnedOf(t *testing.T) {
 			e, err := NewBuilder().SetLogger(logTo(log)).SetHTTPClient(&http.Client{
 				Transport: newFakeTransport().with(testDirectoryURL,
 					directoryResponse(testDirectory("")))}).
+				SetWaitBudget(longLimit).SetFetchTimeout(longLimit).
 				setClock(func() time.Time { return testNow }).Build()
 			if err != nil {
 				t.Fatal(err)

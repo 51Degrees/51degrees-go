@@ -305,6 +305,11 @@ func (f *fakeTransport) RoundTrip(request *http.Request) (*http.Response, error)
 	}, nil
 }
 
+// longLimit is the wait budget and the fetch timeout of a test that is not
+// about either. It is far longer than any work of a test, so it only ends a
+// test that hangs. A test of a limit sets its own.
+const longLimit = 5 * time.Minute
+
 // harness is a Pipeline holding only the Element, built with the fake
 // client.
 type harness struct {
@@ -331,12 +336,13 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// newHarness builds the harness, with the test clock and the builder
-// configured as configure says.
+// newHarness builds the harness, with the test clock, limits no test reaches,
+// and the builder configured as configure says.
 func newHarness(t *testing.T, transport *fakeTransport, configure func(*Builder) *Builder) *harness {
 	t.Helper()
 	log := &strings.Builder{}
 	b := NewBuilder().SetHTTPClient(&http.Client{Transport: transport}).
+		SetWaitBudget(longLimit).SetFetchTimeout(longLimit).
 		setClock(func() time.Time { return testNow }).SetLogger(logTo(log))
 	if configure != nil {
 		b = configure(b)
@@ -358,6 +364,10 @@ func withTestKey(t *testing.T) *harness {
 	return newHarness(t, newFakeTransport().with(testDirectoryURL,
 		directoryResponse(testDirectory(""))), nil)
 }
+
+// waitEnd gives the end of a wait that starts now and that no test reaches, on
+// the clock the Element reads.
+func (h *harness) waitEnd() time.Time { return h.element.settings.clock().Add(longLimit) }
 
 // process processes the Evidence and gives the Element Data.
 func (h *harness) process(t *testing.T, evidence map[string]any) *Data {

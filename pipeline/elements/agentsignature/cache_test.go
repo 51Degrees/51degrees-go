@@ -270,7 +270,7 @@ func TestSettingTheSystemTimeDoesNotChangeHowLongADocumentIsKept(t *testing.T) {
 				// has been fetched in all.
 				fetches := func() int {
 					t.Helper()
-					entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+					entry := h.element.cache.lookup(agent, h.waitEnd())
 					if entry == nil || entry.succeeded() != (c.first == document.read) {
 						t.Errorf("the lookup gave %v, want what the fetch gave", entry)
 					}
@@ -311,7 +311,7 @@ func TestSettingTheSystemTimeDoesNotChangeHowLongHeldKeysAnswer(t *testing.T) {
 			clock.now = NewBuilder().settings.clock()
 			agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
 			answers := func() bool {
-				entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+				entry := h.element.cache.lookup(agent, h.waitEnd())
 				waitForFetches(t, h)
 				return entry != nil && entry.succeeded()
 			}
