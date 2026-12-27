@@ -169,6 +169,29 @@ func TestUsageSharingNeverSharesTheNeverSharedKeys(t *testing.T) {
 	}
 }
 
+// A sealed result and its page are never shared, though a Pipeline accepts
+// both.
+func TestUsageSharingNeverSharesASealedResultOrItsPage(t *testing.T) {
+	accepted := func(string) bool { return true }
+	for _, shareAll := range []bool{false, true} {
+		e := NewBuilder().SetShareAllEvidence(shareAll).Build()
+		for key, want := range map[string]bool{
+			"humanconfidence":           false,
+			"query.humanconfidence":     false,
+			"Query.HumanConfidence":     false,
+			"query.humanconfidencepage": false,
+			"QUERY.HUMANCONFIDENCEPAGE": false,
+			"query.myhumanconfidence":   true,
+		} {
+			if got := e.isSharedIn(key, accepted); got != want {
+				t.Errorf("share all %v: isSharedIn(%q) = %v, want %v",
+					shareAll, key, got, want)
+			}
+		}
+		e.Close()
+	}
+}
+
 // With all Evidence shared, the Cookie header is still left out, whether it
 // is in the Evidence or in the request, and the cookies starting 51D_ are
 // shared as their own cookie Evidence.
