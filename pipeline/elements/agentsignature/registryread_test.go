@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -310,6 +311,73 @@ func TestAFetchThatDidNotStartSaysWhy(t *testing.T) {
 			}
 			if got := h.transport.count(card); got != 0 {
 				t.Errorf("%d requests were sent, want none", got)
+			}
+		})
+	}
+}
+
+// closingLog closes the Element once, as the line that holds text is written.
+type closingLog struct {
+	*lineLog
+	text  string
+	once  *sync.Once
+	close func()
+}
+
+func (l closingLog) Handle(ctx context.Context, r slog.Record) error {
+	err := l.lineLog.Handle(ctx, r)
+	if strings.Contains(r.Message, l.text) {
+		l.once.Do(l.close)
+	}
+	return err
+}
+
+// A close before the first registry, or between two cards, ends the read. No
+// fetch starts after it, and what was left has no warning.
+func TestClosingTheElementBetweenTwoFetchesEndsTheRead(t *testing.T) {
+	const second = "https://second.test/registry"
+	const missing, next = "https://missing.test/card", "https://next.test/card"
+	const closed = "' could not be read because the element was closed before it was read"
+	for _, c := range []struct {
+		name            string
+		before          bool
+		warnings, debug []string
+		unread          []string
+	}{
+		{"before the first", true, nil,
+			[]string{"registry at '" + testRegistryURL + closed, "registry at '" + second + closed},
+			[]string{testRegistryURL, missing, next, second}},
+		{"between two cards", false, []string{"The agent card at '" + missing + "'"},
+			[]string{"2 of the 2 agent cards in the registry at '" + testRegistryURL + "'", "registry at '" + second + closed},
+			[]string{next, second}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var h *harness
+			log := closingLog{&lineLog{}, "'" + missing + "'", &sync.Once{}, func() { h.element.Close() }}
+			h = newHarness(t, newFakeTransport().with(testRegistryURL, registry(missing, next)).with(second, registry()),
+				func(b *Builder) *Builder {
+					return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
+						SetFetchTimeout(30 * time.Second)
+				})
+			if c.before {
+				h.element.Close()
+			}
+			readCards(h.element)
+			for _, address := range c.unread {
+				if got := h.transport.count(address); got != 0 {
+					t.Errorf("%d requests for %s, want none after the close", got, address)
+				}
+			}
+			for level, want := range map[string][]string{"WARN ": c.warnings, "DEBUG ": c.debug} {
+				lines := log.with(level)
+				if len(lines) != len(want) {
+					t.Fatalf("the %slines are %q, want %d", level, lines, len(want))
+				}
+				for i := range want {
+					if !strings.Contains(lines[i], want[i]) {
+						t.Errorf("%sline %d is %q, want %q", level, i+1, lines[i], want[i])
+					}
+				}
 			}
 		})
 	}
