@@ -1023,6 +1023,11 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 					t.Errorf("the debug lines of %q are %q, want one", line, got)
 				}
 			}
+			// The next card was never tried, so the registry's line counts it
+			// and it has none of its own.
+			if lines := log.with(nextCard); len(lines) != 0 {
+				t.Errorf("the lines of %s are %q, want none", nextCard, lines)
+			}
 		})
 	}
 }
