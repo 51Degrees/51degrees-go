@@ -189,6 +189,7 @@ func TestTheAuthorityOfAnAbsoluteTargetIsTheHost(t *testing.T) {
 		{"a different host and a port", "http://target.example:8080/a?b", "other.example", "target.example:8080"},
 		{"the default port", "http://target.example:80/a?b", "other.example", "target.example:80"},
 		{"the same host and port", "http://target.example:8080/a?b", "target.example:8080", "target.example:8080"},
+		{"an empty port", "http://target.example:/a?b", "other.example", "target.example:"},
 		{"an empty host", "http://target.example/a?b", "", "target.example"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -204,7 +205,7 @@ func TestTheAuthorityOfAnAbsoluteTargetIsTheHost(t *testing.T) {
 // is the Host header as sent, and any other repeated header has its first
 // line.
 func TestAnOrdinaryRequestHasItsEvidenceAsSent(t *testing.T) {
-	for _, host := range []string{"example.com", "example.com:80", "Example.com:8080"} {
+	for _, host := range []string{"example.com", "example.com:80", "example.com:", "Example.com:8080"} {
 		got := sentEvidence(t,
 			"GET /a?u=http://target.example/ HTTP/1.1",
 			"Host: "+host,

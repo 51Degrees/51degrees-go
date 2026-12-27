@@ -235,6 +235,28 @@ func TestADirectoryTagWrittenAsATokenIsNotTheDirectoryTag(t *testing.T) {
 	}
 }
 
+// A response signature covers the authority of the key address without its
+// empty port, as the signature of a request does.
+func TestAResponseSignatureCoversTheAuthorityWithoutAnEmptyPort(t *testing.T) {
+	const host = "signature-agent.test"
+	body := testDirectory("")
+	d, ok := parseDirectoryText(body)
+	if !ok {
+		t.Fatal("the directory could not be read")
+	}
+	r := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}}
+	signDirectoryResponse(t, "https://"+host+DirectoryPath, r)
+	for target, want := range map[string]bool{
+		"https://" + host + ":" + DirectoryPath:     true,
+		"https://" + host + ":8443" + DirectoryPath: false,
+	} {
+		reason := verifyResponseSignature(target, r, []byte(body), d)
+		if got := reason == ""; got != want {
+			t.Errorf("the response from %s was accepted %v, want %v (%s)", target, got, want, reason)
+		}
+	}
+}
+
 // signDirectoryResponse signs a key directory response with the test key,
 // whose thumbprint the published directory holds, over the request's
 // authority alone, under the directory tag, and sets the two headers.

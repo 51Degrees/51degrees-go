@@ -154,6 +154,9 @@ func TestADefaultOrEmptyPortIsRemovedFromTheAuthority(t *testing.T) {
 		{"example.com:", "http", "example.com"},
 		{"[::1]:", "https", "[::1]"},
 		{"[::1]:", "http", "[::1]"},
+		{"h:80:", "http", "h:80:"},
+		{"h::", "https", "h::"},
+		{"2001:db8::", "https", "2001:db8::"},
 	} {
 		if got, _ := buildAuthority(c[0], c[1]); got != c[2] {
 			t.Errorf("%s over %s is %s, want %s", c[0], c[1], got, c[2])
