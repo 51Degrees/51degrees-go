@@ -81,8 +81,48 @@ type fetcher struct {
 	// documents as it may.
 	firstFailure func(key string) bool
 	// running counts the fetches running now, for the cache's limit on them.
-	// A request the client still has after its fetch ended counts too.
-	running *atomic.Int64
+	// A request the client still has after its fetch ended counts too. The
+	// read of the registries has a count of its own, so it never takes a place
+	// from a key directory.
+	running *runningCount
+}
+
+// runningCount counts the fetches running, and the requests that the HTTP
+// client still has after their fetch ended.
+type runningCount struct {
+	atomic.Int64
+	// returned is sent to when the client returns from such a request, where
+	// something may wait for that.
+	returned chan struct{}
+}
+
+// clientReturned takes off a request that outlived its fetch.
+func (r *runningCount) clientReturned() {
+	r.Add(-1)
+	select {
+	case r.returned <- struct{}{}:
+	default:
+	}
+}
+
+// ends reports whether the client has returned from every request, waiting for
+// that for at most limit and no longer than ctx.
+func (r *runningCount) ends(ctx context.Context, limit time.Duration) bool {
+	if r.Load() == 0 {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for r.Load() > 0 {
+		select {
+		case <-r.returned:
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
 }
 
 // fetch fetches the keys at rawURL for a member of type agentType, within
@@ -276,7 +316,7 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 // first it gives the error of ctx at once, so a client that does not stop at
 // the time limit cannot hold up the fetch or the line that logs it. What call
 // returns after that goes to late, and until then the call counts as running.
-func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, error), late func(T)) (T, error) {
+func within[T any](ctx context.Context, running *runningCount, call func() (T, error), late func(T)) (T, error) {
 	type outcome struct {
 		value    T
 		err      error
@@ -295,7 +335,7 @@ func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, e
 			outcomes <- o
 			return
 		}
-		defer running.Add(-1)
+		defer running.clientReturned()
 		withoutPanic(func() { late(o.value) })
 	}()
 	var o outcome

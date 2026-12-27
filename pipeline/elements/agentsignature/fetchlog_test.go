@@ -1042,46 +1042,6 @@ func (r reachedTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	return r.RoundTripper.RoundTrip(request)
 }
 
-// A registry card whose client ignores the time limit has its warning at the
-// limit, and the read goes on with the next card.
-func TestARegistryCardWhoseClientIgnoresTheTimeLimitLeavesTheNextToBeRead(t *testing.T) {
-	const card, next, keys = "https://stuck.test/card", "https://next.test/card", "https://next.test/keys"
-	log, released := &lineLog{}, make(chan struct{})
-	client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
-		status: http.StatusOK, contentType: RegistryMediaType, body: card + "\n" + next}).
-		with(next, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType, body: testCard(next, keys)}),
-		card, false, released}
-	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
-		return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
-			SetRegistry(testRegistryURL).SetFetchTimeout(time.Second)
-	})
-	ended := make(chan struct{})
-	var cards map[string]*agentCard
-	go func() {
-		defer close(ended)
-		cards = readCards(h.element)
-	}()
-	select {
-	case <-ended:
-		if cards[keys] == nil {
-			t.Error("the card after it was not read")
-		}
-	case <-time.After(30 * time.Second):
-		t.Error("the registry was still being read after 30 seconds")
-	}
-	lines := log.with("WARN ")
-	if len(lines) != 2 || !strings.Contains(lines[0], "'"+card+"' could not be read because context deadline exceeded") ||
-		!strings.Contains(lines[1], "1 of the 2 agent cards") {
-		t.Errorf("the warnings are %q, want one for the card and one for the registry", lines)
-	}
-	close(released)
-	<-ended
-	waitForFetches(t, h)
-	if got := log.with("WARN "); len(got) != len(lines) {
-		t.Errorf("the client's return wrote %q", got[len(lines):])
-	}
-}
-
 // A client that panics fails its fetch, and the process goes on.
 func TestAClientThatPanicsFailsTheFetch(t *testing.T) {
 	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {

@@ -243,8 +243,15 @@ const MaximumPeriod = 365 * 24 * time.Hour
 // once, each with up to two goroutines and a connection. A fetch ends at the
 // fetch timeout, but a request the HTTP client still has then counts as one of
 // them until the client returns. A fetch that cannot start reports
-// DirectoryUnavailable, and a later request tries again.
+// DirectoryUnavailable, and a later request tries again. The read of the
+// registries and their cards is not among them. It runs one fetch at a time,
+// and ends where the client does not return from one.
 const maximumFetchesRunning = 64
+
+// clientGrace is how long after the end of a fetch the read of the registries
+// waits for the HTTP client to return from it. A client that stops by itself
+// returns at about the same moment.
+const clientGrace = time.Second
 
 // maximumResponseHeaderBytes is the most the Element's own client reads of
 // the headers of a response, which is the .NET HttpClientHandler default of

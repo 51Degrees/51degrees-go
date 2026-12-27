@@ -245,6 +245,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		fetchTimeout:     s.fetchTimeout,
 	})
 	registryFetcher := *e.fetcher
+	registryFetcher.running = &runningCount{returned: make(chan struct{}, 1)}
 	registryFetcher.firstFailure = func(key string) bool {
 		return e.rememberOnce(&e.cardFailuresLogged, key)
 	}
@@ -732,20 +733,31 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 // loadCards reads every configured registry and the cards it lists into read,
 // one after another, each within a fetch timeout of its own, so one that fails
 // leaves the ones after it to be read. A registry that was read has one warning that
-// gives how many of its cards could not be, if any. Closing the Element ends
-// the read. These lines are then at debug level, and a registry left unread
-// says that the Element was closed.
+// gives how many of its cards could not be, if any. The read ends where the
+// HTTP client still has a request clientGrace after its fetch timeout, so at
+// most one is ever left with it. Closing the Element ends it too. The lines are
+// then at debug level, and a registry left unread says why.
 func (e *Element) loadCards(read *registryRead) {
-	stop := e.cache.stop
+	ended := ""
+	// goesOn reports whether the next fetch may start, and sets why not.
+	goesOn := func() bool {
+		if ended == "" && e.cache.stop.Err() == nil && !e.registryFetcher.running.ends(e.cache.stop, clientGrace) {
+			ended = "an earlier fetch was still running"
+		}
+		if e.cache.stop.Err() != nil {
+			ended = "the element was closed before it was read"
+		}
+		return ended == ""
+	}
 	for _, registry := range e.settings.registries {
-		if stop.Err() != nil {
-			e.registryFetcher.logRegistry(registry, "the element was closed before it was read")
+		if !goesOn() {
+			e.registryFetcher.logRegistry(registry, ended)
 			continue
 		}
 		listed := e.readRegistry(registry)
 		notRead := len(listed)
 		for _, cardURL := range listed {
-			if stop.Err() != nil {
+			if !goesOn() {
 				break
 			}
 			card := e.readCard(cardURL)

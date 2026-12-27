@@ -1,10 +1,12 @@
 package agentsignature
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -142,5 +144,106 @@ func TestTheFirstOfTwoCardsForTheSameKeysStands(t *testing.T) {
 	}
 	if lines := log.with("WARN "); len(lines) != 0 {
 		t.Errorf("the warnings are %q, want none", lines)
+	}
+}
+
+// The read ends where the client does not return from a fetch, so a registry
+// with more cards like that than there are places for fetches leaves every place
+// to the key directories. What was left has one line for each registry, and what
+// the client returns later writes none.
+func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
+	const second = "https://second.test/registry"
+	cards := make([]string, maximumFetchesRunning+16)
+	for i := range cards {
+		cards[i] = fmt.Sprintf("https://stuck%d.test/card", i)
+	}
+	released := make(chan struct{})
+	var stuck atomic.Int64
+	transport := newFakeTransport().with(testDirectoryURL, directoryResponse(testDirectory(""))).
+		with(testRegistryURL, registry(cards...)).with(second, registry("https://good.test/card"))
+	log := &lineLog{}
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
+			SetWaitBudget(30 * time.Second).SetFetchTimeout(30 * time.Second).
+			SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(r.URL.Host, "stuck") {
+					stuck.Add(1)
+					<-released
+				}
+				return transport.RoundTrip(r)
+			})})
+	})
+	// Only the read has the short limit.
+	h.element.settings.fetchTimeout = 300 * time.Millisecond
+	read := newRegistryRead()
+	h.element.loadCards(read)
+	read.end()
+	h.element.cardsOnce.Do(func() { h.element.cards = read })
+
+	if got := stuck.Load(); got != 1 {
+		t.Errorf("%d cards were fetched from a client that does not return, want 1", got)
+	}
+	if got := h.element.cache.running.Load(); got != 0 {
+		t.Errorf("the read holds %d places of the key directories, want none", got)
+	}
+	wantOutcome(t, h.process(t, signedEvidence()), StatusVerified, ReasonVerified)
+	lines := log.with("WARN ")
+	for i, want := range []string{
+		"The agent card at '" + cards[0] + "' could not be read because context deadline exceeded",
+		fmt.Sprintf("%d of the %[1]d agent cards in the registry at '%s'", len(cards), testRegistryURL),
+		"The agent card registry at '" + second + "' could not be read because an earlier fetch was still running.",
+	} {
+		if len(lines) <= i || !strings.Contains(lines[i], want) {
+			t.Fatalf("the warnings are %q, want number %d with %q", lines, i+1, want)
+		}
+	}
+	close(released)
+	if !h.element.registryFetcher.running.ends(context.Background(), 30*time.Second) {
+		t.Fatal("the client had not returned after 30 seconds")
+	}
+	if got := log.with(cards[0]); len(got) != 1 {
+		t.Errorf("the lines of the card are %q, want the one before the client returned", got)
+	}
+}
+
+// A client that returns a little after the limit of a fetch leaves the read
+// going, and what it returned is left out.
+func TestTheReadGoesOnWhereTheClientReturnsLate(t *testing.T) {
+	const late, next = "https://late.test/card", "https://next.test/card"
+	const lateKeys, nextKeys = "https://late.test/keys", "https://next.test/keys"
+	transport := newFakeTransport().with(testRegistryURL, registry(late, next)).
+		with(late, cardFor(late, lateKeys)).with(next, cardFor(next, nextKeys))
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(testRegistryURL).SetFetchTimeout(2 * time.Second).
+			SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == late {
+					<-r.Context().Done()
+					time.Sleep(50 * time.Millisecond)
+					r = r.WithContext(context.Background())
+				}
+				return transport.RoundTrip(r)
+			})})
+	})
+	cards := readCards(h.element)
+	if cards[lateKeys] != nil {
+		t.Error("the card that came after its limit was used")
+	}
+	if cards[nextKeys] == nil {
+		t.Error("the card after it was not read")
+	}
+}
+
+// Closing the Element ends the wait for a client that has not returned.
+func TestClosingEndsTheWaitForTheClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	running := &runningCount{returned: make(chan struct{}, 1)}
+	running.Add(1)
+	cancel()
+	start := time.Now()
+	if running.ends(ctx, 30*time.Second) {
+		t.Error("the client is given as returned")
+	}
+	if took := time.Since(start); took >= 30*time.Second {
+		t.Errorf("the wait took %v after the close, want none", took)
 	}
 }
