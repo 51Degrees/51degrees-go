@@ -142,7 +142,7 @@ func TestAComponentListedTwiceGivesNoBase(t *testing.T) {
 	}
 }
 
-func TestADefaultPortIsRemovedFromTheAuthority(t *testing.T) {
+func TestADefaultOrEmptyPortIsRemovedFromTheAuthority(t *testing.T) {
 	for _, c := range [][3]string{
 		{"Example.COM:443", "https", "example.com"},
 		{"example.com:80", "http", "example.com"},
@@ -150,6 +150,10 @@ func TestADefaultPortIsRemovedFromTheAuthority(t *testing.T) {
 		{"example.com:80", "https", "example.com:80"},
 		{"[2001:db8::1]:443", "", "[2001:db8::1]"},
 		{"[2001:db8::1]", "", "[2001:db8::1]"},
+		{"example.com:", "https", "example.com"},
+		{"example.com:", "http", "example.com"},
+		{"[::1]:", "https", "[::1]"},
+		{"[::1]:", "http", "[::1]"},
 	} {
 		if got, _ := buildAuthority(c[0], c[1]); got != c[2] {
 			t.Errorf("%s over %s is %s, want %s", c[0], c[1], got, c[2])

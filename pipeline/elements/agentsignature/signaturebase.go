@@ -170,9 +170,11 @@ func trimFieldSpace(value string) string { return strings.Trim(value, " \t") }
 
 // buildAuthority gives the @authority value RFC 9421 section 2.2.3
 // describes, being the host lowercased, with the port removed where it is
-// the default one for the scheme. A host in square brackets keeps them, and
-// only a port after the closing bracket is removed.
+// empty or the default one for the scheme. A host in square brackets keeps
+// them, and only a port after the closing bracket is removed.
 // See https://www.rfc-editor.org/rfc/rfc9421.html#section-2.2.3
+// and https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3
+// and https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.3
 func buildAuthority(host, scheme string) (string, bool) {
 	authority := lowerASCII(trimFieldSpace(host))
 	// A value that starts with a colon has no host before the port.
@@ -187,9 +189,10 @@ func buildAuthority(host, scheme string) (string, bool) {
 	if from < 0 {
 		from = 0
 	}
-	if i := strings.IndexByte(authority[from:], ':'); i >= 0 &&
-		authority[from+i:] == defaultPort {
-		authority = authority[:from+i]
+	if i := strings.IndexByte(authority[from:], ':'); i >= 0 {
+		if port := authority[from+i:]; port == ":" || port == defaultPort {
+			authority = authority[:from+i]
+		}
 	}
 	return authority, true
 }
