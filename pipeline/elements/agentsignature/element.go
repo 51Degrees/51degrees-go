@@ -31,7 +31,6 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -780,17 +779,18 @@ func (e *Element) loadCards(read *registryRead) {
 		return ended == ""
 	}
 	tried := map[string]struct{}{}
-	wasTried := func(cardURL string) bool {
-		_, found := tried[cardURL]
-		tried[cardURL] = struct{}{}
-		return found
-	}
 	for _, registry := range e.settings.registries {
 		if !goesOn() {
 			e.registryFetcher.logRegistry(registry, ended)
 			continue
 		}
-		listed := slices.DeleteFunc(e.readRegistry(ctx, registry), wasTried)
+		var listed []string
+		for _, cardURL := range e.readRegistry(ctx, registry) {
+			if _, found := tried[cardURL]; !found {
+				tried[cardURL] = struct{}{}
+				listed = append(listed, cardURL)
+			}
+		}
 		notRead := len(listed)
 		early := false
 		for _, cardURL := range listed {

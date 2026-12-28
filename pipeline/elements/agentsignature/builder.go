@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -208,9 +209,9 @@ func (b *Builder) SetMaxLifetime(lifetime time.Duration) *Builder {
 // read. Of two cards that name the same keys, the first one read is used. The
 // read ends one hour after it started, and where a client given to
 // SetHTTPClient does not stop at the time limit of a fetch. Only the card
-// Properties are affected.
+// Properties are affected. An address that was added before is not added again.
 func (b *Builder) SetRegistry(registryURL string) *Builder {
-	if registryURL != "" {
+	if registryURL != "" && !slices.Contains(b.settings.registries, registryURL) {
 		b.settings.registries = append(b.settings.registries, registryURL)
 	}
 	return b

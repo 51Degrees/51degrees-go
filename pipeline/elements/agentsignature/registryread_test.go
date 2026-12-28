@@ -1,3 +1,25 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
 package agentsignature
 
 import (
@@ -289,15 +311,22 @@ func TestTheWaitForTheClientEndsAsItReturns(t *testing.T) {
 	running.Add(2)
 	ended := make(chan bool, 1)
 	go func() { ended <- running.ends(context.Background(), 30*time.Second) }()
+	running.Add(-1)
+	// The channel has no room, so a send to it goes on only where the wait
+	// takes from it. The second send goes on only where the wait goes on after
+	// the first, as a request is still with the client.
 	for range 2 {
-		running.Add(-1)
-		// The channel has no room, so a send to it goes on only where the wait
-		// takes from it.
 		select {
 		case running.returned <- struct{}{}:
-		case got := <-ended:
-			ended <- got
+		case <-ended:
+			t.Fatal("the wait ended while the client still had a request")
 		}
+	}
+	running.Add(-1)
+	select {
+	case running.returned <- struct{}{}:
+	case got := <-ended:
+		ended <- got
 	}
 	if !<-ended {
 		t.Error("the client is given as not returned")
@@ -562,5 +591,20 @@ func TestClosingTheElementBetweenTwoFetchesEndsTheRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A registry that is added twice is read once.
+func TestARegistryAddedTwiceIsReadOnce(t *testing.T) {
+	transport := newFakeTransport().with(testRegistryURL, registry("https://good.test/card")).
+		with("https://good.test/card", cardFor("https://good.test/card", "https://good.test/keys"))
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(testRegistryURL).SetRegistry(testRegistryURL)
+	})
+	if readCards(h.element)["https://good.test/keys"] == nil {
+		t.Error("the card was not read")
+	}
+	if got := transport.count(testRegistryURL); got != 1 {
+		t.Errorf("the registry was fetched %d times, want once", got)
 	}
 }
