@@ -28,6 +28,7 @@
 package onpremise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -84,6 +85,11 @@ type Engine struct {
 	// file ends at once rather than holding up Stop.
 	stopping atomic.Bool
 
+	// checks is done once Stop begins, which ends the request of a check that
+	// CheckForUpdate made. endChecks ends it.
+	checks    context.Context
+	endChecks context.CancelFunc
+
 	// kinds holds, by lower case name, how ProcessData gives each Property
 	// that is not text, once ProcessData has read them.
 	kinds atomic.Pointer[map[string]propertyKind]
@@ -135,6 +141,8 @@ func New(opts ...EngineOptions) (*Engine, error) {
 		reloadFileEvents:  make(chan struct{}),
 		managerProperties: "",
 	}
+
+	engine.checks, engine.endChecks = context.WithCancel(context.Background())
 
 	fileUpdater.SetEngineName(engineTypeName)
 	fileUpdater.SetPublishedDateFunc(engine.publishedDate)
@@ -280,7 +288,9 @@ var errStopped = errors.New("the engine has stopped, so it has no data to refres
 // each reload runs on its own. When the file cannot be used it returns the
 // error, after the tries a watched file gets, and the Engine goes on with the
 // data it had. The caller gets the error, so it is not logged, and nothing is
-// reported to the update callbacks, which hear the checks for an update.
+// reported to the update callbacks, which hear the checks for an update. The
+// file is loaded whatever its published date, so this is also the way to load
+// an older data file, or another product's of the same date.
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md?plain=1#L36-L41
 func (e *Engine) RefreshData() error {
 	_, err := e.reload()
@@ -302,6 +312,9 @@ func (e *Engine) Stop() {
 // stop frees the engine's resources, once, for Stop.
 func (e *Engine) stop() {
 	e.stopping.Store(true)
+	if e.endChecks != nil {
+		e.endChecks()
+	}
 	num := 0
 	if e.IsAutoUpdateEnabled() && e.IsFilePullerStarted() {
 		num++ // file puller is enabled and started
@@ -481,7 +494,7 @@ func (e *Engine) reportCheck(status common_go.UpdateStatus) {
 // says whether the file was modified after the one last loaded. A file that
 // cannot be read counts as newer, so the load is tried and its failure
 // reported.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
 func (e *Engine) dataFileIsNewer() bool {
 	if newer, known := e.PublishedAfterLoaded(e.GetDataFile()); known {
 		return newer
@@ -545,21 +558,28 @@ func (e *Engine) validateAndAppendUrlParams() error {
 // an update then names no product.
 // See https://github.com/51Degrees/specifications/blob/1651a6449e746bc33260e43c2d15610710f15375/pipeline-specification/features/data-updates.md#configured-product
 func (e *Engine) appendProduct() error {
-	if e.product == "" {
-		return nil
-	}
-	urlParsed, err := url.Parse(e.GetDataFileUrl())
+	dataFileUrl, err := withProduct(e.GetDataFileUrl(), e.product)
 	if err != nil {
-		return fmt.Errorf("failed to parse data file url: %w", err)
+		return err
+	}
+	e.SetDataFileUrl(dataFileUrl)
+	return nil
+}
+
+// withProduct returns dataFileUrl with product added as appendProduct says.
+func withProduct(dataFileUrl, product string) (string, error) {
+	if product == "" {
+		return dataFileUrl, nil
+	}
+	urlParsed, err := url.Parse(dataFileUrl)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse data file url: %w", err)
 	}
 	if namesProduct(urlParsed.RawQuery) {
-		return nil
+		return dataFileUrl, nil
 	}
-	urlParsed.RawQuery = queryWithProduct(urlParsed.RawQuery, e.product)
-
-	e.SetDataFileUrl(urlParsed.String())
-
-	return nil
+	urlParsed.RawQuery = queryWithProduct(urlParsed.RawQuery, product)
+	return urlParsed.String(), nil
 }
 
 // isDefaultDataFileUrl checks if the engine's data file URL matches the predefined default data file URL.
@@ -753,17 +773,25 @@ func (e *Engine) GetHttpHeaderKeys() []dd.EvidenceKey {
 
 // appendLicenceKey updates the data file URL by appending a license key to its query parameters and returns an error if it fails.
 func (e *Engine) appendLicenceKey() error {
-	urlParsed, err := url.Parse(e.GetDataFileUrl())
+	dataFileUrl, err := withLicenseKey(e.GetDataFileUrl(), e.licenseKey)
 	if err != nil {
 		return err
 	}
-	query := urlParsed.Query()
-	query.Set("LicenseKeys", e.licenseKey)
-	urlParsed.RawQuery = query.Encode()
-
-	e.SetDataFileUrl(urlParsed.String())
-
+	e.SetDataFileUrl(dataFileUrl)
 	return nil
+}
+
+// withLicenseKey returns dataFileUrl with licenseKey as its LicenseKeys
+// parameter.
+func withLicenseKey(dataFileUrl, licenseKey string) (string, error) {
+	urlParsed, err := url.Parse(dataFileUrl)
+	if err != nil {
+		return "", err
+	}
+	query := urlParsed.Query()
+	query.Set("LicenseKeys", licenseKey)
+	urlParsed.RawQuery = query.Encode()
+	return urlParsed.String(), nil
 }
 
 // hasSomeDistributorParams checks if the engine contains distributor-related parameters such as licenseKey or product.

@@ -36,12 +36,12 @@ func TestGetPublishedDateFromFile(t *testing.T) {
 	manager := NewResourceManager()
 	defer manager.Free()
 	config := NewConfigHash(Balanced)
-	if err := InitManagerFromFile(manager, *config, "", testDataFilePath); err != nil {
+	if err := InitManagerFromFile(manager, *config, "", testDataFilePath(t)); err != nil {
 		t.Fatal(err)
 	}
 	want := GetPublishedDate(manager)
 
-	got, err := GetPublishedDateFromFile(testDataFilePath)
+	got, err := GetPublishedDateFromFile(testDataFilePath(t))
 
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestGetPublishedDateFromFile(t *testing.T) {
 // A file that is missing, not a data file or of another version gives an
 // error and the zero time.
 func TestGetPublishedDateFromFileRefusesAFileItCannotRead(t *testing.T) {
-	good, err := os.ReadFile(testDataFilePath)
+	good, err := os.ReadFile(testDataFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ package dataupdate
 // These tests follow the rule that a watched or downloaded data file is
 // loaded only when the published date in its header is later than that of the
 // data the Engine has loaded.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
 
 import (
 	"net/http"
@@ -219,5 +219,36 @@ func TestADownloadedFileNotPublishedLaterIsNotLoaded(t *testing.T) {
 				t.Errorf("the download left %v", left)
 			}
 		})
+	}
+}
+
+// A downloaded file whose header cannot be read does not replace the data
+// file. The check has failed, and the Engine keeps the data it has.
+func TestADownloadedFileWhoseHeaderCannotBeReadIsNotLoaded(t *testing.T) {
+	path := writeFile(t, dated(loadedDate))
+	eng := newDatedEngine()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("Bad data"))
+	}))
+	defer srv.Close()
+	svc, got := registerDated(t, eng, Config{DataFilePath: path, DataUpdateURL: srv.URL})
+
+	err := svc.CheckForUpdate("a")
+
+	want := "An error occurred when reading the header of a new data file for engine 'Eng' after 10 tries."
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("CheckForUpdate gave %v, want an error starting %q", err, want)
+	}
+	if report := waitForReport(t, got); report.Status != StatusUnknownError {
+		t.Errorf("the check was reported as %q, want %q", report.Status, StatusUnknownError)
+	}
+	if kept, err := os.ReadFile(path); err != nil || string(kept) != dated(loadedDate) {
+		t.Errorf("the data file holds %q (error %v), want it as it was", kept, err)
+	}
+	if eng.refreshes() != 0 {
+		t.Error("the Engine was refreshed")
+	}
+	if left, _ := filepath.Glob(path + ".tmp-*"); len(left) != 0 {
+		t.Errorf("the download was left in %v", left)
 	}
 }

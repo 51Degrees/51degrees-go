@@ -41,6 +41,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -63,14 +64,16 @@ type Refreshable interface {
 }
 
 // PublishedDateReader is implemented by an Engine that can read the date a
-// data file was published from its header, without loading the file, as each
-// on-premise Engine can. With it and Config.PublishedDate, a watched or
-// downloaded data file is loaded only when it was published after the data
-// the Engine has loaded, and otherwise the check is reported as not needed.
-// Without them, or when a date cannot be read, a watched file is loaded when
-// its modification time is newer and a downloaded file is loaded. A download
-// held in memory, with no DataFilePath, is loaded as it was.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
+// data file was published from its header, without loading the file. With it
+// and Config.PublishedDate, a watched or downloaded data file is loaded only
+// when it was published after the data the Engine has loaded, and otherwise
+// the check is reported as not needed. A downloaded file whose header gives an
+// error does not replace the data file, and the check fails with
+// StatusUnknownError. Without them, or when the date of a watched file cannot
+// be read, a watched file is loaded when its modification time is newer and a
+// downloaded file is loaded. A download held in memory, with no DataFilePath,
+// is loaded as it was.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
 type PublishedDateReader interface {
 	// PublishedDateFromFile returns the published date in the header of the
 	// data file at path, or an error when it cannot be read.
@@ -100,9 +103,8 @@ type Config struct {
 	// UseIfModifiedSince controls whether the update request sends an
 	// If-Modified-Since header so an unchanged file returns 304 rather than
 	// being re-downloaded. The date is the publication date from PublishedDate,
-	// then the Last-Modified the server last reported, and only then the
-	// operational file's modification time. Disable it for a server that
-	// mishandles conditional requests.
+	// and the header is not sent when PublishedDate is not set or gives no
+	// date. Disable it for a server that mishandles conditional requests.
 	UseIfModifiedSince bool
 	// PublishedDate, if set, returns the publication date of the data the
 	// Engine has loaded, or the zero time when the data has none.
@@ -274,10 +276,6 @@ type registration struct {
 	stop       chan struct{}
 	wg         sync.WaitGroup
 
-	// lastModified is the server's Last-Modified for the current data; used for
-	// the next conditional request. Accessed only under updateMu (httpUpdate).
-	lastModified time.Time
-
 	// loadedFileTime is the modification time of the data file the Engine
 	// holds, taken at Register and at each refresh from the file. A watched
 	// or programmatically checked file has to be newer than it to be loaded.
@@ -414,10 +412,12 @@ func (s *Service) OnUpdate(identifier string, fn func()) {
 	})
 }
 
-// CheckForUpdate triggers an immediate update for the named data source. If HTTP
-// polling is configured it polls the remote server. Otherwise it refreshes from
-// the configured file when that is newer than the file the Engine holds, and
-// reports the check as not needed when it is not. The check is reported to the
+// CheckForUpdate triggers an immediate update for the named data source. Where
+// Config.DataUpdateURL is set it asks that URL, whether or not
+// AutomaticUpdatesEnabled is on, and does not look at the configured file. The
+// 51Degrees Distributor's URL with no license key counts as not set. Without a
+// URL it refreshes from the configured file when that is newer than the file
+// the Engine holds, and reports the check as not needed when it is not. The check is reported to the
 // callbacks and its error is passed to the caller rather than logged. A data
 // source the service has no configuration for gives a NoConfigurationError and
 // is reported to no callback.
@@ -433,7 +433,7 @@ func (s *Service) CheckForUpdate(identifier string) error {
 	}
 	status := StatusSuccess
 	var err error
-	if reg.cfg.DataUpdateURL != "" {
+	if reg.hasUpdateURL() {
 		status, err = reg.httpUpdate()
 	} else if loaded, _, refreshErr := reg.refreshFromNewerFile(); refreshErr != nil {
 		status, err = StatusRefreshFailed, refreshErr
@@ -813,10 +813,7 @@ func (r *registration) httpUpdate() (Status, error) {
 	r.updateMu.Lock()
 	defer r.updateMu.Unlock()
 
-	target := r.cfg.DataUpdateURL
-	if r.cfg.URLFormatter != nil {
-		target = r.cfg.URLFormatter(r.cfg)
-	}
+	target := r.updateURL()
 	// url names the request in log entries and errors, with each license key
 	// in it masked.
 	keys := core.LicenseKeysInURL(target)
@@ -829,10 +826,7 @@ func (r *registration) httpUpdate() (Status, error) {
 		return StatusHTTPSError, core.MaskLicenseKeysInError(err, keys)
 	}
 	// When enabled, send If-Modified-Since so a server that honors it returns
-	// 304 instead of re-sending an unchanged file. Prefer the Last-Modified the
-	// server previously reported (persisted below) over the operational file's
-	// modification time, which after an atomic rename is the download time and
-	// so could be at or after data that is actually newer.
+	// 304 instead of re-sending an unchanged file.
 	if r.cfg.UseIfModifiedSince {
 		if since, ok := r.conditionalSince(); ok {
 			req.Header.Set("If-Modified-Since", since.UTC().Format(http.TimeFormat))
@@ -895,7 +889,12 @@ func (r *registration) httpUpdate() (Status, error) {
 		}
 		// The published date in the header decides whether the download is
 		// loaded, because a file's times do not say how old its data is.
-		if newer, known := r.publishedAfterLoaded(tmpName); known && !newer {
+		wanted, err := r.wantsDownload(tmpName)
+		if err != nil {
+			os.Remove(tmpName)
+			return StatusUnknownError, err
+		}
+		if !wanted {
 			os.Remove(tmpName)
 			r.svc.logger.Info(fmt.Sprintf("The data downloaded from '%s' for Engine '%s' was not "+
 				"published after the data loaded, so it is not loaded", url, r.engineName))
@@ -911,31 +910,66 @@ func (r *registration) httpUpdate() (Status, error) {
 		return StatusRefreshFailed, err
 	}
 
-	// Persist the server's Last-Modified so the next conditional request is
-	// based on the data's real timestamp rather than the local file's mtime.
-	if lm := resp.Header.Get("Last-Modified"); lm != "" {
-		if t, perr := http.ParseTime(lm); perr == nil {
-			r.lastModified = t
-		}
-	}
 	r.svc.logger.Info(fmt.Sprintf("Downloaded new data from '%s' for Engine '%s'", url, r.engineName))
 	return StatusSuccess, nil
 }
 
-// conditionalSince returns the timestamp to use for If-Modified-Since: the
-// publication date of the loaded data if it has one, then the server's last
-// reported Last-Modified if known, and only then the operational file's
-// modification time.
+// distributorHost is the host of the 51Degrees Distributor.
+const distributorHost = "distributor.51degrees.com"
+
+// updateURL is the URL an update is requested from, as URLFormatter gives it
+// where that is set.
+func (r *registration) updateURL() string {
+	if r.cfg.URLFormatter != nil {
+		return r.cfg.URLFormatter(r.cfg)
+	}
+	return r.cfg.DataUpdateURL
+}
+
+// hasUpdateURL says whether a check that an application asks for requests a
+// URL. The Distributor answers only requests with a license key, so its URL
+// without one counts as none.
+func (r *registration) hasUpdateURL() bool {
+	if r.cfg.DataUpdateURL == "" {
+		return false
+	}
+	target := r.updateURL()
+	parsed, err := url.Parse(target)
+	return err != nil || !strings.EqualFold(parsed.Hostname(), distributorHost) ||
+		len(core.LicenseKeysInURL(target)) > 0
+}
+
+// conditionalSince returns the date to use for If-Modified-Since, which is the
+// published date of the loaded data, and false when that is not known.
 func (r *registration) conditionalSince() (time.Time, bool) {
-	if r.cfg.PublishedDate != nil {
-		if published := r.cfg.PublishedDate(); validDate(published) {
-			return published, true
+	if r.cfg.PublishedDate == nil {
+		return time.Time{}, false
+	}
+	published := r.cfg.PublishedDate()
+	return published, validDate(published)
+}
+
+// wantsDownload says whether the file downloaded to path is to replace the
+// data file. A file whose header gives a published date replaces it when that
+// date is later than that of the loaded data, or the loaded data has none. The
+// result is false with an error when the header cannot be read after the tries
+// a load gets, and true when the Engine is not a PublishedDateReader.
+func (r *registration) wantsDownload(path string) (bool, error) {
+	reader, ok := r.engine.(PublishedDateReader)
+	if !ok {
+		return true, nil
+	}
+	published, err := reader.PublishedDateFromFile(path)
+	for tries := 1; err != nil; tries++ {
+		if tries == refreshTries {
+			return false, &CheckError{fmt.Sprintf("An error occurred when reading the header of a new "+
+				"data file for engine '%s' after %d tries.", r.engineName, refreshTries), err}
 		}
+		time.Sleep(refreshRetryWaitMilliseconds * time.Millisecond)
+		published, err = reader.PublishedDateFromFile(path)
 	}
-	if !r.lastModified.IsZero() {
-		return r.lastModified, true
-	}
-	return r.currentDataTime()
+	loaded, known := r.conditionalSince()
+	return !known || !validDate(published) || published.After(loaded), nil
 }
 
 // refreshFromBytes reloads the Engine from an in-memory buffer, serialized by

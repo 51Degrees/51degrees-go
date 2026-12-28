@@ -79,6 +79,10 @@ type fileUpdater struct {
 	fileWatcher fileWatcher
 	logger      *LogWrapper
 
+	// pullMu makes each pull run on its own, whether update polling, the
+	// update on start-up, or an application asked for it.
+	pullMu sync.Mutex
+
 	// callbackMu guards onUpdateComplete, as a callback can be registered
 	// while a check reports.
 	callbackMu       sync.Mutex
@@ -172,8 +176,7 @@ func (e *FileUpdater) SetEngineName(engineName string) {
 
 // SetPublishedDateFunc sets the function that returns the publication date of
 // the data file the engine has loaded. The date is sent as If-Modified-Since,
-// and the file system modification time is used only when the function is
-// not set or returns no date.
+// and the header is not sent when the function is not set or returns no date.
 func (e *FileUpdater) SetPublishedDateFunc(publishedDate func() time.Time) {
 	e.publishedDate = publishedDate
 }
@@ -181,8 +184,9 @@ func (e *FileUpdater) SetPublishedDateFunc(publishedDate func() time.Time) {
 // SetFilePublishedDateFunc sets the function that reads the published date
 // from the header of the data file at a path, without loading the file. With
 // it and the function SetPublishedDateFunc sets, a downloaded data file is
-// loaded only when it was published after the data the engine has loaded.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
+// loaded only when it was published after the data the engine has loaded, and
+// a downloaded file whose header gives an error does not replace the data file.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
 func (e *FileUpdater) SetFilePublishedDateFunc(filePublishedDate func(path string) (time.Time, error)) {
 	e.filePublishedDate = filePublishedDate
 }

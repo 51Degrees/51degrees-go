@@ -22,9 +22,13 @@
 
 /**
 @example onpremise/reload_from_file/reload_from_file.go
-This example shows the onpremise Engine's file watcher, which reloads the
-data file when it changes on disk, while other goroutines perform device
-detections.
+This example shows the onpremise Engine loading its data file again with
+RefreshData, as an application does after it has replaced the file, while other
+goroutines perform device detections.
+
+RefreshData loads the file whatever its published date. The file watcher and
+CheckForUpdate load a file put in place only when it was published after the
+data in use.
 
 This example is available in full on [GitHub](https://github.com/51Degrees/51degrees-go/tree/main/examples/device-detection/onpremise/reload_from_file).
 
@@ -47,8 +51,8 @@ import (
 	dd_example "github.com/51Degrees/51degrees-go/examples/device-detection/dd"
 
 	"github.com/51Degrees/51degrees-go/device-detection/v4/dd"
-	"github.com/51Degrees/51degrees-go/examples/device-detection/onpremise/common"
 	"github.com/51Degrees/51degrees-go/device-detection/v4/onpremise"
+	"github.com/51Degrees/51degrees-go/examples/device-detection/onpremise/common"
 	"gopkg.in/yaml.v3"
 )
 
@@ -185,7 +189,7 @@ func performDetectionIterations(
 
 func runReloadFromFileSub(
 	engine *onpremise.Engine,
-	evidenceFilePath string, dataFilePath string) string {
+	evidenceFilePath string) string {
 	reloads := 0
 	reloadFails := 0
 	// Create a wait group for iteration function
@@ -202,9 +206,7 @@ func runReloadFromFileSub(
 
 	// Perform reload from file until all Evidence Records have been processed
 	for rep.evidenceProcessed < rep.evidenceCount {
-		currentTime := time.Now().Local()
-		err := os.Chtimes(dataFilePath, currentTime, currentTime)
-		if err != nil {
+		if err := engine.RefreshData(); err != nil {
 			reloadFails++
 		} else {
 			reloads++
@@ -256,8 +258,9 @@ func main() {
 				onpremise.WithDataFile(params.DataFile),
 				// Enable automatic updates.
 				onpremise.WithAutoUpdate(false),
-				// File System Watcher is by default enabled
-				onpremise.WithFileWatch(true),
+				// The example loads the data file again itself, so it does
+				// not need the file watcher, which is on by default
+				onpremise.WithFileWatch(false),
 			)
 
 			if err != nil {
@@ -271,8 +274,7 @@ func main() {
 			// The evidence file is found as offline processing finds it, so
 			// a fresh clone with no settings downloads it.
 			runReloadFromFileSub(engine,
-				dd_example.GetFilePathByPath(params.EvidenceYaml),
-				params.DataFile)
+				dd_example.GetFilePathByPath(params.EvidenceYaml))
 
 			// Show the properties only the Enterprise data file has.
 			fmt.Print(showEnterprise(engine))

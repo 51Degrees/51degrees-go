@@ -200,34 +200,18 @@ func (e *FileUpdater) msUntilNextUpdate() (int, bool) {
 	return int(ms), true
 }
 
-// ifModifiedSince returns the date sent as If-Modified-Since. It is the publication date of the loaded data file,
-// or the file system modification time when the data file has no publication date. It returns nil when there is no
-// data file yet, and an error when the file cannot be read.
-func (e *FileUpdater) ifModifiedSince() (*time.Time, error) {
-	if e.publishedDate != nil {
-		if published := e.publishedDate(); validDate(published) {
-			published = published.UTC()
-			return &published, nil
-		}
+// ifModifiedSince returns the date sent as If-Modified-Since, which is the published date of the data the engine
+// has loaded. It returns nil when that date is not known, and the request then has no such header.
+func (e *FileUpdater) ifModifiedSince() *time.Time {
+	if e.publishedDate == nil {
+		return nil
 	}
-	if len(e.GetDataFile()) == 0 {
-		return nil, nil
+	published := e.publishedDate()
+	if !validDate(published) {
+		return nil
 	}
-	file, err := os.Stat(e.GetDataFile())
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	modTime := file.ModTime().UTC()
-	return &modTime, nil
-}
-
-// maskedDataFileUrl is the data file URL with its license keys masked, for log
-// messages.
-func (e *FileUpdater) maskedDataFileUrl() string {
-	return MaskLicenseKeysIn(e.GetDataFileUrl(), LicenseKeysInURL(e.GetDataFileUrl()))
+	published = published.UTC()
+	return &published
 }
 
 // productName is the name the Distributor gives the product of the data file the engine has loaded,
@@ -312,36 +296,138 @@ func (e *FileUpdater) pull(reloadFileEvents chan struct{}) (int, bool, error) {
 // pullWith does one pull as pull does, with its request ended when ctx is.
 // A pull that ctx ended is not logged as a failure.
 func (e *FileUpdater) pullWith(ctx context.Context, reloadFileEvents chan struct{}) (int, bool, error) {
+	e.pullMu.Lock()
+	defer e.pullMu.Unlock()
+	return e.pullFrom(ctx, e.dataFileUrl, reloadFileEvents, true)
+}
+
+// CheckURL makes one check for an update that an application asked for. It requests url, whatever the automatic
+// update settings are, and calls load once a newer data file has replaced the old one. It returns the status the
+// check ended with, for the engine to report, and the error of a check that failed, which is not logged because the
+// caller gets it. A check waits for a pull that is running, and ends when ctx does. It is for the engine, whose
+// CheckForUpdate an application calls.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md#programmatic-update
+func (e *FileUpdater) CheckURL(ctx context.Context, url string, load func() (UpdateStatus, error)) (UpdateStatus, error) {
+	e.pullMu.Lock()
+	defer e.pullMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return UpdateUnknownError, err
+	}
+	_, downloaded, err := e.pullFrom(ctx, url, nil, false)
+	if downloaded {
+		return load()
+	}
+	status := pullUpdateStatus(err)
+	if status == UpdateNotNeeded {
+		return status, nil
+	}
+	return status, err
+}
+
+// distributorHost is the host of the 51Degrees Distributor.
+const distributorHost = "distributor.51degrees.com"
+
+// IsDistributorURLWithoutKey says whether url is the 51Degrees Distributor's and holds no license key. The
+// Distributor answers only requests with a key, so a check an application asks for treats that as no URL.
+func IsDistributorURLWithoutKey(url string) bool {
+	parsed, err := neturl.Parse(url)
+	return err == nil && strings.EqualFold(parsed.Hostname(), distributorHost) &&
+		len(LicenseKeysInURL(url)) == 0
+}
+
+// CheckError is a failed check whose error goes to the caller. Its message is that of the specification's error
+// table, which includes the detail of the error it wraps.
+type CheckError struct {
+	// Message is the message of the error table.
+	Message string
+	// Err is the error that ended the check.
+	Err error
+}
+
+func (c *CheckError) Error() string { return c.Message }
+
+// Unwrap returns the error that ended the check.
+func (c *CheckError) Unwrap() error { return c.Err }
+
+// How often the header of a downloaded file is read, as a load of the data file is tried, because another process
+// can hold the file for a moment.
+const headerReadTries = 10
+
+// headerReadWait is the wait between those tries. It is a variable so that a test does not wait.
+var headerReadWait = 200 * time.Millisecond
+
+// wantsDownload says whether the file downloaded to path is to replace the data file. A file whose header gives a
+// published date replaces it when that date is later than that of the loaded data, or the loaded data has none. The
+// result is false with an error when the header cannot be read, and true when the engine has no way to read one.
+func (e *FileUpdater) wantsDownload(path string) (bool, error) {
+	if e.filePublishedDate == nil {
+		return true, nil
+	}
+	published, err := e.filePublishedDate(path)
+	for tries := 1; err != nil; tries++ {
+		if tries == headerReadTries {
+			return false, &headerError{err}
+		}
+		time.Sleep(headerReadWait)
+		published, err = e.filePublishedDate(path)
+	}
+	if !validDate(published) || e.publishedDate == nil {
+		return true, nil
+	}
+	loaded := e.publishedDate()
+	return !validDate(loaded) || published.After(loaded), nil
+}
+
+// headerError is a downloaded file whose header could not be read.
+type headerError struct{ err error }
+
+func (h *headerError) Error() string { return h.err.Error() }
+func (h *headerError) Unwrap() error { return h.err }
+
+// pullFrom does one pull from url. With logErrors a failure is logged, and otherwise the error returned has the
+// message that would have been logged. The caller holds pullMu.
+func (e *FileUpdater) pullFrom(ctx context.Context, url string, reloadFileEvents chan struct{},
+	logErrors bool) (int, bool, error) {
+	// failed gives the error of a failure the error table has a row for.
+	failed := func(message string, err error) error {
+		if logErrors {
+			e.logCheckError(message)
+			return err
+		}
+		return &CheckError{Message: message, Err: err}
+	}
 	e.logger.Infof("Checking for update")
 
 	// The download is written next to the data file, so without a data file
 	// path there is nowhere to put it.
 	if e.GetDataFile() == "" {
-		e.logCheckError(fmt.Sprintf("The data file '%s' is checking for updates but does not have a "+
-			"temporary file path configured.", e.engineLabel()))
-		return e.GetDataFilePullEveryMs(), false, ErrNoDataFileProvided
+		return e.GetDataFilePullEveryMs(), false, failed(fmt.Sprintf("The data file '%s' is checking for "+
+			"updates but does not have a temporary file path configured.", e.engineLabel()), ErrNoDataFileProvided)
 	}
 
-	lastModificationTimestamp, err := e.ifModifiedSince()
-	if err != nil {
-		e.logUnhandledError(fmt.Errorf("failed to get file info: %w", err))
-		return e.GetDataFilePullEveryMs(), false, err
-	}
+	since := e.ifModifiedSince()
 
-	e.logger.Infof("Checking for update from '%s' for Engine '%s'", e.maskedDataFileUrl(), e.engineLabel())
+	e.logger.Infof("Checking for update from '%s' for Engine '%s'",
+		MaskLicenseKeysIn(url, LicenseKeysInURL(url)), e.engineLabel())
 
 	// The download goes to a temp file next to the data file and is renamed over it, so the
 	// engine only ever sees the complete old file or the complete new one. The messages that
 	// follow name the URL whose response they report.
-	fileResponse, shown, err := doProductDataFileRequest(ctx, e.dataFileUrl, e.logger,
-		lastModificationTimestamp, e.GetDataFile(), e.productName, e.engineLabel())
+	fileResponse, shown, err := doProductDataFileRequest(ctx, url, e.logger,
+		since, e.GetDataFile(), e.productName, e.engineLabel())
 	if err != nil {
 		if ctx.Err() != nil {
 			return e.GetDataFilePullEveryMs(), false, err
 		}
 		if errors.Is(err, ErrFileNotModified) {
 			e.logger.Infof("No data newer than %s found at '%s' for Engine '%s'",
-				formatSince(lastModificationTimestamp), shown, e.engineLabel())
+				formatSince(since), shown, e.engineLabel())
+			return e.GetDataFilePullEveryMs(), false, err
+		}
+		if !logErrors {
+			if message, ok := e.pullErrorMessage(err, shown); ok {
+				err = failed(message, err)
+			}
 			return e.GetDataFilePullEveryMs(), false, err
 		}
 		e.logPullError(err, shown)
@@ -358,7 +444,14 @@ func (e *FileUpdater) pullWith(ctx context.Context, reloadFileEvents chan struct
 
 	// The published date in the header decides whether the download is
 	// loaded, because a file's times do not say how old its data is.
-	if newer, known := e.PublishedAfterLoaded(fileResponse.path); known && !newer {
+	wanted, err := e.wantsDownload(fileResponse.path)
+	if err != nil {
+		os.Remove(fileResponse.path)
+		return e.GetDataFilePullEveryMs(), false, failed(fmt.Sprintf("An error occurred when reading the "+
+			"header of a new data file for engine '%s' after %d tries. Error detail: %v",
+			e.engineLabel(), headerReadTries, err), err)
+	}
+	if !wanted {
 		os.Remove(fileResponse.path)
 		e.logger.Infof("The data downloaded from '%s' for Engine '%s' was not published after the data "+
 			"loaded, so it is not loaded", shown, e.engineLabel())
@@ -368,9 +461,8 @@ func (e *FileUpdater) pullWith(ctx context.Context, reloadFileEvents chan struct
 	err = os.Rename(fileResponse.path, e.GetDataFile())
 	if err != nil {
 		os.Remove(fileResponse.path)
-		e.logCheckError(fmt.Sprintf("An error occurred when copying a data file to replace the existing one "+
-			"at '%s'. Error detail: %v", e.GetDataFile(), err))
-		return e.GetDataFilePullEveryMs(), false, &renameError{err}
+		return e.GetDataFilePullEveryMs(), false, failed(fmt.Sprintf("An error occurred when copying a data "+
+			"file to replace the existing one at '%s'. Error detail: %v", e.GetDataFile(), err), &renameError{err})
 	}
 	e.logger.Printf("data file written successfully: %d bytes", fileResponse.size)
 
