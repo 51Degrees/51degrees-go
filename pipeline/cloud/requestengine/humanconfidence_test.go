@@ -440,7 +440,8 @@ func TestEachCaseNotRedeemedSaysWhy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRedeemer(t, tc.cs, tc.license, nil)
-			evidence := []string{HumanConfidenceEvidence, "sealed"}
+			// Not a word, because a reason has the sealed result left out.
+			evidence := []string{HumanConfidenceEvidence, "q1Z-9_xK.sealed"}
 			if tc.page {
 				evidence = append(evidence, PageEvidence, r.page().ID())
 			}

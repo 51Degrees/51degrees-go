@@ -129,14 +129,14 @@ func TestTheTextOfEveryOtherLineIsCleanedAndCut(t *testing.T) {
 		write                func(e *Element, text string)
 	}{
 		{"a shared secret", "level=WARN", "using key id '%s'.", func(e *Element, text string) {
-			e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, text)
+			e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, text, nil)
 		}},
 		{"a first Timeout", "level=WARN", "directory at '%s' had not been fetched", func(e *Element, text string) {
-			e.logDirectoryPending(text)
+			e.logDirectoryPending(text, nil)
 		}},
 		{"a later Timeout", "level=DEBUG", "directory at '%s' had not been fetched", func(e *Element, text string) {
-			e.logDirectoryPending(text)
-			e.logDirectoryPending(text)
+			e.logDirectoryPending(text, nil)
+			e.logDirectoryPending(text, nil)
 		}},
 		{"key times", "level=DEBUG", "directory at '%s' carried key times", func(e *Element, text string) {
 			e.fetcher.reportMilliseconds(text, &keyDirectory{inMilliseconds: true})
@@ -322,8 +322,8 @@ func TestTheOtherKeysWarnedOfAreForgottenAfterAnHour(t *testing.T) {
 		name  string
 		write func(e *Element, key string)
 	}{
-		{"shared secrets", func(e *Element, key string) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key) }},
-		{"first Timeouts", func(e *Element, key string) { e.logDirectoryPending(key) }},
+		{"shared secrets", func(e *Element, key string) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key, nil) }},
+		{"first Timeouts", func(e *Element, key string) { e.logDirectoryPending(key, nil) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, clock := clockHarness(t, newFakeTransport(), nil)
@@ -374,8 +374,8 @@ func TestASystemClockSetBackKeepsNoWarningBack(t *testing.T) {
 		{"failed fetches", func(e *Element) {
 			e.fetcher.fetch(context.Background(), "https://agent.test", AgentTypeDirectory)
 		}},
-		{"shared secrets", func(e *Element) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, "key") }},
-		{"first Timeouts", func(e *Element) { e.logDirectoryPending("https://agent.test") }},
+		{"shared secrets", func(e *Element) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, "key", nil) }},
+		{"first Timeouts", func(e *Element) { e.logDirectoryPending("https://agent.test", nil) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, clock := clockHarness(t, newFakeTransport(), nil)
@@ -445,13 +445,13 @@ func TestASharedSecretNotWarnedOfIsLoggedAtDebugLevel(t *testing.T) {
 		return n
 	}
 	for i := 0; i < maximumLoggedKeys; i++ {
-		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, fmt.Sprintf("key%d", i))
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, fmt.Sprintf("key%d", i), nil)
 	}
 	if warned, debug := count("WARN"), count("DEBUG"); warned != maximumLoggedKeys || debug != 0 {
 		t.Fatalf("the log has %d warnings and %d debug lines, want %d and none", warned, debug, maximumLoggedKeys)
 	}
 	for i, key := range []string{"key0", "another key"} {
-		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key)
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key, nil)
 		if warned, debug := count("WARN"), count("DEBUG"); warned != maximumLoggedKeys || debug != i+1 {
 			t.Errorf("the log has %d warnings and %d debug lines after %s, want %d and %d",
 				warned, debug, key, maximumLoggedKeys, i+1)
@@ -466,8 +466,8 @@ func TestTheKeysWarnedOfAreRememberedAsDigests(t *testing.T) {
 	long := "https://agent.test/" + strings.Repeat("a", 5000)
 	for _, key := range []string{long + "1", long + "2"} {
 		h.element.fetcher.fetch(context.Background(), key, AgentTypeDirectory)
-		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key)
-		h.element.logDirectoryPending(key)
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key, nil)
+		h.element.logDirectoryPending(key, nil)
 	}
 	for name, set := range map[string]warnedSet{
 		"failed fetches": h.element.failuresLogged,
@@ -551,7 +551,7 @@ func TestALoggerThatPanicsLeavesNoFetchUnfinished(t *testing.T) {
 			})
 			agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
 			lookup := func() *directoryEntry {
-				return h.element.cache.lookup(agent, time.Now().Add(time.Second))
+				return h.element.cache.lookup(agent, h.waitEnd())
 			}
 			h.element.cache.running.Add(c.running)
 			on.Store(true)
@@ -710,6 +710,90 @@ func (r refusingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	return r.fakeTransport.RoundTrip(request)
 }
 
+// fetchLimit ends the fetch timeout of a harness where the test chooses, and
+// not once the time has passed. The Element then sees its fetch timeout run
+// out. It keeps the end of the fetch timeout that each request came with, so
+// the test sees which fetch timeout that was.
+type fetchLimit struct {
+	context.Context
+	done    chan struct{}
+	end     func()
+	timeout time.Duration
+	started time.Time
+
+	mu       sync.Mutex
+	requests map[string]limitedRequest
+}
+
+// limitedRequest is when a request came, and the end of its fetch timeout,
+// which is the zero time where it had none.
+type limitedRequest struct{ came, end time.Time }
+
+func newFetchLimit() *fetchLimit {
+	done := make(chan struct{})
+	return &fetchLimit{Context: context.Background(), done: done,
+		end: sync.OnceFunc(func() { close(done) }), requests: map[string]limitedRequest{}}
+}
+
+func (l *fetchLimit) Done() <-chan struct{} { return l.done }
+
+func (l *fetchLimit) Err() error {
+	select {
+	case <-l.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// endedAt gives a client that ends the fetch timeout once the address is asked
+// for, or once its body is read where the client is stuck on that.
+func (l *fetchLimit) endedAt(address string, client http.RoundTripper) http.RoundTripper {
+	return transportFunc(func(r *http.Request) (*http.Response, error) {
+		end, _ := r.Context().Deadline()
+		l.mu.Lock()
+		l.requests[r.URL.String()] = limitedRequest{time.Now(), end}
+		l.mu.Unlock()
+		if r.URL.String() != address {
+			return client.RoundTrip(r)
+		}
+		if stuck, ok := client.(stuckTransport); !ok || !stuck.body {
+			l.end()
+		}
+		response, err := client.RoundTrip(r)
+		if err == nil {
+			if body, ok := response.Body.(*stuckBody); ok {
+				body.reached = l.end
+			}
+		}
+		return response, err
+	})
+}
+
+// start puts the limit on the fetches of the harness from here on.
+func (l *fetchLimit) start(h *harness) {
+	h.element.cache.stop = l
+	l.timeout, l.started = h.element.settings.fetchTimeout, time.Now()
+}
+
+// wantOneTimeout fails t unless the requests for the addresses, the first one
+// first, share one fetch timeout, and it started before the first of them.
+func (l *fetchLimit) wantOneTimeout(t *testing.T, addresses ...string) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	first := l.requests[addresses[0]]
+	if first.end.Before(l.started.Add(l.timeout)) || first.end.After(first.came.Add(l.timeout)) {
+		t.Errorf("the fetch timeout of %s ends at %v, want %v after its start, which was between %v and %v",
+			addresses[0], first.end, l.timeout, l.started, first.came)
+	}
+	for _, address := range addresses[1:] {
+		if got := l.requests[address].end; !got.Equal(first.end) {
+			t.Errorf("the fetch timeout of %s ends at %v, want %v, as for %s", address, got, first.end, addresses[0])
+		}
+	}
+}
+
 // A registry with a line of each kind. A card counts where it was read, where
 // its fetch was tried and failed, where its name has only addresses the Element
 // refuses, and where the time ran out before it. An address refused as it is
@@ -721,10 +805,12 @@ func TestTheCardsNotReadAreCountedByKindOfLine(t *testing.T) {
 	hold := make(chan struct{})
 	defer close(hold)
 	transport := newFakeTransport().with(failed, &fakeResponse{hold: hold})
-	h := registryHarness(t, refusingTransport{transport, refused}, transport, []string{
+	limit := newFetchLimit()
+	h := registryHarness(t, limit.endedAt(failed, refusingTransport{transport, refused}), transport, []string{
 		"# cards", "", good, "https://10.0.0.1/card", refused, failed, skipped}, []string{good})
-	h.element.settings.fetchTimeout = 500 * time.Millisecond
-	h.element.loadCards()
+	limit.start(h)
+	runToEnd(t, "the read of the registries", func() { h.element.loadCards() })
+	limit.wantOneTimeout(t, testRegistryURL, good, refused, failed)
 	for _, want := range []struct {
 		level, text string
 		lines       int
@@ -839,11 +925,16 @@ type stuckBody struct {
 	io.ReadCloser
 	mu       sync.Mutex
 	released chan struct{}
+	// reached is called once a Read waits, where it is set.
+	reached func()
 }
 
 func (s *stuckBody) Read(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reached != nil {
+		s.reached()
+	}
 	<-s.released
 	return s.ReadCloser.Read(p)
 }
@@ -876,15 +967,18 @@ func TestAClientThatIgnoresTheTimeLimitIsWarnedOfAtTheLimit(t *testing.T) {
 				with(keys, directoryResponse(testDirectory(""))).
 				with(card, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
 					body: testCard(card, keys)}), c.stuck, c.body, released}
+			limit := newFetchLimit()
 			h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
-				return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
-					SetFetchTimeout(100 * time.Millisecond)
+				return b.SetHTTPClient(&http.Client{Transport: limit.endedAt(c.stuck, client)}).
+					SetLogger(slog.New(log))
 			})
+			limit.start(h)
 			agent := &signatureAgent{keyURL: c.address, agentType: c.agentType}
-			entry := h.element.cache.lookup(agent, time.Now().Add(3*time.Second))
+			entry := h.element.cache.lookup(agent, h.waitEnd())
 			if entry == nil || entry.succeeded() {
 				t.Errorf("the lookup gave %v, want a failure at the time limit", entry)
 			}
+			limit.wantOneTimeout(t, c.address, c.stuck)
 			warned := func() {
 				t.Helper()
 				lines := log.with("WARN ")
@@ -910,7 +1004,7 @@ func TestAClientThatIgnoresTheTimeLimitIsWarnedOfAtTheLimit(t *testing.T) {
 			if got := len(log.with("")); got != before {
 				t.Errorf("the client's return wrote %d lines, want none", got-before)
 			}
-			if entry := h.element.cache.lookup(agent, time.Now()); entry == nil || entry.succeeded() {
+			if entry := h.element.cache.lookup(agent, testNow); entry == nil || entry.succeeded() {
 				t.Errorf("the lookup after the client returned gave %v, want the same failure", entry)
 			}
 		})
@@ -1044,27 +1138,22 @@ func TestARegistryCardWhoseClientIgnoresTheTimeLimitEndsTheRead(t *testing.T) {
 	client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
 		status: http.StatusOK, contentType: RegistryMediaType, body: card + "\nhttps://next.test/card"}),
 		card, false, released}
+	limit := newFetchLimit()
 	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
-		return b.SetHTTPClient(&http.Client{Transport: client}).SetLogger(slog.New(log)).
-			SetRegistry(testRegistryURL).SetFetchTimeout(100 * time.Millisecond)
+		return b.SetHTTPClient(&http.Client{Transport: limit.endedAt(card, client)}).
+			SetLogger(slog.New(log)).SetRegistry(testRegistryURL)
 	})
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		h.element.loadCards()
-	}()
-	select {
-	case <-ended:
-	case <-time.After(3 * time.Second):
-		t.Error("the registry was still being read after 3 seconds")
-	}
+	limit.start(h)
+	// The client is released only after the read, so a read that waits for the
+	// client never ends.
+	runToEnd(t, "the read of the registries", func() { h.element.loadCards() })
+	limit.wantOneTimeout(t, testRegistryURL, card)
 	lines := log.with("WARN ")
 	if len(lines) != 2 || !strings.Contains(lines[0], "'"+card+"' could not be read because context deadline exceeded") ||
 		!strings.Contains(lines[1], "2 of the 2 agent cards") {
 		t.Errorf("the warnings are %q, want one for the card and one for the registry", lines)
 	}
 	close(released)
-	<-ended
 	waitForFetches(t, h)
 	if got := log.with("WARN "); len(got) != len(lines) {
 		t.Errorf("the client's return wrote %q", got[len(lines):])
@@ -1077,7 +1166,7 @@ func TestAClientThatPanicsFailsTheFetch(t *testing.T) {
 		return b.SetHTTPClient(&http.Client{Transport: panickingTransport{}})
 	})
 	agent := &signatureAgent{keyURL: testDirectoryURL, agentType: AgentTypeDirectory}
-	entry := h.element.cache.lookup(agent, time.Now().Add(5*time.Second))
+	entry := h.element.cache.lookup(agent, h.waitEnd())
 	if entry == nil || entry.failure != "the HTTP client panicked with the client failed" {
 		t.Errorf("the lookup gave %v, want that the client panicked", entry)
 	}
@@ -1174,7 +1263,7 @@ func TestARegistryIsReadWhereTheClientFailsOnTheOneBefore(t *testing.T) {
 							return transport.RoundTrip(r)
 						})})
 				})
-				if h.element.registryCard(keys, time.Now().Add(5*time.Second)) == nil {
+				if h.element.registryCard(keys, h.waitEnd()) == nil {
 					t.Error("the card of the second registry was not read")
 				}
 				lines, want := log.with("WARN "), 1

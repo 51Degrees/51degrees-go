@@ -75,6 +75,39 @@ func TestEveryOptionCanBeSetFromAConfiguration(t *testing.T) {
 	}
 }
 
+// Without a setting, a request waits at most 350 milliseconds and a fetch takes
+// at most 5 seconds.
+func TestTheDefaultLimits(t *testing.T) {
+	e, err := NewBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if got := e.settings.waitBudget; got != 350*time.Millisecond {
+		t.Errorf("the wait budget is %v, want 350ms", got)
+	}
+	if got := e.settings.fetchTimeout; got != 5*time.Second {
+		t.Errorf("the fetch timeout is %v, want 5s", got)
+	}
+}
+
+// A Builder that NewBuilder didn't make has the machine's own clock and timer.
+func TestABuilderOfItsOwnHasAClock(t *testing.T) {
+	e, err := (&Builder{}).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	h := &harness{pipeline: p, element: e}
+	s := newSigner()
+	s.created = nil
+	wantOutcome(t, h.process(t, s.signRequest().evidence("header")), StatusInvalid, ReasonMissingParameter)
+}
+
 // A parameter the Element does not have, the HTTP client, and a period out
 // of range are refused.
 func TestAConfigurationIsChecked(t *testing.T) {

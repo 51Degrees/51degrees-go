@@ -150,6 +150,13 @@ var (
 )
 
 func newElement(s settings, logger *slog.Logger) *Element {
+	// A Builder that NewBuilder didn't make has neither of these.
+	if s.clock == nil {
+		s.clock = time.Now
+	}
+	if s.newTimer == nil {
+		s.newTimer = systemTimer
+	}
 	filterKeys := headerSource.keys()
 	if s.trustForwardedEvidence {
 		filterKeys = append(filterKeys, querySource.keys()...)
@@ -196,7 +203,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 			return e.rememberOnce(&e.failuresLogged, key)
 		},
 	}
-	e.cache = newDirectoryCache(e.fetcher, s.clock, s.cacheSize, cacheTimes{
+	e.cache = newDirectoryCache(e.fetcher, s.clock, s.newTimer, s.cacheSize, cacheTimes{
 		lifetime:         s.cacheLifetime,
 		negativeLifetime: s.negativeCacheLifetime,
 		waitBudget:       s.waitBudget,
@@ -380,8 +387,8 @@ func withoutPanic(call func()) {
 func (e *Element) Process(fd core.FlowData) error {
 	evidence := fd.Evidence()
 	src := e.findSource(evidence)
-	signature, hasSignature := evidenceText(evidence, src.signature)
-	input, hasInput := evidenceText(evidence, src.input)
+	signature, hasSignature := signatureText(evidence, src.signature)
+	input, hasInput := signatureText(evidence, src.input)
 	data := fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return newData() })
 	// Nearly every request has no signature at all, so that case is answered
 	// before anything is parsed, from values that never change.
@@ -389,7 +396,7 @@ func (e *Element) Process(fd core.FlowData) error {
 		applyAbsent(data)
 		return nil
 	}
-	result, webBotAuth := e.evaluate(evidence, src, signature, hasSignature, input, hasInput)
+	result, webBotAuth := e.evaluate(fd, evidence, src, signature, hasSignature, input, hasInput)
 	result.apply(data)
 	if webBotAuth {
 		setIsCrawler(fd)
@@ -422,14 +429,26 @@ func setIsCrawler(fd core.FlowData) {
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L124-L156
 func (e *Element) findSource(evidence core.Evidence) *source {
 	if e.settings.trustForwardedEvidence {
-		if _, ok := evidenceText(evidence, querySource.signature); ok {
+		if _, ok := signatureText(evidence, querySource.signature); ok {
 			return querySource
 		}
-		if _, ok := evidenceText(evidence, querySource.input); ok {
+		if _, ok := signatureText(evidence, querySource.input); ok {
 			return querySource
 		}
 	}
 	return headerSource
+}
+
+// signatureText gives the value of a signature header as text, and false
+// where it is absent. A value of nothing but spaces and tabs is absent too,
+// because a structured field with no members is not sent at all.
+// See https://www.rfc-editor.org/rfc/rfc9651#section-3.2
+func signatureText(evidence core.Evidence, key string) (string, bool) {
+	text, ok := evidenceText(evidence, key)
+	if !ok || strings.Trim(text, " \t") == "" {
+		return "", false
+	}
+	return text, true
 }
 
 // evidenceText gives an Evidence value as text, and false where it is absent.
@@ -449,7 +468,7 @@ func evidenceText(evidence core.Evidence, key string) (string, bool) {
 
 // evaluate decides the outcome of a request that carries at least one of the
 // two signature headers, and whether it carries a Web Bot Auth signature.
-func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader string,
+func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source, signatureHeader string,
 	hasSignature bool, inputHeader string, hasInput bool) (*outcome, bool) {
 	o := &outcome{missing: noValueNotSent}
 	if !hasSignature || !hasInput {
@@ -469,7 +488,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 	}
 	var agents []signatureAgent
-	if header, ok := evidenceText(evidence, src.agent); ok {
+	if header, ok := signatureText(evidence, src.agent); ok {
 		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
 			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
@@ -485,7 +504,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 	// header is written by the sender.
 	// The request waits for one wait budget in all, across every signature,
 	// directory and card, counted from here.
-	waitEnd := time.Now().Add(e.settings.waitBudget)
+	waitEnd := e.settings.clock().Add(e.settings.waitBudget)
 	var first *outcome
 	checked := 0
 	for i := range candidates {
@@ -497,7 +516,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		}
 		checked++
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
-		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt, waitEnd)
+		result := e.evaluateCandidate(fd, evidence, src, &candidates[i], agents, attempt, waitEnd)
 		if result.status == StatusVerified {
 			return e.withRegistryCard(result, waitEnd), webBotAuth
 		}
@@ -514,7 +533,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 // evaluateCandidate takes one signature through the checks, from its
 // parameters to the check against the key the agent publishes.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L337-L438
-func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
+func (e *Element) evaluateCandidate(fd core.FlowData, evidence core.Evidence, src *source,
 	c *signatureCandidate, agents []signatureAgent, o *outcome, waitEnd time.Time) *outcome {
 	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
 	// A list of covered components that names one identifier twice breaks
@@ -572,9 +591,10 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	case baseTooLarge:
 		return o.fail(StatusUnverified, ReasonBaseTooLarge, noValueNotSent)
 	}
+	agent.data = fd
 	entry := e.cache.lookup(agent, waitEnd)
 	if entry == nil {
-		e.logDirectoryPending(agent.keyURL)
+		e.logDirectoryPending(agent.keyURL, fd)
 		return o.fail(StatusTimeout, ReasonDirectoryPending, noValueNotSent)
 	}
 	if !entry.succeeded() {
@@ -599,7 +619,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	algorithm := resolveAlgorithm(key, c.algorithm)
 	o.algorithm = algorithm.name
 	if !algorithm.supported {
-		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID)
+		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID, fd)
 		return o.fail(StatusUnverified, ReasonUnsupportedAlgorithm, noValueNotSent)
 	}
 	if !verify(algorithm.name, key, []byte(base), c.signature) {
@@ -671,16 +691,16 @@ func (e *Element) registryCard(keyURL string, waitEnd time.Time) *agentCard {
 		return e.cards.cards[keyURL]
 	default:
 	}
-	left := time.Until(waitEnd)
+	left := waitEnd.Sub(e.settings.clock())
 	if left <= 0 {
 		return nil
 	}
-	timer := time.NewTimer(left)
-	defer timer.Stop()
+	fired, stopTimer := e.settings.newTimer(left)
+	defer stopTimer()
 	select {
 	case <-e.cards.done:
 		return e.cards.cards[keyURL]
-	case <-timer.C:
+	case <-fired:
 		return nil
 	}
 }
@@ -730,7 +750,7 @@ func (e *Element) loadCards() map[string]*agentCard {
 // which points at a misconfigured agent, at warning level once for each key in
 // warnedReset and at debug level after that. The key id is chosen by whoever
 // holds the directory, so the set remembered is bounded.
-func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
+func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string, fd core.FlowData) {
 	if algorithm != AlgorithmHMACSHA256 {
 		return
 	}
@@ -741,7 +761,7 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 	}
 	if e.Logger().Enabled(context.Background(), level) {
 		e.Logger().Log(context.Background(), level, fmt.Sprintf(logSharedSecretAlgorithm,
-			algorithm, loggable(keyID)))
+			algorithm, loggable(core.ErrorLogText(keyID, fd))))
 	}
 }
 
@@ -749,7 +769,7 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 // warnedReset at warning level, so a slow or unreachable directory shows in
 // production logs, and every later one at debug level, so a popular agent's
 // slow directory does not drown the log.
-func (e *Element) logDirectoryPending(keyURL string) {
+func (e *Element) logDirectoryPending(keyURL string, fd core.FlowData) {
 	level := slog.LevelDebug
 	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
 		e.rememberOnce(&e.pendingLogged, keyURL) {
@@ -757,7 +777,7 @@ func (e *Element) logDirectoryPending(keyURL string) {
 	}
 	if e.Logger().Enabled(context.Background(), level) {
 		e.Logger().Log(context.Background(), level, fmt.Sprintf(logDirectoryPending,
-			loggable(keyURL), e.settings.waitBudget.Milliseconds()))
+			loggable(core.ErrorLogText(keyURL, fd)), e.settings.waitBudget.Milliseconds()))
 	}
 }
 

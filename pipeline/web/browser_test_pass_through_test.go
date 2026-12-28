@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +68,8 @@ const (
 type recordingCloud struct {
 	mu    sync.Mutex
 	forms []url.Values
+	// down fails the request for the Evidence keys.
+	down atomic.Bool
 }
 
 func (c *recordingCloud) handler(t *testing.T) http.Handler {
@@ -75,6 +78,10 @@ func (c *recordingCloud) handler(t *testing.T) http.Handler {
 		io.WriteString(w, `{"Products":{}}`)
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
+		if c.down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		io.WriteString(w, passThroughEvidenceKeys)
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +129,14 @@ func (c *recordingCloud) sentAtLeast(want int) []url.Values {
 // Cloud Request Engine with a License Key, as a publisher's server does.
 func passThroughServer(t *testing.T, cloud *recordingCloud) *httptest.Server {
 	t.Helper()
+	srv, _ := passThroughServerAndEngine(t, cloud)
+	return srv
+}
+
+// passThroughServerAndEngine is passThroughServer, and gives the engine too,
+// which issues the pages that ask for Human Confidence.
+func passThroughServerAndEngine(t *testing.T, cloud *recordingCloud) (*httptest.Server, *requestengine.CloudRequestEngine) {
+	t.Helper()
 	cloudSrv := httptest.NewServer(cloud.handler(t))
 	t.Cleanup(cloudSrv.Close)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -145,7 +160,7 @@ func passThroughServer(t *testing.T, cloud *recordingCloud) *httptest.Server {
 	t.Cleanup(func() { p.Close() })
 	srv := httptest.NewServer(NewMiddleware(p).Handler(http.NotFoundHandler()))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, cre
 }
 
 func send(t *testing.T, srv *httptest.Server, req *http.Request) string {
