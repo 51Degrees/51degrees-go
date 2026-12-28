@@ -137,6 +137,14 @@ func (b *HumanConfidenceClientBuilder) SetTimeout(
 	return b
 }
 
+// String shows the endpoint.
+func (b HumanConfidenceClientBuilder) String() string {
+	return "HumanConfidence" + b.b.String()
+}
+
+// GoString shows the endpoint.
+func (b HumanConfidenceClientBuilder) GoString() string { return b.String() }
+
 // Build returns a HumanConfidenceClient, or an ErrInvalidArgument error
 // where no License Key is set.
 func (b *HumanConfidenceClientBuilder) Build() (*HumanConfidenceClient, error) {
@@ -150,6 +158,14 @@ func (b *HumanConfidenceClientBuilder) Build() (*HumanConfidenceClient, error) {
 	// the same endpoint, timeout and redirect rules as a 51Did Client.
 	return &HumanConfidenceClient{c: b.b.build()}, nil
 }
+
+// String shows the endpoint.
+func (h *HumanConfidenceClient) String() string {
+	return "HumanConfidence" + h.c.String()
+}
+
+// GoString shows the endpoint.
+func (h *HumanConfidenceClient) GoString() string { return h.String() }
 
 // Endpoint returns the cloud endpoint the request is built on.
 func (h *HumanConfidenceClient) Endpoint() string { return h.c.endpoint }
@@ -191,15 +207,14 @@ func (h *HumanConfidenceClient) Redeem(
 	}
 	switch status {
 	case http.StatusOK, http.StatusServiceUnavailable:
-		return humanConfidenceRedeemResultFrom(status, body), nil
+		return humanConfidenceRedeemResultFrom(
+			status, h.c.withoutSent(body, sealedResult, transaction)), nil
 	}
 	hidden := []string{sealedResult, transaction}
 	switch status {
 	case http.StatusBadRequest:
-		var parsed map[string]interface{}
-		_ = json.Unmarshal([]byte(body), &parsed)
 		return nil, h.c.failure(ErrInvalidArgument, status, body,
-			errorsText(parsed["errors"], body), hidden)
+			errorsText(body), hidden)
 	case http.StatusNotFound:
 		return nil, h.c.failure(ErrNotSupported, status, body, fmt.Sprintf(
 			"the remote server at '%s' does not offer %s",
@@ -237,7 +252,8 @@ type HumanConfidenceRedeemResult struct {
 // 200 or 503.
 func (r *HumanConfidenceRedeemResult) StatusCode() int { return r.statusCode }
 
-// Body returns the answer's body exactly as received.
+// Body returns the answer's body as received, except that the License Key is
+// hidden in it, and what the call sent is hidden in each null reason.
 func (r *HumanConfidenceRedeemResult) Body() string { return r.body }
 
 // Redemption returns what happened to the sealed result.

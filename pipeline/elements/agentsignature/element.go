@@ -396,7 +396,7 @@ func (e *Element) Process(fd core.FlowData) error {
 		applyAbsent(data)
 		return nil
 	}
-	result, webBotAuth := e.evaluate(evidence, src, signature, hasSignature, input, hasInput)
+	result, webBotAuth := e.evaluate(fd, evidence, src, signature, hasSignature, input, hasInput)
 	result.apply(data)
 	if webBotAuth {
 		setIsCrawler(fd)
@@ -468,7 +468,7 @@ func evidenceText(evidence core.Evidence, key string) (string, bool) {
 
 // evaluate decides the outcome of a request that carries at least one of the
 // two signature headers, and whether it carries a Web Bot Auth signature.
-func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader string,
+func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source, signatureHeader string,
 	hasSignature bool, inputHeader string, hasInput bool) (*outcome, bool) {
 	o := &outcome{missing: noValueNotSent}
 	if !hasSignature || !hasInput {
@@ -516,7 +516,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 		}
 		checked++
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
-		result := e.evaluateCandidate(evidence, src, &candidates[i], agents, attempt, waitEnd)
+		result := e.evaluateCandidate(fd, evidence, src, &candidates[i], agents, attempt, waitEnd)
 		if result.status == StatusVerified {
 			return e.withRegistryCard(result, waitEnd), webBotAuth
 		}
@@ -533,7 +533,7 @@ func (e *Element) evaluate(evidence core.Evidence, src *source, signatureHeader 
 // evaluateCandidate takes one signature through the checks, from its
 // parameters to the check against the key the agent publishes.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L337-L438
-func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
+func (e *Element) evaluateCandidate(fd core.FlowData, evidence core.Evidence, src *source,
 	c *signatureCandidate, agents []signatureAgent, o *outcome, waitEnd time.Time) *outcome {
 	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
 	// A list of covered components that names one identifier twice breaks
@@ -591,9 +591,10 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	case baseTooLarge:
 		return o.fail(StatusUnverified, ReasonBaseTooLarge, noValueNotSent)
 	}
+	agent.data = fd
 	entry := e.cache.lookup(agent, waitEnd)
 	if entry == nil {
-		e.logDirectoryPending(agent.keyURL)
+		e.logDirectoryPending(agent.keyURL, fd)
 		return o.fail(StatusTimeout, ReasonDirectoryPending, noValueNotSent)
 	}
 	if !entry.succeeded() {
@@ -618,7 +619,7 @@ func (e *Element) evaluateCandidate(evidence core.Evidence, src *source,
 	algorithm := resolveAlgorithm(key, c.algorithm)
 	o.algorithm = algorithm.name
 	if !algorithm.supported {
-		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID)
+		e.reportUnsupportedAlgorithm(algorithm.name, c.keyID, fd)
 		return o.fail(StatusUnverified, ReasonUnsupportedAlgorithm, noValueNotSent)
 	}
 	if !verify(algorithm.name, key, []byte(base), c.signature) {
@@ -749,7 +750,7 @@ func (e *Element) loadCards() map[string]*agentCard {
 // which points at a misconfigured agent, at warning level once for each key in
 // warnedReset and at debug level after that. The key id is chosen by whoever
 // holds the directory, so the set remembered is bounded.
-func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
+func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string, fd core.FlowData) {
 	if algorithm != AlgorithmHMACSHA256 {
 		return
 	}
@@ -760,7 +761,7 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 	}
 	if e.Logger().Enabled(context.Background(), level) {
 		e.Logger().Log(context.Background(), level, fmt.Sprintf(logSharedSecretAlgorithm,
-			algorithm, loggable(keyID)))
+			algorithm, loggable(core.ErrorLogText(keyID, fd))))
 	}
 }
 
@@ -768,7 +769,7 @@ func (e *Element) reportUnsupportedAlgorithm(algorithm, keyID string) {
 // warnedReset at warning level, so a slow or unreachable directory shows in
 // production logs, and every later one at debug level, so a popular agent's
 // slow directory does not drown the log.
-func (e *Element) logDirectoryPending(keyURL string) {
+func (e *Element) logDirectoryPending(keyURL string, fd core.FlowData) {
 	level := slog.LevelDebug
 	if e.Logger().Enabled(context.Background(), slog.LevelWarn) &&
 		e.rememberOnce(&e.pendingLogged, keyURL) {
@@ -776,7 +777,7 @@ func (e *Element) logDirectoryPending(keyURL string) {
 	}
 	if e.Logger().Enabled(context.Background(), level) {
 		e.Logger().Log(context.Background(), level, fmt.Sprintf(logDirectoryPending,
-			loggable(keyURL), e.settings.waitBudget.Milliseconds()))
+			loggable(core.ErrorLogText(keyURL, fd)), e.settings.waitBudget.Milliseconds()))
 	}
 }
 

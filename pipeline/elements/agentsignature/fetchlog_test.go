@@ -129,14 +129,14 @@ func TestTheTextOfEveryOtherLineIsCleanedAndCut(t *testing.T) {
 		write                func(e *Element, text string)
 	}{
 		{"a shared secret", "level=WARN", "using key id '%s'.", func(e *Element, text string) {
-			e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, text)
+			e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, text, nil)
 		}},
 		{"a first Timeout", "level=WARN", "directory at '%s' had not been fetched", func(e *Element, text string) {
-			e.logDirectoryPending(text)
+			e.logDirectoryPending(text, nil)
 		}},
 		{"a later Timeout", "level=DEBUG", "directory at '%s' had not been fetched", func(e *Element, text string) {
-			e.logDirectoryPending(text)
-			e.logDirectoryPending(text)
+			e.logDirectoryPending(text, nil)
+			e.logDirectoryPending(text, nil)
 		}},
 		{"key times", "level=DEBUG", "directory at '%s' carried key times", func(e *Element, text string) {
 			e.fetcher.reportMilliseconds(text, &keyDirectory{inMilliseconds: true})
@@ -322,8 +322,8 @@ func TestTheOtherKeysWarnedOfAreForgottenAfterAnHour(t *testing.T) {
 		name  string
 		write func(e *Element, key string)
 	}{
-		{"shared secrets", func(e *Element, key string) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key) }},
-		{"first Timeouts", func(e *Element, key string) { e.logDirectoryPending(key) }},
+		{"shared secrets", func(e *Element, key string) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key, nil) }},
+		{"first Timeouts", func(e *Element, key string) { e.logDirectoryPending(key, nil) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, clock := clockHarness(t, newFakeTransport(), nil)
@@ -374,8 +374,8 @@ func TestASystemClockSetBackKeepsNoWarningBack(t *testing.T) {
 		{"failed fetches", func(e *Element) {
 			e.fetcher.fetch(context.Background(), "https://agent.test", AgentTypeDirectory)
 		}},
-		{"shared secrets", func(e *Element) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, "key") }},
-		{"first Timeouts", func(e *Element) { e.logDirectoryPending("https://agent.test") }},
+		{"shared secrets", func(e *Element) { e.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, "key", nil) }},
+		{"first Timeouts", func(e *Element) { e.logDirectoryPending("https://agent.test", nil) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, clock := clockHarness(t, newFakeTransport(), nil)
@@ -445,13 +445,13 @@ func TestASharedSecretNotWarnedOfIsLoggedAtDebugLevel(t *testing.T) {
 		return n
 	}
 	for i := 0; i < maximumLoggedKeys; i++ {
-		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, fmt.Sprintf("key%d", i))
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, fmt.Sprintf("key%d", i), nil)
 	}
 	if warned, debug := count("WARN"), count("DEBUG"); warned != maximumLoggedKeys || debug != 0 {
 		t.Fatalf("the log has %d warnings and %d debug lines, want %d and none", warned, debug, maximumLoggedKeys)
 	}
 	for i, key := range []string{"key0", "another key"} {
-		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key)
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key, nil)
 		if warned, debug := count("WARN"), count("DEBUG"); warned != maximumLoggedKeys || debug != i+1 {
 			t.Errorf("the log has %d warnings and %d debug lines after %s, want %d and %d",
 				warned, debug, key, maximumLoggedKeys, i+1)
@@ -466,8 +466,8 @@ func TestTheKeysWarnedOfAreRememberedAsDigests(t *testing.T) {
 	long := "https://agent.test/" + strings.Repeat("a", 5000)
 	for _, key := range []string{long + "1", long + "2"} {
 		h.element.fetcher.fetch(context.Background(), key, AgentTypeDirectory)
-		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key)
-		h.element.logDirectoryPending(key)
+		h.element.reportUnsupportedAlgorithm(AlgorithmHMACSHA256, key, nil)
+		h.element.logDirectoryPending(key, nil)
 	}
 	for name, set := range map[string]warnedSet{
 		"failed fetches": h.element.failuresLogged,

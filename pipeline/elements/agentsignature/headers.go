@@ -27,6 +27,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
 // signatureCandidate is one signature from a request, with the parameters it
@@ -142,6 +144,9 @@ type signatureAgent struct {
 	keyURL string
 	// inline is a key set carried in a data: URI.
 	inline []byte
+	// data is the Flow Data of the request that names the agent, whose Flow
+	// Elements give the text of a log line. It is nil where there is none.
+	data core.FlowData
 }
 
 // parseSignatureAgents reads the Signature-Agent header. It gives false

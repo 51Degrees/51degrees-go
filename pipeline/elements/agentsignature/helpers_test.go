@@ -227,6 +227,8 @@ type fakeResponse struct {
 	// finalURL is the address the client says answered, as a client that
 	// follows a redirect would say, where it is not the one asked for.
 	finalURL string
+	// err, where it is set, is what the client gives in place of an answer.
+	err error
 }
 
 // directoryResponse serves a key directory as the directory media type.
@@ -283,6 +285,9 @@ func (f *fakeTransport) RoundTrip(request *http.Request) (*http.Response, error)
 		case <-request.Context().Done():
 			return nil, request.Context().Err()
 		}
+	}
+	if r.err != nil {
+		return nil, r.err
 	}
 	answered := request
 	if r.finalURL != "" {
