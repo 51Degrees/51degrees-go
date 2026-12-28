@@ -53,11 +53,11 @@ func (d headerDate) bytes() []byte {
 // header gives published and nextUpdate, freed when the test ends.
 func managerWithHeaderDates(t *testing.T, published, nextUpdate headerDate) *ResourceManager {
 	t.Helper()
-	data, err := os.ReadFile(testDataFilePath)
+	data, err := os.ReadFile(testDataFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := newManager(t, testDataFilePath)
+	original := newManager(t, testDataFilePath(t))
 	was := GetPublishedDate(original)
 	// The header holds the next update date straight after the published
 	// date.
@@ -144,7 +144,7 @@ func TestHeaderDatesWithNoDataLoaded(t *testing.T) {
 	manager.Free()
 	check(manager, "after Free with no data loaded")
 
-	manager = newManager(t, testDataFilePath)
+	manager = newManager(t, testDataFilePath(t))
 	if GetPublishedDate(manager).IsZero() {
 		t.Fatal("the data file gave no published date")
 	}
