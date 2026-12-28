@@ -31,11 +31,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 // DefaultEndpoint is the cloud endpoint used where neither WithEndpoint nor
@@ -128,6 +129,10 @@ type Client struct {
 	http        *http.Client
 	now         func() time.Time
 
+	// hidden are the values to hide in an error, being the Resource Key, the
+	// License Key and, where it is several keys in one, each of them.
+	hidden hiding.Values
+
 	mu          sync.Mutex
 	keys        []PublicKey
 	fetchedAt   time.Time
@@ -206,6 +211,15 @@ func (b *ClientBuilder) setClock(now func() time.Time) *ClientBuilder {
 	return b
 }
 
+// String shows the endpoint.
+func (b ClientBuilder) String() string {
+	return "ClientBuilder{endpoint: " + hide(b.endpoint,
+		hiddenIn(b.licenseKey, b.resourceKey)) + "}"
+}
+
+// GoString shows the endpoint.
+func (b ClientBuilder) GoString() string { return b.String() }
+
 // Build returns a Client, or an ErrInvalidArgument error where no Resource
 // Key is set.
 func (b *ClientBuilder) Build() (*Client, error) {
@@ -227,6 +241,7 @@ func (b *ClientBuilder) build() *Client {
 		endpoint:    b.endpoint,
 		origin:      b.origin,
 		now:         b.now,
+		hidden:      hiddenIn(b.licenseKey, b.resourceKey),
 	}
 	if c.now == nil {
 		c.now = func() time.Time { return time.Now().UTC() }
@@ -258,6 +273,14 @@ func (b *ClientBuilder) build() *Client {
 	}
 	return c
 }
+
+// String shows the endpoint.
+func (c *Client) String() string {
+	return "Client{endpoint: " + hide(c.endpoint, c.hidden) + "}"
+}
+
+// GoString shows the endpoint.
+func (c *Client) GoString() string { return c.String() }
 
 // Endpoint returns the cloud endpoint every request is built on.
 func (c *Client) Endpoint() string { return c.endpoint }
@@ -320,7 +343,7 @@ func (c *Client) verify(ctx context.Context, id *FodID, withLicense bool) (*Veri
 			"?51did="+url.QueryEscape(text)+"&owid="+url.QueryEscape(text),
 		nil)
 	if err != nil {
-		return nil, err
+		return nil, c.hidden.Error(err, hiddenMask)
 	}
 	if withLicense && c.licenseKey != "" {
 		req.Header.Set(licenseKeyHeader, c.licenseKey)
@@ -331,7 +354,7 @@ func (c *Client) verify(ctx context.Context, id *FodID, withLicense bool) (*Veri
 	}
 	var hidden []string
 	var parsed map[string]interface{}
-	_ = json.Unmarshal([]byte(body), &parsed)
+	_ = json.Unmarshal([]byte(c.withoutLicenseKey(body)), &parsed)
 	valid, hasValid := parsed["valid"].(bool)
 	switch {
 	case status == http.StatusOK && hasValid:
@@ -345,7 +368,7 @@ func (c *Client) verify(ctx context.Context, id *FodID, withLicense bool) (*Veri
 		return &Verification{}, nil
 	case status == http.StatusBadRequest && parsed["errors"] != nil:
 		return nil, c.failure(ErrInvalidArgument, status, body,
-			errorsText(parsed["errors"], body), hidden)
+			errorsText(body), hidden)
 	}
 	return nil, c.failure(ErrResponse, status, body, fmt.Sprintf(
 		"Cloud service at '%s' returned status code '%d'",
@@ -396,15 +419,14 @@ func (c *Client) Redeem(
 	}
 	switch status {
 	case http.StatusOK, http.StatusServiceUnavailable:
-		return redeemResultFrom(status, body), nil
+		return redeemResultFrom(status,
+			c.withoutSent(body, sealedResult, transaction)), nil
 	}
 	hidden := []string{sealedResult, transaction}
 	switch status {
 	case http.StatusBadRequest:
-		var parsed map[string]interface{}
-		_ = json.Unmarshal([]byte(body), &parsed)
 		return nil, c.failure(ErrInvalidArgument, status, body,
-			errorsText(parsed["errors"], body), hidden)
+			errorsText(body), hidden)
 	case http.StatusNotFound:
 		return nil, c.failure(ErrNotSupported, status, body, fmt.Sprintf(
 			"the remote server at '%s' does not offer the creator context",
@@ -427,7 +449,7 @@ func (c *Client) newFormRequest(
 		c.endpoint+path,
 		strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, c.hidden.Error(err, hiddenMask)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return req, nil
@@ -437,21 +459,23 @@ func (c *Client) newFormRequest(
 // whatever the status. A redirect is returned as an ErrRedirect failure
 // that names the endpoint and the status code and shows no credential. A
 // request that did not complete returns the transport's error, with the
-// Resource Key, the License Key and each of hidden left out.
-func (c *Client) send(req *http.Request, hidden ...string) (int, string, error) {
-	hidden = append([]string{c.resourceKey, c.licenseKey}, hidden...)
+// Resource Key, the License Key, and each of hidden replaced in its message, and
+// errors.As finds the transport's own error as it was.
+func (c *Client) send(req *http.Request, hidden ...string) (
+	int, string, error) {
+	secrets := c.hidden.With(hidden...)
 	req.Header.Set("User-Agent", UserAgent)
 	if c.origin != "" {
 		req.Header.Set("Origin", c.origin)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, "", c.hideError(err, hidden)
+		return 0, "", secrets.Error(err, hiddenMask)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, "", c.hideError(err, hidden)
+		return 0, "", secrets.Error(err, hiddenMask)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		// The address is named without its query, and the redirect's
@@ -464,7 +488,7 @@ func (c *Client) send(req *http.Request, hidden ...string) (int, string, error) 
 			Message: fmt.Sprintf(
 				"Cloud service at '%s' returned status code '%d', a "+
 					"redirect, which is not followed",
-				hide(address.String(), hidden),
+				hide(address.String(), secrets),
 				resp.StatusCode),
 			StatusCode: resp.StatusCode,
 		}
@@ -482,12 +506,12 @@ func (c *Client) failure(
 	body string,
 	message string,
 	hidden []string) error {
-	hidden = append([]string{c.resourceKey, c.licenseKey}, hidden...)
-	body = hide(body, hidden)
+	secrets := c.hidden.With(hidden...)
+	body = hide(body, secrets)
 	if len(body) > maximumErrorBody {
 		body = body[:maximumErrorBody] + "..."
 	}
-	message = hide(message, hidden)
+	message = hide(message, secrets)
 	if kind == ErrResponse && body != "" {
 		message += " with content " + body
 	}
@@ -499,24 +523,28 @@ func (c *Client) failure(
 	}
 }
 
-// hideError hides the values in a transport error, which can quote the
-// request it failed on.
-func (c *Client) hideError(err error, hidden []string) error {
-	var ce *ClientError
-	if errors.As(err, &ce) {
-		return err
-	}
-	text := err.Error()
-	if hide(text, hidden) == text {
-		return err
-	}
-	return &ClientError{kind: ErrResponse, Message: hide(text, hidden)}
+// withoutLicenseKey returns an answer that worked with the License Key
+// hidden in it, for every value, reason, and body read from it.
+func (c *Client) withoutLicenseKey(body string) string {
+	return hiding.New(hiding.LicenseKeys(c.licenseKey)...).
+		ReplaceInJSON(body, hiddenMask)
 }
 
-// errorsText joins the entries of an errors member, or returns the body
-// where there is none.
-func errorsText(value interface{}, body string) string {
-	entries, ok := value.([]interface{})
+// withoutSent returns what withoutLicenseKey does, with what the call sent
+// hidden in each null reason. Everything else is as it came.
+func (c *Client) withoutSent(body string, sent ...string) string {
+	return hiding.New(hiding.LicenseKeys(c.licenseKey)...).With(sent...).
+		ReplaceInReasons(c.withoutLicenseKey(body), hiddenMask)
+}
+
+// errorsText joins the entries of the body's errors member, or returns the
+// body where there is none. A number keeps the digits it was written with.
+func errorsText(body string) string {
+	var parsed map[string]interface{}
+	reader := json.NewDecoder(strings.NewReader(body))
+	reader.UseNumber()
+	_ = reader.Decode(&parsed)
+	entries, ok := parsed["errors"].([]interface{})
 	if !ok || len(entries) == 0 {
 		return body
 	}
@@ -527,62 +555,18 @@ func errorsText(value interface{}, body string) string {
 	return strings.Join(parts, " ")
 }
 
-// hide returns the text with each value left out whole, in its plain and
-// URL encoded forms. The longest value goes first, so a short value that is
-// part of a longer one cannot break it up before it is found. A JSON body
-// can hold a value escaped, so a body that changes once decoded is written
-// again from the decoded form.
-func hide(text string, values []string) string {
-	var hidden []string
-	for _, v := range values {
-		if v != "" {
-			hidden = append(hidden, v)
-		}
-	}
-	if len(hidden) == 0 {
-		return text
-	}
-	sort.Slice(hidden, func(i, j int) bool {
-		return len(hidden[i]) > len(hidden[j])
-	})
-	var parsed interface{}
-	if json.Unmarshal([]byte(text), &parsed) == nil {
-		cleaned := hideIn(parsed, hidden)
-		before, _ := json.Marshal(parsed)
-		after, _ := json.Marshal(cleaned)
-		if string(before) != string(after) {
-			text = string(after)
-		}
-	}
-	for _, v := range hidden {
-		for _, form := range []string{
-			v, url.QueryEscape(v), url.PathEscape(v)} {
-			text = strings.ReplaceAll(text, form, hiddenText)
-		}
-	}
-	return text
+// hide returns the text with each value left out, in any letter case, and in
+// its plain, URL encoded, and JSON escaped forms. A match of another value that
+// overlaps the License Key is not left out.
+func hide(text string, secrets hiding.Values) string {
+	return secrets.Replace(text, hiddenMask)
 }
 
-func hideIn(value interface{}, hidden []string) interface{} {
-	switch v := value.(type) {
-	case string:
-		for _, h := range hidden {
-			v = strings.ReplaceAll(v, h, hiddenText)
-		}
-		return v
-	case []interface{}:
-		c := make([]interface{}, len(v))
-		for i, item := range v {
-			c[i] = hideIn(item, hidden)
-		}
-		return c
-	case map[string]interface{}:
-		c := make(map[string]interface{}, len(v))
-		for name, item := range v {
-			c[hideIn(name, hidden).(string)] = hideIn(item, hidden)
-		}
-		return c
-	default:
-		return v
-	}
+// hiddenIn gives the values to hide in an error, being the License Key and,
+// where it is several keys in one, each of them, and the Resource Key.
+func hiddenIn(licenseKey, resourceKey string) hiding.Values {
+	return hiding.New(hiding.LicenseKeys(licenseKey)...).With(resourceKey)
 }
+
+// hiddenMask gives what a hidden value reads as.
+func hiddenMask(string) string { return hiddenText }

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // This file defines the custom error types used throughout the Pipeline API.
@@ -118,10 +119,25 @@ func (e *PropertyMissingError) Error() string { return e.Message }
 type ProcessError struct {
 	// Errors holds one entry per Flow Element error encountered during processing.
 	Errors []FlowError
+	// text is the message as the Pipeline's Flow Elements give it, or empty
+	// to make it from Errors.
+	text string
+}
+
+// newProcessError gives the error for errs, met while data was processed. Its
+// message is as each ErrorLogTexter of the Pipeline gives it, and each error in
+// it is as it was.
+func newProcessError(errs []FlowError, data FlowData) *ProcessError {
+	e := &ProcessError{Errors: errs}
+	e.text = ErrorLogText(e.Error(), data)
+	return e
 }
 
 // Error returns a combined message describing all the errors that occurred.
 func (e *ProcessError) Error() string {
+	if e.text != "" {
+		return e.text
+	}
 	switch len(e.Errors) {
 	case 0:
 		return "error processing flow data"
@@ -157,14 +173,54 @@ type FlowError struct {
 	Element FlowElement
 	// Err is the error that occurred.
 	Err error
+	// shown gives the text of Err as the Flow Elements give it, or is nil to
+	// show it as it is.
+	shown *shownText
+}
+
+// shownText gives the text of an error as each ErrorLogTexter of the Pipeline
+// gives it. Every copy of a FlowError shares one.
+type shownText struct {
+	mu   sync.Mutex
+	err  error
+	data *flowData
+	text string
+}
+
+func (s *shownText) String() string {
+	s.mu.Lock()
+	data, text := s.data, s.text
+	s.mu.Unlock()
+	if data == nil {
+		return text
+	}
+	return ErrorLogText(fmt.Sprintf("%v", s.err), data)
+}
+
+// keep makes the text for good, for when data is about to be closed.
+func (s *shownText) keep() {
+	text := s.String()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data != nil {
+		s.data, s.text = nil, text
+	}
 }
 
 // Error implements the error interface so a FlowError can be used directly.
+// The text of Err is as each ErrorLogTexter of the Pipeline gives it, and Err
+// is as it was.
 func (e FlowError) Error() string {
-	if e.Element != nil {
-		return fmt.Sprintf("error in element '%s': %v", e.Element.DataKey(), e.Err)
+	var text string
+	if e.shown != nil {
+		text = e.shown.String()
+	} else {
+		text = fmt.Sprintf("%v", e.Err)
 	}
-	return fmt.Sprintf("%v", e.Err)
+	if e.Element != nil {
+		return fmt.Sprintf("error in element '%s': %s", e.Element.DataKey(), text)
+	}
+	return text
 }
 
 // Unwrap exposes the wrapped error so errors.Is/As can match against it.

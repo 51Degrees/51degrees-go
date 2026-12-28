@@ -29,6 +29,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
 // pending is a result being worked out on a goroutine of its own, which any
@@ -164,9 +166,11 @@ func (c *directoryCache) lookup(agent *signatureAgent, waitEnd time.Time) *direc
 	if agent.inline != nil {
 		// The agent carried the directory in the header itself, so there is
 		// nothing to fetch and nothing to cache.
-		return c.fetcher.readInline(agent.value, agent.inline)
+		f := *c.fetcher
+		f.shown = shownFor(agent.data)
+		return f.readInline(agent.value, agent.inline)
 	}
-	return c.slot(agent.keyURL, agent.agentType).resolve(c, waitEnd)
+	return c.slot(agent.keyURL, agent.agentType).resolve(c, waitEnd, agent.data)
 }
 
 // documentKey is the key of a document in the cache, and among the documents a
@@ -201,29 +205,35 @@ func (c *directoryCache) slot(keyURL, agentType string) *slot {
 // because too many are running, completes it with a failure dated the
 // earliest time there is, so the entry counts as old at once and the next
 // request tries again.
-func (c *directoryCache) start(s *slot, p *pending) {
+//
+// data is the Flow Data of the request that starts it. The fetch can outlast
+// the request, so it logs by a copy.
+func (c *directoryCache) start(s *slot, p *pending, data core.FlowData) {
+	f := *c.fetcher
 	if c.running.Add(1) > maximumFetchesRunning {
 		c.running.Add(-1)
 		// The fetch is completed before the line is written, so a logger that
 		// panics leaves nothing waiting on it.
 		p.complete(&directoryEntry{failure: fmt.Sprintf(
 			"%d fetches were already running", maximumFetchesRunning)})
-		c.fetcher.logger.Debug(fmt.Sprintf("The key directory at '%s' was "+
-			"not fetched because %d fetches are already running.", loggable(s.url),
+		f.shown = shownFor(data)
+		f.logger.Debug(fmt.Sprintf("The key directory at '%s' was "+
+			"not fetched because %d fetches are already running.", f.loggable(s.url),
 			maximumFetchesRunning))
 		return
 	}
+	f.shown = keptFor(data, s.url)
 	c.fetches.Add(1)
 	go func() {
 		defer c.running.Add(-1)
-		p.complete(c.load(s))
+		p.complete(c.load(&f, s))
 	}()
 }
 
 // load fetches the directory. Anything at all that goes wrong becomes an
 // entry saying the directory could not be had, which reads as Unverified
 // rather than as evidence against the agent.
-func (c *directoryCache) load(s *slot) (entry *directoryEntry) {
+func (c *directoryCache) load(f *fetcher, s *slot) (entry *directoryEntry) {
 	defer func() {
 		if r := recover(); r != nil {
 			entry = &directoryEntry{fetchedAt: c.clock(),
@@ -232,7 +242,7 @@ func (c *directoryCache) load(s *slot) (entry *directoryEntry) {
 	}()
 	ctx, cancel := context.WithTimeout(c.stop, c.times.fetchTimeout)
 	defer cancel()
-	return c.fetcher.fetch(ctx, s.url, s.agentType)
+	return f.fetch(ctx, s.url, s.agentType)
 }
 
 // slot is what the cache holds for one address.
@@ -250,9 +260,9 @@ type slot struct {
 }
 
 // resolve gives the directory to answer with, or nil where the fetch had not
-// finished by waitEnd.
-func (s *slot) resolve(c *directoryCache, waitEnd time.Time) *directoryEntry {
-	current := s.currentOrStart(c)
+// finished by waitEnd. data is the Flow Data of the request that asks.
+func (s *slot) resolve(c *directoryCache, waitEnd time.Time, data core.FlowData) *directoryEntry {
+	current := s.currentOrStart(c, data)
 	entry := current.get()
 	if entry == nil {
 		return s.wait(c, current, waitEnd)
@@ -268,13 +278,13 @@ func (s *slot) resolve(c *directoryCache, waitEnd time.Time) *directoryEntry {
 	if c.clock().Sub(entry.fetchedAt) < limit {
 		return s.answer(c, entry)
 	}
-	s.startRefresh(c, current)
+	s.startRefresh(c, current, data)
 	// Answer from keys already held, while they are less than two lifetimes
 	// old, as the fresh copy is fetched. Older keys wait for that copy.
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
-	return s.wait(c, s.currentOrStart(c), waitEnd)
+	return s.wait(c, s.currentOrStart(c, data), waitEnd)
 }
 
 func (s *slot) wait(c *directoryCache, p *pending, waitEnd time.Time) *directoryEntry {
@@ -323,7 +333,7 @@ func (s *slot) remember(entry *directoryEntry) {
 
 // currentOrStart gives the current fetch, starting the first one where there
 // is none. The fetch is started after the lock is let go.
-func (s *slot) currentOrStart(c *directoryCache) *pending {
+func (s *slot) currentOrStart(c *directoryCache, data core.FlowData) *pending {
 	s.mu.Lock()
 	p := s.current
 	fresh := p == nil
@@ -333,14 +343,14 @@ func (s *slot) currentOrStart(c *directoryCache) *pending {
 	}
 	s.mu.Unlock()
 	if fresh {
-		c.start(s, p)
+		c.start(s, p, data)
 	}
 	return p
 }
 
 // startRefresh starts a fresh fetch in place of observed, unless another
 // request already has.
-func (s *slot) startRefresh(c *directoryCache, observed *pending) {
+func (s *slot) startRefresh(c *directoryCache, observed *pending, data core.FlowData) {
 	s.mu.Lock()
 	var fresh *pending
 	if s.current == observed {
@@ -349,6 +359,6 @@ func (s *slot) startRefresh(c *directoryCache, observed *pending) {
 	}
 	s.mu.Unlock()
 	if fresh != nil {
-		c.start(s, fresh)
+		c.start(s, fresh, data)
 	}
 }

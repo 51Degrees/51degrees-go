@@ -180,7 +180,7 @@ func (m *Middleware) run(fd core.FlowData) (failed bool) {
 	// a recovered panic is logged so production failures are still visible.
 	defer func() {
 		if rec := recover(); rec != nil {
-			m.logger().Warn("panic recovered during pipeline processing", "error", rec)
+			m.logger().Warn("panic recovered during pipeline processing", "error", core.ErrorLogText(fmt.Sprint(rec), fd))
 			failed = true
 		}
 	}()
