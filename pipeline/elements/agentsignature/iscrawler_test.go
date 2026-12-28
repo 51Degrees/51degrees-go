@@ -494,6 +494,19 @@ func TestAForwardedSignatureIsACrawler(t *testing.T) {
 	}
 }
 
+// Anyone can write a signature in an address or a form, so one that was passed
+// on and is not checked leaves IsCrawler as it was.
+func TestAPassedOnSignatureThatIsNotCheckedLeavesIsCrawler(t *testing.T) {
+	f := newCrawlerFixture(t, verified, fixtureOptions{})
+	fd := f.process(t, merged(plain(), newSigner().signRequest().evidence("query")))
+	if got := statusOf(t, fd); got != StatusUnverified {
+		t.Errorf("the status is %s, want %s", got, StatusUnverified)
+	}
+	if got := isCrawler(t, fd); got != "false" {
+		t.Errorf("IsCrawler is %s, want false", got)
+	}
+}
+
 // In a Pipeline with no Device Detection, the Element adds no error and
 // reports its own Properties as it does with one.
 func TestNoDeviceDetectionIsNoError(t *testing.T) {

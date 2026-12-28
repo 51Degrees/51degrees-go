@@ -157,6 +157,10 @@ const (
 	// ReasonComponentUnavailable: the signature covered part of the request
 	// the Element does not read, or the Evidence cannot rebuild.
 	ReasonComponentUnavailable = "ComponentUnavailable"
+	// ReasonForwardedNotTrusted is given where the request had no signature
+	// headers and its query string or form holds a signature another server
+	// passed on, which is not checked because forwarded Evidence is not trusted.
+	ReasonForwardedNotTrusted = "ForwardedNotTrusted"
 	// ReasonDirectoryPending: the key directory was still being fetched when
 	// the wait budget ran out.
 	ReasonDirectoryPending = "DirectoryPending"

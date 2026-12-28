@@ -511,7 +511,7 @@ func TestAnRSAPSSSignatureIsVerified(t *testing.T) {
 // Evidence is trusted, and then wholly from the query keys.
 func TestForwardedEvidenceIsReadOnlyWhereTrusted(t *testing.T) {
 	evidence := newSigner().signRequest().evidence("query")
-	wantOutcome(t, withTestKey(t).process(t, evidence), StatusAbsent, ReasonNoSignature)
+	wantOutcome(t, withTestKey(t).process(t, evidence), StatusUnverified, ReasonForwardedNotTrusted)
 	h := newHarness(t, newFakeTransport().with(testDirectoryURL,
 		directoryResponse(testDirectory(""))), func(b *Builder) *Builder {
 		return b.SetTrustForwardedEvidence(true)
@@ -520,9 +520,9 @@ func TestForwardedEvidenceIsReadOnlyWhereTrusted(t *testing.T) {
 	mixed := merged(evidence, map[string]any{"header.host": "example.com"})
 	delete(mixed, "query.host")
 	wantOutcome(t, h.process(t, mixed), StatusUnverified, ReasonComponentUnavailable)
-	if !h.element.EvidenceKeyFilter().Include("query.signature") ||
-		withTestKey(t).element.EvidenceKeyFilter().Include("query.signature") {
-		t.Error("query.signature is accepted other than only where forwarded Evidence is trusted")
+	if !h.element.EvidenceKeyFilter().Include("query.host") ||
+		withTestKey(t).element.EvidenceKeyFilter().Include("query.host") {
+		t.Error("query.host is accepted other than only where forwarded Evidence is trusted")
 	}
 }
 
@@ -1187,13 +1187,18 @@ func TestADerivedComponentWithSfBsOrTrIsUnavailable(t *testing.T) {
 func TestOnlySpaceAndTabAreTrimmedInTheSignatureBase(t *testing.T) {
 	h := withTestKey(t)
 	for _, key := range []string{"header.protocol", "header.host"} {
+		// A protocol that is neither scheme leaves the scheme not known.
+		status, reason := StatusInvalid, ReasonSignatureMismatch
+		if key == "header.protocol" {
+			status, reason = StatusUnverified, ReasonComponentUnavailable
+		}
 		for _, c := range []struct {
 			around, status, reason string
 		}{
 			{" \t", StatusVerified, ReasonVerified},
-			{"\v", StatusInvalid, ReasonSignatureMismatch},
-			{"\f", StatusInvalid, ReasonSignatureMismatch},
-			{"\r\n", StatusInvalid, ReasonSignatureMismatch},
+			{"\v", status, reason},
+			{"\f", status, reason},
+			{"\r\n", status, reason},
 		} {
 			t.Run(fmt.Sprintf("%s %q", key, c.around), func(t *testing.T) {
 				s := newSigner()

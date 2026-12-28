@@ -22,7 +22,10 @@
 
 package core
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // EvidenceKeyFilter describes the Evidence keys that a Flow Element (or
 // Pipeline) can make use of. All Flow Elements MUST be able to describe their
@@ -125,4 +128,27 @@ func (f *AggregateFilter) Keys() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// UnlistedVaryLister is implemented by filters that accept a header which can
+// change the element's result and which a caller should not learn to send, so
+// that Keys leaves it out. The Vary header names such a header as well.
+// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/advertize-accepted-evidence.md#vary-header
+type UnlistedVaryLister interface {
+	// UnlistedVaryKeys returns the header Evidence keys, in lowercase, that the
+	// Vary header names beside those of Keys.
+	UnlistedVaryKeys() []string
+}
+
+// UnlistedVaryKeys returns the union of the keys that the constituent filters
+// give, sorted and de-duplicated.
+func (f *AggregateFilter) UnlistedVaryKeys() []string {
+	var out []string
+	for _, sub := range f.filters {
+		if lister, ok := sub.(UnlistedVaryLister); ok {
+			out = append(out, lister.UnlistedVaryKeys()...)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
 }
