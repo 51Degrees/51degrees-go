@@ -315,21 +315,6 @@ func (f *fakeTransport) RoundTrip(request *http.Request) (*http.Response, error)
 // test that hangs. A test of a limit sets its own.
 const longLimit = 5 * time.Minute
 
-// runToEnd runs f, and fails t where f is still running after longLimit.
-func runToEnd(t *testing.T, what string, f func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		f()
-	}()
-	select {
-	case <-done:
-	case <-time.After(longLimit):
-		t.Fatalf("%s hasn't ended after %v", what, longLimit)
-	}
-}
-
 // harness is a Pipeline holding only the Element, built with the fake
 // client.
 type harness struct {

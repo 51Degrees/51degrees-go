@@ -634,7 +634,7 @@ func TestARegistryCardIsMatchedToTheDirectory(t *testing.T) {
 	}
 	h.process(t, newSigner().signRequest().evidence("header"))
 	if got := h.transport.count(registryURL); got != 1 {
-		t.Errorf("the registry was read %d times, want once for the life of the Element", got)
+		t.Errorf("the registry was read %d times, want once in its hour", got)
 	}
 }
 
@@ -668,6 +668,15 @@ func (c *budgetClock) newTimer(d time.Duration) (<-chan time.Time, func() bool) 
 		was := stopped
 		stopped = true
 		return !was
+	}
+}
+
+// endsAtTheCard has the clock go to the end of the wait once a request waits for
+// a card, by which time its directories have been read.
+func (c *budgetClock) endsAtTheCard(h *harness) {
+	h.element.settings.newTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		close(c.reached)
+		return c.newTimer(d)
 	}
 }
 
@@ -748,9 +757,10 @@ func TestARegistryStillBeingReadChangesNoSignatureStatus(t *testing.T) {
 		}
 		return transport.RoundTrip(r)
 	})
-	h, clock := budgetHarness(t, slow, registryURL, func(b *Builder) *Builder {
+	h, clock := budgetHarness(t, slow, "", func(b *Builder) *Builder {
 		return b.SetWaitBudget(budget).SetRegistry(registryURL)
 	})
+	clock.endsAtTheCard(h)
 	var signatures, inputs, agents []string
 	for i := 1; i <= 2; i++ {
 		s := newSigner()
@@ -810,11 +820,13 @@ func TestASlowRegistryOrCardLeavesTheNextToBeRead(t *testing.T) {
 	h.process(t, newSigner().signRequest().evidence("header"))
 	waitForRead(t, h)
 	for _, keys := range []string{"https://next.test/keys", "https://last.test/keys"} {
-		if card, _ := h.element.cards.find(keys); card == nil {
+		if card, _, _ := h.element.registries.find(keys); card == nil {
 			t.Errorf("the card with the keys at %s was not read. The log is:\n%s", keys, h.log)
 		}
 	}
-	times.wantOwnTimeouts(t, h.element.settings.fetchTimeout, slowURL, registryURL, slow, next, laterURL, last)
+	for _, read := range [][]string{{slowURL}, {registryURL, slow, next}, {laterURL, last}} {
+		times.wantOwnTimeouts(t, h.element.settings.fetchTimeout, read...)
+	}
 	for _, want := range []string{
 		"The agent card registry at '" + slowURL + "' could not be read because",
 		"The agent card at '" + slow + "' could not be read because",

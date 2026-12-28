@@ -1130,7 +1130,7 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 			h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
 				return b.SetHTTPClient(&http.Client{Transport: reachedTransport{client, c.stuck, reached}}).
 					SetLogger(slog.New(log)).SetRegistry(testRegistryURL).SetRegistry(next).
-					SetFetchTimeout(30 * time.Second)
+					SetFetchTimeout(longLimit)
 			})
 			ended := make(chan struct{})
 			go func() {
@@ -1141,8 +1141,8 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 			h.element.Close()
 			select {
 			case <-ended:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the registries were still being read 5 seconds after the close")
+			case <-time.After(longLimit):
+				t.Fatalf("the registries were still being read %v after the close", longLimit)
 			}
 			for _, address := range []string{nextCard, next} {
 				if got := client.count(address); got != 0 {
@@ -1283,6 +1283,8 @@ func TestARegistryIsReadWhereTheClientFailsOnTheOneBefore(t *testing.T) {
 							return transport.RoundTrip(r)
 						})})
 				})
+				h.element.readRegistries()
+				waitForRead(t, h)
 				if h.element.registryCard(keys, h.waitEnd()) == nil {
 					t.Error("the card of the second registry was not read")
 				}

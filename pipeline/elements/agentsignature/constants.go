@@ -53,9 +53,9 @@
 // Timeout and the fetch carries on, so a later request from that agent finds
 // the keys. The directories are held in a bounded cache.
 //
-// The registries of agent cards, where any are configured, are read once for
-// the life of the Element. A registry or card that cannot be fetched at that
-// read is not tried again until the Element is built again, and only the
+// The registries of agent cards, where any are configured, are read in the
+// background, and a registry or card counts for an hour after it was fetched.
+// One that could not be fetched is tried again after an hour too, and only the
 // card Properties are affected.
 //
 // The Element's own client resolves each host itself, connects only to an
@@ -245,19 +245,15 @@ const MaximumPeriod = 365 * 24 * time.Hour
 // once, each with up to two goroutines and a connection. A fetch ends at the
 // fetch timeout, but a request the HTTP client still has then counts as one of
 // them until the client returns. A fetch that cannot start reports
-// DirectoryUnavailable, and a later request tries again. The read of the
-// registries and their cards is not among them. It runs one fetch at a time,
-// and ends where the client does not return from one.
+// DirectoryUnavailable, and a later request tries again. The reads of
+// the registries and their cards are not among them. The read of one registry
+// runs one fetch at a time, and ends where the client does not return from one.
 const maximumFetchesRunning = 64
 
-// clientGrace is how long after the end of a fetch the read of the registries
+// clientGrace is how long after the end of a fetch the read of a registry
 // waits for the HTTP client to return from it. A client that stops by itself
 // returns at about the same moment.
 const clientGrace = time.Second
-
-// registryReadLimit is the most time the read of the registries and their cards
-// takes in all.
-const registryReadLimit = time.Hour
 
 // maximumResponseHeaderBytes is the most the Element's own client reads of
 // the headers of a response, which is the .NET HttpClientHandler default of

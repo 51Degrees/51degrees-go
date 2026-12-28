@@ -34,39 +34,116 @@ import (
 	"time"
 )
 
-// readTestLimit is the limit of a fetch or of the read in the tests where only
-// real time ends one. What has to be done within it takes milliseconds, so a
-// busy machine has time enough.
-const readTestLimit = 10 * time.Second
-
-// readCards reads the registries and gives the cards.
-func readCards(e *Element) map[string]*agentCard {
-	read := newRegistryRead(e.settings.clock())
-	e.loadCards(read)
-	return read.cards
+// readLimit ends the time limit of a fetch of a registry or a card where the
+// test chooses, and not once the time has passed. The Element then sees that
+// limit run out. A read runs one fetch at a time, and end ends that one's.
+type readLimit struct {
+	mu      sync.Mutex
+	current *endedContext
 }
 
-// waitForRead waits until the read of the registries has ended.
+// endedContext is a context that ends as its parent does, or with the error of a
+// time limit that ran out.
+type endedContext struct {
+	context.Context
+	mu   sync.Mutex
+	done chan struct{}
+	err  error
+}
+
+func (c *endedContext) Done() <-chan struct{} { return c.done }
+
+func (c *endedContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *endedContext) end(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err == nil {
+		c.err = err
+		close(c.done)
+	}
+}
+
+// with takes the place of context.WithTimeout.
+func (l *readLimit) with(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	c := &endedContext{Context: parent, done: make(chan struct{})}
+	stop := context.AfterFunc(parent, func() { c.end(parent.Err()) })
+	l.mu.Lock()
+	l.current = c
+	l.mu.Unlock()
+	return c, func() { stop(); c.end(context.Canceled) }
+}
+
+// endedAt gives a client that ends the limit of the fetch running once an
+// address that starts with prefix is asked for.
+func (l *readLimit) endedAt(prefix string, client http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.String(), prefix) {
+			l.mu.Lock()
+			c := l.current
+			l.mu.Unlock()
+			c.end(context.DeadlineExceeded)
+		}
+		return client.RoundTrip(r)
+	})}
+}
+
+// readCards reads each registry in turn, and gives the cards of them all by the
+// address of their keys, the first registry's first.
+func readCards(e *Element) map[string]*agentCard {
+	out := map[string]*agentCard{}
+	for _, r := range e.registries.all {
+		r.started, r.fetched, r.cards = e.settings.clock(), e.settings.clock(), map[string]keptCard{}
+		e.readCards(r)
+		for keys, card := range r.cards {
+			if out[keys] == nil {
+				out[keys] = card.agentCard
+			}
+		}
+	}
+	return out
+}
+
+// reading gives how many registries are being read, and what is closed when that
+// may have changed.
+func (h *harness) reading() (int, <-chan struct{}) {
+	s := h.element.registries
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, r := range s.all {
+		if r.reading {
+			n++
+		}
+	}
+	return n, s.changed
+}
+
+// waitForRead waits until no registry is being read.
 func waitForRead(t *testing.T, h *harness) {
 	t.Helper()
-	deadline := time.After(30 * time.Second)
+	deadline := time.After(longLimit)
 	for {
-		_, changed := h.element.cards.find("")
-		if changed == nil {
+		reading, changed := h.reading()
+		if reading == 0 {
 			return
 		}
 		select {
 		case <-changed:
 		case <-deadline:
-			t.Fatal("the registries were still being read after 30 seconds")
+			t.Fatalf("the registries were still being read after %v", longLimit)
 		}
 	}
 }
 
-// wantReading fails t where the read of the registries has ended.
+// wantReading fails t where no registry is being read.
 func wantReading(t *testing.T, h *harness) {
 	t.Helper()
-	if _, changed := h.element.cards.find(""); changed == nil {
+	if reading, _ := h.reading(); reading == 0 {
 		t.Error("the read of the registries ended, want it still going on")
 	}
 }
@@ -102,7 +179,7 @@ func TestACardIsUsedWhileTheReadGoesOn(t *testing.T) {
 		with(good, cardFor(good, testDirectoryURL)).with(last, cardFor(last, "https://last.test/keys"))
 	transport.with(testRegistryURL, registry(append(append([]string{first, good}, deadCardAddresses(transport, hold, 10)...), last)...))
 	h := newHarness(t, transport, func(b *Builder) *Builder {
-		return b.SetRegistry(testRegistryURL).SetWaitBudget(10 * time.Second).SetFetchTimeout(60 * time.Second)
+		return b.SetRegistry(testRegistryURL).SetWaitBudget(longLimit).SetFetchTimeout(longLimit)
 	})
 	go func() {
 		for i := 0; transport.count(first) == 0 && i < 1000; i++ {
@@ -127,9 +204,9 @@ func TestARequestWaitsForTheReadOnlyInItsFirstFetchTimeout(t *testing.T) {
 		return b.SetRegistry(testRegistryURL).SetFetchTimeout(timeout)
 	})
 	now := h.element.settings.clock()
-	read := newRegistryRead(now.Add(-timeout))
-	read.add(&agentCard{jwksURI: testDirectoryURL})
-	h.element.cardsOnce.Do(func() { h.element.cards = read })
+	r := h.element.registries.all[0]
+	r.reading, r.started, r.cards = true, now.Add(-timeout), map[string]keptCard{}
+	h.element.registries.add(r, &agentCard{jwksURI: testDirectoryURL})
 
 	h.element.settings.newTimer = func(left time.Duration) (<-chan time.Time, func() bool) {
 		t.Errorf("the request started to wait %v, want no wait", left)
@@ -146,30 +223,31 @@ func TestARequestWaitsForTheReadOnlyInItsFirstFetchTimeout(t *testing.T) {
 }
 
 // Of two cards that name the same keys, the first stands, by the order of the
-// registries and their lines, so an agent has the same card while the read goes
-// on and after it. The other has a debug line.
+// registries and their lines. Here the first registry has a card before the
+// second answers, so it is used while the read goes on and after it. The other
+// card of its registry has a debug line.
 func TestTheFirstOfTwoCardsForTheSameKeysStands(t *testing.T) {
 	const second = "https://second.test/registry"
 	const first, same, later = "https://first.test/card", "https://same.test/card", "https://later.test/card"
 	answer := make(chan struct{})
-	held := cardFor(same, testDirectoryURL)
-	held.hold = answer
+	held, late := cardFor(same, testDirectoryURL), registry(later)
+	held.hold, late.hold = answer, answer
 	log := &lineLog{}
 	h := newHarness(t, newFakeTransport().with(testDirectoryURL, directoryResponse(testDirectory(""))).
-		with(testRegistryURL, registry(first, same)).with(second, registry(later)).
+		with(testRegistryURL, registry(first, same)).with(second, late).
 		with(first, cardFor(first, testDirectoryURL)).with(same, held).with(later, cardFor(later, testDirectoryURL)),
 		func(b *Builder) *Builder {
 			return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
-				SetWaitBudget(30 * time.Second).SetFetchTimeout(30 * time.Second)
+				SetWaitBudget(longLimit).SetFetchTimeout(longLimit)
 		})
 	wantCard(t, h.process(t, signedEvidence()), first)
 	wantReading(t, h)
 	close(answer)
 	waitForRead(t, h)
 	wantCard(t, h.process(t, signedEvidence()), first)
-	for _, card := range []string{same, later} {
-		if lines := log.with("DEBUG The agent card at '" + card + "' is ignored, because the agent card at '" + first + "' names the same keys and was read first."); len(lines) != 1 {
-			t.Errorf("the lines of %s are %q, want one at debug level", card, lines)
+	for card, want := range map[string]int{same: 1, later: 0} {
+		if lines := log.with("DEBUG The agent card at '" + card + "' is ignored, because the agent card at '" + first + "' names the same keys and was read first."); len(lines) != want {
+			t.Errorf("the lines of %s are %q, want %d at debug level", card, lines, want)
 		}
 	}
 	if lines := log.with("WARN "); len(lines) != 0 {
@@ -177,13 +255,13 @@ func TestTheFirstOfTwoCardsForTheSameKeysStands(t *testing.T) {
 	}
 }
 
-// A card that is listed again, in the same registry or in a later one, is
-// fetched once and counts once, whether or not it could be read.
+// A card that a registry lists again is fetched once in a read of it and counts
+// once, whether or not it could be read. Each registry fetches its own cards.
 func TestACardThatIsListedTwiceIsFetchedOnce(t *testing.T) {
 	const second = "https://second.test/registry"
 	const good, bad, gone = "https://good.test/card", "https://bad.test/card", "https://gone.test/card"
 	transport := newFakeTransport().with(testRegistryURL, registry(good, bad, good, bad)).
-		with(second, registry(bad, good, gone)).with(good, cardFor(good, testDirectoryURL))
+		with(second, registry(good, bad, gone, good)).with(good, cardFor(good, testDirectoryURL))
 	log := &lineLog{}
 	h := newHarness(t, transport, func(b *Builder) *Builder {
 		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log))
@@ -191,9 +269,9 @@ func TestACardThatIsListedTwiceIsFetchedOnce(t *testing.T) {
 	if readCards(h.element)[testDirectoryURL] == nil {
 		t.Error("the good card was not read")
 	}
-	for _, card := range []string{good, bad, gone} {
-		if got := transport.count(card); got != 1 {
-			t.Errorf("%s was fetched %d times, want once", card, got)
+	for card, want := range map[string]int{good: 2, bad: 2, gone: 1} {
+		if got := transport.count(card); got != want {
+			t.Errorf("%s was fetched %d times, want %d", card, got, want)
 		}
 	}
 	lines := log.with("WARN ")
@@ -204,14 +282,16 @@ func TestACardThatIsListedTwiceIsFetchedOnce(t *testing.T) {
 		"The agent card at '" + bad + "'",
 		"1 of the 2 agent cards in the registry at '" + testRegistryURL + "'",
 		"The agent card at '" + gone + "'",
-		"1 of the 1 agent cards in the registry at '" + second + "'",
+		"2 of the 3 agent cards in the registry at '" + second + "'",
 	} {
 		if !strings.Contains(lines[i], want) {
 			t.Errorf("warning %d is %q, want %q", i+1, lines[i], want)
 		}
 	}
-	if lines := log.with("DEBUG The agent card at"); len(lines) != 0 {
-		t.Errorf("the debug lines of cards are %q, want none", lines)
+	// The bad card had its warning in the hour, so the second registry's line
+	// about it is at debug level.
+	if lines := log.with("DEBUG The agent card at"); len(lines) != 1 || !strings.Contains(lines[0], "'"+bad+"'") {
+		t.Errorf("the debug lines of cards are %q, want one, of %s", lines, bad)
 	}
 }
 
@@ -221,6 +301,7 @@ func TestACardThatIsListedTwiceIsFetchedOnce(t *testing.T) {
 // the client returns later writes none.
 func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
 	t.Parallel()
+	limit := &readLimit{}
 	const second = "https://second.test/registry"
 	cards := make([]string, maximumFetchesRunning+16)
 	for i := range cards {
@@ -233,24 +314,21 @@ func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
 	log := &lineLog{}
 	h := newHarness(t, transport, func(b *Builder) *Builder {
 		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
-			SetWaitBudget(30 * time.Second).SetFetchTimeout(30 * time.Second).
-			SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			SetWaitBudget(longLimit).SetFetchTimeout(longLimit).
+			SetHTTPClient(limit.endedAt("https://stuck", transportFunc(func(r *http.Request) (*http.Response, error) {
 				if strings.HasPrefix(r.URL.Host, "stuck") {
 					stuck.Add(1)
 					<-released
 				}
 				return transport.RoundTrip(r)
-			})})
+			})))
 	})
-	// Only the read has this limit.
-	h.element.settings.fetchTimeout = readTestLimit
-	read := newRegistryRead(time.Now())
-	h.element.loadCards(read)
-	if took, want := time.Since(read.started), readTestLimit+time.Second; took < want {
-		t.Errorf("the read took %v, want the limit of the fetch and one second for the client, %v", took, want)
+	h.element.settings.withTimeout = limit.with
+	start := time.Now()
+	readCards(h.element)
+	if took := time.Since(start); took < time.Second {
+		t.Errorf("the read took %v, want at least the one second the client has to return", took)
 	}
-	read.end()
-	h.element.cardsOnce.Do(func() { h.element.cards = read })
 
 	if got := stuck.Load(); got != 1 {
 		t.Errorf("%d cards were fetched from a client that does not return, want 1", got)
@@ -264,15 +342,14 @@ func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
 		"The agent card at '" + cards[0] + "' could not be read because context deadline exceeded",
 		"The read of the registry at '" + testRegistryURL + "' ended early because an earlier fetch was still running.",
 		fmt.Sprintf("%d of the %[1]d agent cards in the registry at '%s'", len(cards), testRegistryURL),
-		"The agent card registry at '" + second + "' could not be read because an earlier fetch was still running.",
 	} {
 		if len(lines) <= i || !strings.Contains(lines[i], want) {
 			t.Fatalf("the warnings are %q, want number %d with %q", lines, i+1, want)
 		}
 	}
 	close(released)
-	if !h.element.registryFetcher.running.ends(context.Background(), 30*time.Second) {
-		t.Fatal("the client had not returned after 30 seconds")
+	if !h.element.registries.all[0].fetcher.running.ends(context.Background(), longLimit) {
+		t.Fatalf("the client had not returned after %v", longLimit)
 	}
 	if got := log.with(cards[0]); len(got) != 1 {
 		t.Errorf("the lines of the card are %q, want the one before the client returned", got)
@@ -285,6 +362,7 @@ func TestTheReadGoesOnWhereTheClientReturnsLate(t *testing.T) {
 	t.Parallel()
 	const late, next = "https://late.test/card", "https://next.test/card"
 	const lateKeys, nextKeys = "https://late.test/keys", "https://next.test/keys"
+	limit := &readLimit{}
 	transport := newFakeTransport().with(testRegistryURL, registry(late, next)).
 		with(late, cardFor(late, lateKeys)).with(next, cardFor(next, nextKeys))
 	released := make(chan struct{})
@@ -292,10 +370,10 @@ func TestTheReadGoesOnWhereTheClientReturnsLate(t *testing.T) {
 	// returns then.
 	log := eventLog{&lineLog{}, "'" + late + "'", &sync.Once{}, func() { close(released) }}
 	h := newHarness(t, transport, func(b *Builder) *Builder {
-		return b.SetRegistry(testRegistryURL).SetLogger(slog.New(log)).SetFetchTimeout(readTestLimit).
-			SetHTTPClient(&http.Client{Transport: stuckTransport{transport, late, false, released}})
+		return b.SetRegistry(testRegistryURL).SetLogger(slog.New(log)).SetFetchTimeout(longLimit).
+			SetHTTPClient(limit.endedAt(late, stuckTransport{transport, late, false, released}))
 	})
-	h.element.settings.clientGrace = 30 * time.Second
+	h.element.settings.withTimeout, h.element.settings.clientGrace = limit.with, longLimit
 	cards := readCards(h.element)
 	if cards[lateKeys] != nil {
 		t.Error("the card that came after its limit was used")
@@ -310,7 +388,7 @@ func TestTheWaitForTheClientEndsAsItReturns(t *testing.T) {
 	running := &runningCount{returned: make(chan struct{})}
 	running.Add(2)
 	ended := make(chan bool, 1)
-	go func() { ended <- running.ends(context.Background(), 30*time.Second) }()
+	go func() { ended <- running.ends(context.Background(), longLimit) }()
 	running.Add(-1)
 	// The channel has no room, so a send to it goes on only where the wait
 	// takes from it. The second send goes on only where the wait goes on after
@@ -340,10 +418,10 @@ func TestClosingEndsTheWaitForTheClient(t *testing.T) {
 	running.Add(1)
 	cancel()
 	start := time.Now()
-	if running.ends(ctx, 30*time.Second) {
+	if running.ends(ctx, longLimit) {
 		t.Error("the client is given as returned")
 	}
-	if took := time.Since(start); took >= 30*time.Second {
+	if took := time.Since(start); took >= longLimit {
 		t.Errorf("the wait took %v after the close, want none", took)
 	}
 }
@@ -354,23 +432,24 @@ func TestClosingTheElementWhileTheReadWaitsForTheClientEndsIt(t *testing.T) {
 	t.Parallel()
 	const second = "https://second.test/registry"
 	const stuck, next = "https://stuck.test/card", "https://next.test/card"
+	limit := &readLimit{}
 	released := make(chan struct{})
 	defer close(released)
 	transport := newFakeTransport().with(testRegistryURL, registry(stuck, next)).with(second, registry())
 	log := &lineLog{}
 	h := newHarness(t, transport, func(b *Builder) *Builder {
 		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
-			SetFetchTimeout(readTestLimit).
-			SetHTTPClient(&http.Client{Transport: stuckTransport{transport, stuck, false, released}})
+			SetFetchTimeout(longLimit).
+			SetHTTPClient(limit.endedAt(stuck, stuckTransport{transport, stuck, false, released}))
 	})
-	h.element.settings.clientGrace = 30 * time.Second
+	h.element.settings.withTimeout, h.element.settings.clientGrace = limit.with, longLimit
 	// The channel has no room, so a send to it goes on only once the read waits.
 	waiting := make(chan struct{})
-	h.element.registryFetcher.running.returned = waiting
+	h.element.registries.all[0].fetcher.running.returned = waiting
 	readEnded := make(chan struct{})
 	go func() {
 		defer close(readEnded)
-		h.element.loadCards(newRegistryRead(time.Now()))
+		readCards(h.element)
 	}()
 	select {
 	case waiting <- struct{}{}:
@@ -396,43 +475,6 @@ func TestClosingTheElementWhileTheReadWaitsForTheClientEndsIt(t *testing.T) {
 	}
 }
 
-// The whole read has one hour. Where that runs out, the read ends, each
-// registry left unread says why, and the cards already read stay.
-func TestTheWholeReadHasALimit(t *testing.T) {
-	t.Parallel()
-	const second = "https://second.test/registry"
-	const good, keys = "https://good.test/card", "https://good.test/keys"
-	hold := make(chan struct{})
-	defer close(hold)
-	transport := newFakeTransport().with(good, cardFor(good, keys)).with(second, registry())
-	transport.with(testRegistryURL, registry(append([]string{good}, deadCardAddresses(transport, hold, 2)...)...))
-	log := &lineLog{}
-	h := newHarness(t, transport, func(b *Builder) *Builder {
-		return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
-			SetFetchTimeout(60 * time.Second)
-	})
-	if got := h.element.settings.registryReadLimit; got != time.Hour {
-		t.Errorf("the limit on the read is %v, want one hour", got)
-	}
-	h.element.settings.registryReadLimit = readTestLimit
-	start := time.Now()
-	cards := readCards(h.element)
-	if took := time.Since(start); took >= 60*time.Second {
-		t.Errorf("the read took %v, want its limit", took)
-	}
-	if cards[keys] == nil {
-		t.Error("the card read before the limit was not kept")
-	}
-	if got := transport.count("https://dead1.test/card") + transport.count(second); got != 0 {
-		t.Errorf("%d fetches started after the limit, want none", got)
-	}
-	lines := log.with("WARN ")
-	if len(lines) != 4 || !strings.Contains(lines[1], "'"+testRegistryURL+"' ended early because the time to read the registries ran out.") ||
-		!strings.Contains(lines[2], "2 of the 3 agent cards") || !strings.Contains(lines[3], "'"+second+"' could not be read because the time to read the registries ran out.") {
-		t.Errorf("the warnings are %q, want one for the card, two for the first registry, and one for the second", lines)
-	}
-}
-
 // Where the read ends early in the only registry, one warning says why, before
 // the one that counts the cards. A registry that did not arrive has none to
 // count.
@@ -442,16 +484,10 @@ func TestAReadThatEndsEarlySaysWhy(t *testing.T) {
 		name, reason string
 		cards        int
 		stuck        string
-		set          func(*settings)
 	}{
-		{"the client does not return from a card", "an earlier fetch was still running", 3, "https://dead0.test/card",
-			func(s *settings) { s.fetchTimeout = readTestLimit }},
-		{"the client does not return from the last card", "an earlier fetch was still running", 1, "https://dead0.test/card",
-			func(s *settings) { s.fetchTimeout = readTestLimit }},
-		{"the client does not return from the registry", "an earlier fetch was still running", 0, testRegistryURL,
-			func(s *settings) { s.fetchTimeout = readTestLimit }},
-		{"no time is left", "the time to read the registries ran out", 3, "",
-			func(s *settings) { s.registryReadLimit = readTestLimit }},
+		{"the client does not return from a card", "an earlier fetch was still running", 3, "https://dead0.test/card"},
+		{"the client does not return from the last card", "an earlier fetch was still running", 1, "https://dead0.test/card"},
+		{"the client does not return from the registry", "an earlier fetch was still running", 0, testRegistryURL},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -460,17 +496,17 @@ func TestAReadThatEndsEarlySaysWhy(t *testing.T) {
 			transport := newFakeTransport()
 			cards := deadCardAddresses(transport, hold, c.cards)
 			transport.with(testRegistryURL, registry(cards...))
-			log := &lineLog{}
+			log, limit := &lineLog{}, &readLimit{}
 			h := newHarness(t, transport, func(b *Builder) *Builder {
-				return b.SetRegistry(testRegistryURL).SetLogger(slog.New(log)).SetFetchTimeout(60 * time.Second).
-					SetHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				return b.SetRegistry(testRegistryURL).SetLogger(slog.New(log)).SetFetchTimeout(longLimit).
+					SetHTTPClient(limit.endedAt(c.stuck, transportFunc(func(r *http.Request) (*http.Response, error) {
 						if r.URL.String() == c.stuck {
 							<-hold
 						}
 						return transport.RoundTrip(r)
-					})})
+					})))
 			})
-			c.set(&h.element.settings)
+			h.element.settings.withTimeout = limit.with
 			readCards(h.element)
 			failed := "The agent card registry at '" + testRegistryURL + "' could not be read because"
 			if c.cards > 0 {
@@ -508,13 +544,15 @@ func TestAFetchThatDidNotStartSaysWhy(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log := &lineLog{}
-			h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder { return b.SetLogger(slog.New(log)) })
+			h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
+				return b.SetRegistry(testRegistryURL).SetLogger(slog.New(log))
+			})
 			ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 			defer cancel()
 			if c.timeout > 0 {
 				cancel()
 			}
-			h.element.registryFetcher.fetchCard(ctx, card)
+			h.element.registries.all[0].fetcher.fetchCard(ctx, card)
 			lines := log.with("'" + card + "'")
 			if len(lines) != 1 || !strings.HasPrefix(lines[0], "DEBUG ") || !strings.Contains(lines[0], "because "+c.reason+".") {
 				t.Errorf("the lines are %q, want one at debug level that says %q", lines, c.reason)
@@ -568,7 +606,7 @@ func TestClosingTheElementBetweenTwoFetchesEndsTheRead(t *testing.T) {
 			h = newHarness(t, newFakeTransport().with(testRegistryURL, registry(missing, next)).with(second, registry()),
 				func(b *Builder) *Builder {
 					return b.SetRegistry(testRegistryURL).SetRegistry(second).SetLogger(slog.New(log)).
-						SetFetchTimeout(30 * time.Second)
+						SetFetchTimeout(longLimit)
 				})
 			if c.before {
 				h.element.Close()
