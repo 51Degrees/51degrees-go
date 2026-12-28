@@ -63,6 +63,7 @@ type credentialCloud struct {
 	propertiesBody   string
 	jsonStatus       int
 	jsonBody         string
+	moreKeys         string // More evidence keys, each after a comma.
 
 	mu       sync.Mutex
 	requests map[string]recordedRequest
@@ -102,7 +103,7 @@ func (c *credentialCloud) serve(t *testing.T) *httptest.Server {
 			answer(c.propertiesStatus, c.propertiesBody)
 		case "evidencekeys":
 			answer(0, `["header.user-agent","query.user-agent",`+
-				`"query.values","query.license","query.resource"]`)
+				`"query.values","query.license","query.resource"`+c.moreKeys+`]`)
 		case "json":
 			answer(c.jsonStatus, c.jsonBody)
 		default:

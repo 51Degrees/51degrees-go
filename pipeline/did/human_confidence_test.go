@@ -548,3 +548,21 @@ func TestHumanConfidenceSourceString(t *testing.T) {
 		}
 	}
 }
+
+// The reason there is no Value leaves out what the call sent, and everything
+// outside it is as it came.
+func TestHumanConfidenceRedeem_ANullReasonLeavesOutWhatWasSent(t *testing.T) {
+	answer := map[string]any{"redemption": hcTestTransaction, "humanConfidence": nil,
+		"humanConfidenceNullReason": "Not #" + hcTestSealed + "# or #" + hcTestTransaction + "#."}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer["humanConfidenceNullReason"] = "Not #" + hiddenText + "# or #" + hiddenText + "#."
+	want, _ := json.Marshal(answer)
+	for _, status := range []int{200, 503} {
+		if r := hcTestRedeem(t, status, string(body)); r.Body() != string(want) {
+			t.Errorf("the body of a %d is %s, want %s", status, r.Body(), want)
+		}
+	}
+}

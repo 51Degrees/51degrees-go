@@ -35,7 +35,7 @@ func TestGetDataSetName(t *testing.T) {
 		if name == "" {
 			t.Error("the data file gave no name")
 		}
-		if filepath.Base(testDataFilePath) == testLiteDataFile && name != "Lite" {
+		if filepath.Base(testDataFilePath(t)) == testLiteDataFile && name != "Lite" {
 			t.Errorf("the free data file gave the name %q, want Lite", name)
 		}
 	}, t)

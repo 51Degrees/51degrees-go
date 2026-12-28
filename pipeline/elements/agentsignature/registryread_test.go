@@ -19,7 +19,7 @@ const readTestLimit = 10 * time.Second
 
 // readCards reads the registries and gives the cards.
 func readCards(e *Element) map[string]*agentCard {
-	read := newRegistryRead()
+	read := newRegistryRead(e.settings.clock())
 	e.loadCards(read)
 	return read.cards
 }
@@ -104,19 +104,21 @@ func TestARequestWaitsForTheReadOnlyInItsFirstFetchTimeout(t *testing.T) {
 	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
 		return b.SetRegistry(testRegistryURL).SetFetchTimeout(timeout)
 	})
-	read := newRegistryRead()
-	read.started = time.Now().Add(-timeout)
+	now := h.element.settings.clock()
+	read := newRegistryRead(now.Add(-timeout))
 	read.add(&agentCard{jwksURI: testDirectoryURL})
 	h.element.cardsOnce.Do(func() { h.element.cards = read })
 
-	start := time.Now()
-	if h.element.registryCard("https://other.test/keys", start.Add(budget)) != nil {
+	h.element.settings.newTimer = func(left time.Duration) (<-chan time.Time, func() bool) {
+		t.Errorf("the request started to wait %v, want no wait", left)
+		fired := make(chan time.Time)
+		close(fired)
+		return fired, func() bool { return false }
+	}
+	if h.element.registryCard("https://other.test/keys", now.Add(budget)) != nil {
 		t.Error("a card was given for keys that no card names")
 	}
-	if took := time.Since(start); took >= budget {
-		t.Errorf("the request waited %v, want no wait", took)
-	}
-	if h.element.registryCard(testDirectoryURL, start) == nil {
+	if h.element.registryCard(testDirectoryURL, now) == nil {
 		t.Error("the card already read was not given")
 	}
 }
@@ -220,7 +222,7 @@ func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
 	})
 	// Only the read has this limit.
 	h.element.settings.fetchTimeout = readTestLimit
-	read := newRegistryRead()
+	read := newRegistryRead(time.Now())
 	h.element.loadCards(read)
 	if took, want := time.Since(read.started), readTestLimit+time.Second; took < want {
 		t.Errorf("the read took %v, want the limit of the fetch and one second for the client, %v", took, want)
@@ -339,7 +341,7 @@ func TestClosingTheElementWhileTheReadWaitsForTheClientEndsIt(t *testing.T) {
 	readEnded := make(chan struct{})
 	go func() {
 		defer close(readEnded)
-		h.element.loadCards(newRegistryRead())
+		h.element.loadCards(newRegistryRead(time.Now()))
 	}()
 	select {
 	case waiting <- struct{}{}:

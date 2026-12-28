@@ -1026,3 +1026,22 @@ func TestRedeem_StillReportsTheFourObsoleteContextOutcomes(t *testing.T) {
 		}
 	}
 }
+
+// The reason there is no Value leaves out what the call sent, and everything
+// outside it is as it came.
+func TestRedeem_ANullReasonLeavesOutWhatWasSent(t *testing.T) {
+	result := newClientRedeemer(t, clientLicense).redeem(200, `{"context":"sealed-result",`+
+		`"humanConfidence":null,"humanConfidenceNullReason":"Not #sealed-result# or #ABC123#."}`)
+	want := "Not #" + hiddenText + "# or #" + hiddenText + "#."
+	if got, ok := result.HumanConfidence().NullReason(); !ok || got != want {
+		t.Errorf("the reason is %q, want %q", got, want)
+	}
+	unconfirmed := newClientRedeemer(t, clientLicense).redeem(503,
+		`{"humanConfidenceNullReason":"Not #sealed-result# or #ABC123#."}`)
+	if body := unconfirmed.Body(); body != `{"humanConfidenceNullReason":"`+want+`"}` {
+		t.Errorf("the body of a 503 is %q", body)
+	}
+	if result.ContextWord() != "sealed-result" || strings.Contains(result.Body(), "#sealed-result#") {
+		t.Errorf("the body is %q", result.Body())
+	}
+}

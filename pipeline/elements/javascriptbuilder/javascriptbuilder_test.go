@@ -168,11 +168,13 @@ func min(a, b int) int {
 	return b
 }
 
-// renderWith builds the standard sequence+json+javascript pipeline, applies the
-// given evidence, and returns the produced script.
+// renderWith builds the standard sequence+json+javascript pipeline after an
+// element that accepts every key, applies the given evidence, and returns the
+// produced script.
 func renderWith(t *testing.T, evidence map[string]string) string {
 	t.Helper()
 	p, err := core.NewPipelineBuilder().
+		AddFlowElement(acceptsEveryKey()).
 		AddFlowElement(sequence.New(nil)).
 		AddFlowElement(jsonbuilder.New(nil, nil)).
 		AddFlowElement(NewBuilder().SetEndpoint("/51dpipeline/json").Build()).

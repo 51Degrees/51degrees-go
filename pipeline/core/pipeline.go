@@ -223,11 +223,11 @@ func (p *pipeline) process(fd *flowData) error {
 			if fe.Element != nil {
 				key = fe.Element.DataKey()
 			}
-			p.logger.Error("error during flow element processing", "element", key, "error", fe.Err)
+			p.logger.Error("error during flow element processing", "element", key, "error", ErrorLogText(fmt.Sprint(fe.Err), fd))
 		}
 		return nil
 	}
-	return &ProcessError{Errors: fd.Errors()}
+	return newProcessError(fd.Errors(), fd)
 }
 
 // processElement runs a single element, converting any panic into a collected
@@ -235,7 +235,7 @@ func (p *pipeline) process(fd *flowData) error {
 func (p *pipeline) processElement(e FlowElement, fd *flowData) {
 	defer func() {
 		if r := recover(); r != nil {
-			fd.AddError(fmt.Errorf("panic processing element '%s': %v", e.DataKey(), r), e)
+			fd.AddError(panicError(e, r, fd), e)
 		}
 	}()
 	if err := e.Process(fd); err != nil {

@@ -42,7 +42,7 @@ const (
 // garbage collector.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L107
 func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestClosingTheFlowDataReleasesTheResults(t *testing.T) {
 // releases the native results of a DeviceData at once, and leaves the
 // DeviceData and its Flow Data readable, with the values read before.
 func TestCloseResourcesReleasesTheResultsAndKeepsWhatWasRead(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func processAndDrop(t *testing.T, pipeline core.Pipeline,
 // nothing holds the DeviceData.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/features/resource-cleanup.md?plain=1#L60-L61
 func TestResultsOfDeviceDataNoLongerHeldAreReleased(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)

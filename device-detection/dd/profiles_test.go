@@ -127,7 +127,7 @@ func TestIndexedProfileIdsMatchTheFullRead(t *testing.T) {
 
 	indexed := NewResourceManager()
 	if err := InitManagerFromFileWithIndexedProperties(indexed,
-		*NewConfigHash(Balanced), "", testDataFilePath,
+		*NewConfigHash(Balanced), "", testDataFilePath(t),
 		[]string{"PlatformName"}); err != nil {
 		t.Fatalf("InitManagerFromFileWithIndexedProperties failed: %v", err)
 	}
