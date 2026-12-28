@@ -782,6 +782,16 @@ var neverSent = []string{"header.cookie", "request-query", "request-path"}
 // service needs them to create a 51Did from a hashed email.
 var sentIfAccepted = []string{"id.email", "id.salt"}
 
+// requestMethodHeader is a header the request leaves out, matched as the whole
+// key, because the request-method it carries is server.request-method.
+const requestMethodHeader = core.PrefixHeader + ".request-method"
+
+// connectionKeys lists the keys that say how the request reached this server.
+// They're sent only if the cloud service lists them.
+var connectionKeys = []string{core.PrefixServer + ".request-scheme",
+	core.PrefixHeader + ".forwarded", core.PrefixHeader + ".x-origin-proto",
+	core.PrefixHeader + ".x-forwarded-proto"}
+
 // prefix51D is how the name of a cookie or parameter that 51Degrees sets
 // starts, in lower case.
 const prefix51D = "51d_"
@@ -808,7 +818,8 @@ func isAccepted(fd core.FlowData, key string) bool {
 
 // isSent reports whether the request carries the Evidence key of fd, by the
 // rules the specification gives for the request, compared without regard to
-// case. They leave out the web request, the neverSent keys, the
+// case. They leave out the web request, the neverSent keys, the keys
+// core.IsNeverPassedOn gives, the requestMethodHeader, the
 // sentIfAccepted keys no Flow Element accepts, the cookies whose names don't
 // start 51D_, and the parameters whose names don't start 51D_ and that no
 // Flow Element accepts. Every other key is sent, whether or not the cloud
@@ -817,7 +828,8 @@ func isAccepted(fd core.FlowData, key string) bool {
 // See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func isSent(fd core.FlowData, key string) bool {
 	lower := strings.ToLower(key)
-	if lower == core.EvidenceHTTPRequest || isNamed(lower, neverSent) {
+	if lower == core.EvidenceHTTPRequest || lower == requestMethodHeader ||
+		isNamed(lower, neverSent) || core.IsNeverPassedOn(lower) {
 		return false
 	}
 	if isNamed(lower, sentIfAccepted) && !isAccepted(fd, key) {
@@ -877,11 +889,18 @@ func withProperties(names, more []string) []string {
 	return out
 }
 
+// isUnlistedConnectionKey reports whether key is one of the connectionKeys, in
+// any letter case, and the cloud service doesn't list it.
+func (e *CloudRequestEngine) isUnlistedConnectionKey(key string) bool {
+	return slices.Contains(connectionKeys, strings.ToLower(key)) &&
+		!e.EvidenceKeyFilter().Include(key)
+}
+
 // resolveEvidence returns the values of all, the Evidence of fd, that isSent
 // lets through, each with its prefix removed, leaving out any that strips to
-// a field the engine writes itself. The keys the cloud service accepts do not
-// limit it, as what the service uses changes and the other Evidence helps it
-// improve.
+// a field the engine writes itself, and the connectionKeys the cloud service
+// does not list. Other Evidence is sent whether or not it is listed, as what
+// the service uses changes and that Evidence helps it improve.
 // Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
 // prefix is the whole key, giving query the precedence of query Evidence
@@ -893,7 +912,7 @@ func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, all map[string]an
 	}
 	best := map[string]choice{}
 	for key, raw := range all {
-		if !isSent(fd, key) {
+		if !isSent(fd, key) || e.isUnlistedConnectionKey(key) {
 			continue
 		}
 		prefix, field := core.SplitEvidenceKey(key)

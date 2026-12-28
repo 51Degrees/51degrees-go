@@ -144,7 +144,9 @@ it accepts.
 
 The Cloud Request Engine sends the cloud service the cookies whose names start
 with `51D_`, and the parameters whose names start with `51D_` or whose keys a
-Flow Element in the Pipeline accepts.
+Flow Element in the Pipeline accepts. The eight keys that
+`core.IsNeverPassedOn` gives, such as `query.host`, aren't sent, whatever
+accepts them.
 
 ```go
 pipeline, err := web.AssemblePipeline(web.PipelineConfig{}, myElements...)

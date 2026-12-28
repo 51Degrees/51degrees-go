@@ -111,6 +111,26 @@ const (
 	EvidenceRequestQuery  = PrefixServer + ".request-query"
 )
 
+// neverPassedOn lists the Evidence keys that IsNeverPassedOn gives.
+var neverPassedOn = map[string]bool{
+	PrefixQuery + ".signature":       true,
+	PrefixQuery + ".signature-input": true,
+	PrefixQuery + ".signature-agent": true,
+	PrefixQuery + ".host":            true,
+	PrefixQuery + ".protocol":        true,
+	PrefixQuery + ".request-method":  true,
+	PrefixQuery + ".request-path":    true,
+	PrefixQuery + ".request-query":   true,
+}
+
+// IsNeverPassedOn reports whether key is one of the eight query Evidence keys
+// that the Cloud Request Engine, the Usage Sharing Element, and the
+// JavaScript Builder Element leave out of what they pass on, whichever
+// Element accepts them. It compares the whole key, without regard to case. A
+// Flow Element that accepts one of them for its own use still gets it.
+// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
+func IsNeverPassedOn(key string) bool { return neverPassedOn[strings.ToLower(key)] }
+
 // webRequestPlaceholder is what formatting a WebRequest prints.
 const webRequestPlaceholder = "[web request]"
 

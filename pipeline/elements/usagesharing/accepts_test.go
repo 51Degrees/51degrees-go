@@ -198,6 +198,38 @@ func TestUsageSharingNeverSharesASealedResultOrItsPage(t *testing.T) {
 	}
 }
 
+// The eight keys that are never passed on aren't shared, though a Pipeline
+// accepts them. The headers and the method of the request line are.
+func TestUsageSharingSharesNoneOfTheKeysNeverPassedOn(t *testing.T) {
+	accepted := func(string) bool { return true }
+	for _, shareAll := range []bool{false, true} {
+		e := NewBuilder().SetShareAllEvidence(shareAll).
+			SetShareAllQueryStringParameters(true).Build()
+		for key, want := range map[string]bool{
+			"query.signature":       false,
+			"Query.Signature-Input": false,
+			"query.signature-agent": false,
+			"QUERY.HOST":            false,
+			"query.protocol":        false,
+			"query.request-method":  false,
+			"query.request-path":    false,
+			"query.request-query":   false,
+			"query.hostname":        true,
+			"header.host":           true,
+			"header.signature":      true,
+			"server.request-method": true,
+			"server.request-scheme": true,
+			"header.forwarded":      true,
+		} {
+			if got := e.isSharedIn(key, accepted); got != want {
+				t.Errorf("share all %v: isSharedIn(%q) = %v, want %v",
+					shareAll, key, got, want)
+			}
+		}
+		e.Close()
+	}
+}
+
 // An element before usage sharing accepts a sealed result, its page, and a
 // campaign, in the Evidence or in the web request. Only the campaign is sent.
 func TestUsageSharingSendsNoSealedResultOrItsPage(t *testing.T) {
