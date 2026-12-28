@@ -31,11 +31,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 // DefaultEndpoint is the cloud endpoint used where neither WithEndpoint nor
@@ -127,6 +129,10 @@ type Client struct {
 	origin      string
 	http        *http.Client
 	now         func() time.Time
+
+	// hidden are the values no error holds, being the Resource Key, the
+	// License Key and, where it is several keys in one, each of them.
+	hidden []string
 
 	mu          sync.Mutex
 	keys        []PublicKey
@@ -227,6 +233,8 @@ func (b *ClientBuilder) build() *Client {
 		endpoint:    b.endpoint,
 		origin:      b.origin,
 		now:         b.now,
+		hidden: append([]string{b.resourceKey},
+			hiding.LicenseKeys(b.licenseKey)...),
 	}
 	if c.now == nil {
 		c.now = func() time.Time { return time.Now().UTC() }
@@ -439,7 +447,7 @@ func (c *Client) newFormRequest(
 // request that did not complete returns the transport's error, with the
 // Resource Key, the License Key and each of hidden left out.
 func (c *Client) send(req *http.Request, hidden ...string) (int, string, error) {
-	hidden = append([]string{c.resourceKey, c.licenseKey}, hidden...)
+	hidden = append(slices.Clip(c.hidden), hidden...)
 	req.Header.Set("User-Agent", UserAgent)
 	if c.origin != "" {
 		req.Header.Set("Origin", c.origin)
@@ -482,7 +490,7 @@ func (c *Client) failure(
 	body string,
 	message string,
 	hidden []string) error {
-	hidden = append([]string{c.resourceKey, c.licenseKey}, hidden...)
+	hidden = append(slices.Clip(c.hidden), hidden...)
 	body = hide(body, hidden)
 	if len(body) > maximumErrorBody {
 		body = body[:maximumErrorBody] + "..."
@@ -527,62 +535,10 @@ func errorsText(value interface{}, body string) string {
 	return strings.Join(parts, " ")
 }
 
-// hide returns the text with each value left out whole, in its plain and
-// URL encoded forms. The longest value goes first, so a short value that is
-// part of a longer one cannot break it up before it is found. A JSON body
-// can hold a value escaped, so a body that changes once decoded is written
-// again from the decoded form.
+// hide returns the text with each value left out whole, in any letter case,
+// and in its plain, URL encoded and JSON escaped forms.
 func hide(text string, values []string) string {
-	var hidden []string
-	for _, v := range values {
-		if v != "" {
-			hidden = append(hidden, v)
-		}
-	}
-	if len(hidden) == 0 {
-		return text
-	}
-	sort.Slice(hidden, func(i, j int) bool {
-		return len(hidden[i]) > len(hidden[j])
+	return hiding.New(values...).Replace(text, func(string) string {
+		return hiddenText
 	})
-	var parsed interface{}
-	if json.Unmarshal([]byte(text), &parsed) == nil {
-		cleaned := hideIn(parsed, hidden)
-		before, _ := json.Marshal(parsed)
-		after, _ := json.Marshal(cleaned)
-		if string(before) != string(after) {
-			text = string(after)
-		}
-	}
-	for _, v := range hidden {
-		for _, form := range []string{
-			v, url.QueryEscape(v), url.PathEscape(v)} {
-			text = strings.ReplaceAll(text, form, hiddenText)
-		}
-	}
-	return text
-}
-
-func hideIn(value interface{}, hidden []string) interface{} {
-	switch v := value.(type) {
-	case string:
-		for _, h := range hidden {
-			v = strings.ReplaceAll(v, h, hiddenText)
-		}
-		return v
-	case []interface{}:
-		c := make([]interface{}, len(v))
-		for i, item := range v {
-			c[i] = hideIn(item, hidden)
-		}
-		return c
-	case map[string]interface{}:
-		c := make(map[string]interface{}, len(v))
-		for name, item := range v {
-			c[hideIn(name, hidden).(string)] = hideIn(item, hidden)
-		}
-		return c
-	default:
-		return v
-	}
 }

@@ -40,10 +40,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 // DataKey is the Element Data key under which the Cloud Request Engine stores
@@ -250,6 +252,11 @@ type CloudRequestEngine struct {
 	licenseKey  string
 	origin      string
 
+	// licenseKeys are the License Key and, where it is several keys in one,
+	// each of them, which no error, log entry or answer kept may hold.
+	// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes
+	licenseKeys hiding.Values
+
 	// requestedProperties are the fully qualified names of the Properties a
 	// request asks for, sent as values beside whichever key is set.
 	requestedProperties []string
@@ -420,8 +427,8 @@ func (e *CloudRequestEngine) startRequest(form url.Values) (*requestTask, error)
 		defer func() {
 			if r := recover(); r != nil {
 				t.body = ""
-				t.err = fmt.Errorf("panic processing element '%s': %v",
-					e.DataKey(), r)
+				t.err = fmt.Errorf("panic processing element '%s': %s",
+					e.DataKey(), hide(fmt.Sprint(r), e.secretsIn(form)))
 			}
 		}()
 		body, err := e.makeDataRequest(form)
@@ -481,38 +488,41 @@ func (e *CloudRequestEngine) makeDataRequest(form url.Values) (string, error) {
 	}
 	if !json.Valid(raw) {
 		return "", NewCloudResponseError(
-			fmt.Sprintf("failed to parse the response from cloud service at '%s' as JSON",
-				e.dataEndpoint), resp.StatusCode, resp.Header)
+			hide(fmt.Sprintf("failed to parse the response from cloud service at '%s' as JSON",
+				e.dataEndpoint), e.licenseKeys), resp.StatusCode, resp.Header)
 	}
 	return string(raw), nil
 }
 
 // postEndpoint posts form to endpoint as URL-encoded form data, so the
-// credentials it holds stay out of the URL, and returns the checked answer.
-// No message it builds holds the License Key, or the sealed result or the
-// transaction the form carries.
+// credentials it holds stay out of the URL, and returns the checked answer,
+// with the License Key hidden in every string of it, because a value or the
+// reason there is none can be sent to the page. No message it builds holds
+// the License Key, or the sealed result or the transaction the form carries.
 func (e *CloudRequestEngine) postEndpoint(endpoint string, form url.Values) ([]byte, *http.Response, error) {
 	secrets := e.secretsIn(form)
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, hideInError(err, secrets)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	e.setCommonHeaders(req)
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return nil, nil, NewCloudRequestError(fmt.Sprintf("error contacting cloud service at '%s'", endpoint),
+		return nil, nil, NewCloudRequestError(
+			hide(fmt.Sprintf("error contacting cloud service at '%s'", endpoint), secrets),
 			hideInError(redactResourceKey(err), secrets))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	resp.Header = hideInHeaders(resp.Header, secrets)
 	e.logWarnings(raw, secrets)
 
 	if err := e.checkResponse(endpoint, resp.StatusCode, resp.Header, raw, secrets); err != nil {
 		return nil, nil, err
 	}
-	return raw, resp, nil
+	return []byte(e.licenseKeys.ReplaceInJSON(string(raw), asterisks)), resp, nil
 }
 
 // credentials returns the configured keys as the form fields the cloud
@@ -529,61 +539,50 @@ func (e *CloudRequestEngine) credentials() url.Values {
 	return form
 }
 
-// licenseKeys returns the License Key, which no error or log entry may hold
-// in full, or none.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/features/logging.md#license-keys
-func (e *CloudRequestEngine) licenseKeys() []string {
-	if e.licenseKey == "" {
-		return nil
-	}
-	return []string{e.licenseKey}
-}
-
 // secretsIn gives the values no message may hold, in whole or in part,
 // being the License Key, and the sealed result and the transaction form
 // carries.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes
-func (e *CloudRequestEngine) secretsIn(form url.Values) []string {
-	secrets := e.licenseKeys()
-	for _, field := range []string{"humanconfidence", "transaction"} {
-		if value := form.Get(field); value != "" {
-			secrets = append(secrets, value)
-		}
-	}
-	return secrets
+func (e *CloudRequestEngine) secretsIn(form url.Values) hiding.Values {
+	return e.licenseKeys.With(form.Get(sealedResultField),
+		form.Get(transactionField))
 }
 
-// hide returns text with each of secrets, and its URL-encoded form, replaced
-// by as many asterisks as it has characters, so no part of it is shown.
-func hide(text string, secrets []string) string {
-	sorted := slices.Clone(secrets)
-	slices.SortFunc(sorted, func(a, b string) int { return len(b) - len(a) })
-	for _, secret := range sorted {
-		if secret == "" {
-			continue
-		}
-		forms := []string{secret}
-		if encoded := url.QueryEscape(secret); encoded != secret {
-			forms = append(forms, encoded)
-		}
-		for _, f := range forms {
-			text = strings.ReplaceAll(text, f, strings.Repeat("*", len([]rune(f))))
-		}
-	}
-	return text
+// hide returns text with each of secrets, in any letter case and in its
+// URL-encoded and JSON-escaped forms, replaced by as many asterisks as it has
+// characters, so no part of it is shown.
+func hide(text string, secrets hiding.Values) string {
+	return secrets.Replace(text, asterisks)
+}
+
+// asterisks returns as many asterisks as found has characters.
+func asterisks(found string) string {
+	return strings.Repeat("*", utf8.RuneCountInString(found))
 }
 
 // hideInError returns err with none of secrets in its message, keeping its
 // type where the message holds none.
-func hideInError(err error, secrets []string) error {
-	if err == nil || len(secrets) == 0 {
-		return err
+func hideInError(err error, secrets hiding.Values) error {
+	if err == nil {
+		return nil
 	}
 	text := err.Error()
 	if hidden := hide(text, secrets); hidden != text {
 		return errors.New(hidden)
 	}
 	return err
+}
+
+// hideInHeaders returns a copy of an answer's headers, which an error for the
+// answer carries, with secrets hidden in every value.
+func hideInHeaders(headers http.Header, secrets hiding.Values) http.Header {
+	out := headers.Clone()
+	for _, values := range out {
+		for i, value := range values {
+			values[i] = hide(value, secrets)
+		}
+	}
+	return out
 }
 
 // reportPropertiesNotReturned compares the Properties a request asked for
@@ -747,7 +746,8 @@ const maxLoggedContentBytes = 512
 // The License Key is masked in each message, as the cloud service may write
 // it in its answer.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
-func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets []string) error {
+func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets hiding.Values) error {
+	url = hide(url, secrets)
 	if status >= 300 && status < 400 {
 		// Any 3xx is a failure, as the engine never follows a redirect and
 		// sends no conditional request that a 304 would answer. The body and
@@ -770,9 +770,9 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 		// The content is masked before it is cut, so a License Key across
 		// the cut is still found.
 		content := truncate(hide(string(raw), secrets), maxLoggedContentBytes)
-		return NewCloudResponseError(hide(
+		return NewCloudResponseError(
 			fmt.Sprintf("Cloud service at '%s' returned status code '%d' with content %s",
-				url, status, content), secrets), status, headers)
+				url, status, content), status, headers)
 	}
 	return nil
 }
@@ -780,7 +780,7 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 // logWarnings logs each entry of an answer's warnings array as a warning. It
 // runs on every answer the engine reads, from discovery and data requests
 // alike, with the License Key masked.
-func (e *CloudRequestEngine) logWarnings(raw []byte, secrets []string) {
+func (e *CloudRequestEngine) logWarnings(raw []byte, secrets hiding.Values) {
 	for _, w := range extractMessages(raw, "warnings") {
 		e.Logger().Warn("cloud service warning", "warning", hide(w, secrets))
 	}
@@ -1006,19 +1006,22 @@ func (e *CloudRequestEngine) getEndpoint(endpoint string, appendResource bool) (
 	}
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, hideInError(err, e.licenseKeys)
 	}
 	e.setCommonHeaders(req)
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
 		// The transport error embeds the request URL, which carries the
 		// resource key on this endpoint; redact it before wrapping.
-		return nil, NewCloudRequestError(fmt.Sprintf("error contacting cloud service at '%s'", endpoint), redactResourceKey(err))
+		return nil, NewCloudRequestError(
+			hide(fmt.Sprintf("error contacting cloud service at '%s'", endpoint), e.licenseKeys),
+			hideInError(redactResourceKey(err), e.licenseKeys))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	e.logWarnings(raw, e.licenseKeys())
-	if err := e.checkResponse(endpoint, resp.StatusCode, resp.Header, raw, e.licenseKeys()); err != nil {
+	resp.Header = hideInHeaders(resp.Header, e.licenseKeys)
+	e.logWarnings(raw, e.licenseKeys)
+	if err := e.checkResponse(endpoint, resp.StatusCode, resp.Header, raw, e.licenseKeys); err != nil {
 		return nil, err
 	}
 	return raw, nil
