@@ -79,7 +79,7 @@ func unusableFiles(good []byte) []unusableFile {
 
 func readGoodFile(t *testing.T) []byte {
 	t.Helper()
-	good, err := os.ReadFile("../51Degrees-LiteV4.1.hash")
+	good, err := os.ReadFile(liteDataFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}

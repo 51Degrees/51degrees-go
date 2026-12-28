@@ -40,6 +40,9 @@ import (
 type capture struct {
 	mu     sync.Mutex
 	bodies [][]byte
+	// arrived wakes the test that waits for messages, and is nil until one
+	// does.
+	arrived *sync.Cond
 }
 
 func (c *capture) server() *httptest.Server {
@@ -52,6 +55,9 @@ func (c *capture) server() *httptest.Server {
 		data, _ := io.ReadAll(gz)
 		c.mu.Lock()
 		c.bodies = append(c.bodies, data)
+		if c.arrived != nil {
+			c.arrived.Broadcast()
+		}
 		c.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))

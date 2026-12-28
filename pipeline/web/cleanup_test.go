@@ -60,8 +60,9 @@ func (e *closingEngine) Process(fd core.FlowData) error {
 	return nil
 }
 
-// The middleware closes the Flow Data of each request when the request ends,
-// and that cleans up the Element Data that needs it. So a page that never
+// When each request ends the middleware cleans up the Element Data that
+// needs it, with core.CloseResources, for a page and for the JavaScript and
+// JSON endpoints. So a page that never
 // reads the Element Data, and the JavaScript and JSON endpoints, leave
 // nothing to the garbage collector.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L18
@@ -87,10 +88,17 @@ func TestTheMiddlewareCleansUpElementDataThatNeedsIt(t *testing.T) {
 
 	requests := append([]struct{ method, path string }{
 		{http.MethodGet, "/page"}}, clientSideEndpoints...)
-	for _, r := range requests {
+	seen := make([]*closingData, len(requests))
+	for i, r := range requests {
 		fetch(t, srv, r.method, r.path, "")
-		data := <-engine.seen
-		if n := data.closed.Load(); n != 1 {
+		seen[i] = <-engine.seen
+	}
+	// The middleware calls core.CloseResources in a defer, which can run
+	// after the client has read the JavaScript. Close waits for every handler
+	// to return, defers included, so every close made in one is counted.
+	srv.Close()
+	for i, r := range requests {
+		if n := seen[i].closed.Load(); n != 1 {
 			t.Errorf("after %s %s the Element Data was closed %d times, "+
 				"want once", r.method, r.path, n)
 		}

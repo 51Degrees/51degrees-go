@@ -339,7 +339,7 @@ func WithRandomization(seconds int) EngineOptions {
 
 // WithProperties sets the list of properties the engine will load and return.
 // Passing an empty slice (or omitting this option entirely) signals the engine
-// to load and return all available properties — the C library interprets an
+// to load and return all available properties, because the C library reads an
 // empty properties string as "all properties required".
 func WithProperties(properties []string) EngineOptions {
 	return func(cfg *Engine) error {

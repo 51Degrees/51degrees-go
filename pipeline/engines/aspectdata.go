@@ -126,11 +126,16 @@ func (d *BaseAspectData) AddedToFlowData(fd core.FlowData, key string, data core
 // Get returns the value of a Property by name. Where the Property is absent
 // and the Engine that populates the data is known, the error is a
 // core.PropertyMissingError that gives the reason.
+// Once the Flow Data that held the data is closed, the error wraps
+// core.ErrElementDataClosed.
 // See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/properties.md#missing-properties
 func (d *BaseAspectData) Get(propertyName string) (any, error) {
 	v, err := d.BaseElementData.Get(propertyName)
 	if err == nil {
 		return v, nil
+	}
+	if d.Closed() {
+		return nil, err
 	}
 	s := d.source.Load()
 	if s == nil {

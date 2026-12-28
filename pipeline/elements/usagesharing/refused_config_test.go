@@ -28,6 +28,7 @@ package usagesharing
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -86,12 +87,29 @@ func TestANegativeQueueSizeIsRefusedWithoutAPanic(t *testing.T) {
 }
 
 // An add timeout of zero or less discards an entry whenever the queue has no
-// room at that moment, so it is refused.
-func TestAnAddTimeoutOfZeroOrLessIsRefused(t *testing.T) {
-	refuses(t, NewBuilder().SetAddTimeout(0),
-		map[string]any{"AddTimeoutMilliseconds": 0})
-	refuses(t, NewBuilder().SetAddTimeout(-time.Millisecond),
-		map[string]any{"AddTimeoutMilliseconds": -1})
+// room at that moment. It still builds, from code and from configuration, and
+// the element logs one warning saying so.
+func TestAnAddTimeoutOfZeroOrLessBuildsWithAWarning(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Millisecond} {
+		log := &usageLog{}
+		e := NewBuilder().SetAddTimeout(d).SetLogger(slog.New(log)).Build()
+		p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+		if err != nil {
+			t.Fatalf("an add timeout of %s gives %v, want a Pipeline", d, err)
+		}
+		p.Close()
+		if got := len(log.matching(slog.LevelWarn, "add timeout")); got != 1 {
+			t.Errorf("an add timeout of %s gives %d warnings, want 1", d, got)
+		}
+	}
+	for _, ms := range []int{0, -1} {
+		e, err := Factory(map[string]any{"AddTimeoutMilliseconds": ms}, nil)
+		if err != nil {
+			t.Errorf("Factory with AddTimeoutMilliseconds %d gives %v", ms, err)
+			continue
+		}
+		e.Close()
+	}
 }
 
 // A queue size equal to the minimum entries per message holds a whole
@@ -113,5 +131,17 @@ func TestAQueueSizeAtTheMinimumEntriesIsAccepted(t *testing.T) {
 		"TakeTimeoutMilliseconds":  0,
 	}, nil); err != nil {
 		t.Fatalf("Factory refuses the same configuration in a file: %v", err)
+	}
+}
+
+// With an add timeout of zero an entry is added whenever the queue has room,
+// so a queue with room for every entry discards none.
+func TestAnAddTimeoutOfZeroAddsWhileTheQueueHasRoom(t *testing.T) {
+	e := NewBuilder().SetAddTimeout(0).SetMaximumQueueSize(1000).Build()
+	defer e.Close()
+	for i := 0; i < 500; i++ {
+		if !e.add(&record{}) {
+			t.Fatalf("entry %d was discarded with room in the queue", i+1)
+		}
 	}
 }

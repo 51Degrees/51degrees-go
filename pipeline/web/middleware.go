@@ -41,6 +41,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/javascriptbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/setheaders"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/requesthost"
 )
 
 // Default intercepted URL paths.
@@ -122,12 +123,19 @@ func FromContext(ctx context.Context) (core.FlowData, bool) {
 
 // Handler wraps next so that every request is processed by the Pipeline and the
 // resulting Flow Data is attached to the request context. The intercepted
-// endpoints are served directly and do not call next. The Flow Data is closed
-// when the request ends, which cleans up the Element Data that needs it, such
-// as Element Data holding native results, and gives its Element Data back to
-// the pools, so neither may be kept once next returns. A time limit such as
-// http.TimeoutHandler goes around the handler Handler returns, not inside it,
-// because the handler inside a time limit keeps running after it has given up.
+// endpoints are served directly and do not call next. When any request ends,
+// including one to the intercepted endpoints, core.CloseResources closes each
+// Element Data that is an io.Closer and that no cache shares, such as the
+// on-premise Device Detection and IP Intelligence data, so their native
+// results are released at once. The Flow Data and its other Element Data are
+// left to the garbage collector rather than closed, so a value read from them
+// after the request is still the value the request gave, whether a handler
+// or a Flow Element kept them. After the request, a value already read from
+// native results is still given, and one not read before can fail, so read
+// the values needed while the request runs. A time limit such as
+// http.TimeoutHandler goes around the handler Handler returns, not inside
+// it, because the handler inside a time limit keeps running after it has
+// given up.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/web-integration.md?plain=1#L27-L28
 func (m *Middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +149,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		fd, _ := m.process(r)
-		defer fd.Close()
+		defer core.CloseResources(fd)
 		m.applyResponseHeaders(w, fd)
 		ctx := context.WithValue(r.Context(), flowDataKey, fd)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -172,7 +180,7 @@ func (m *Middleware) run(fd core.FlowData) (failed bool) {
 	// a recovered panic is logged so production failures are still visible.
 	defer func() {
 		if rec := recover(); rec != nil {
-			m.logger().Warn("panic recovered during pipeline processing", "error", rec)
+			m.logger().Warn("panic recovered during pipeline processing", "error", core.ErrorLogText(fmt.Sprint(rec), fd))
 			failed = true
 		}
 	}()
@@ -183,6 +191,28 @@ func (m *Middleware) run(fd core.FlowData) (failed bool) {
 // logger returns a logger for the middleware: slog.Default, since the Pipeline
 // does not expose its own.
 func (m *Middleware) logger() *slog.Logger { return slog.Default() }
+
+// signatureHeaders are the headers whose value is a structured field, which
+// can be sent in more than one line and is read whole. Their lines are joined
+// with a comma and a space in the order sent, and an empty line keeps its
+// comma, so the value is the one RFC 9110 section 5.2 gives.
+var signatureHeaders = map[string]bool{
+	"signature":       true,
+	"signature-input": true,
+	"signature-agent": true,
+}
+
+// joinLines joins the lines of a header with a comma and a space. The spaces
+// and tabs at the ends of a line are not part of its value, and net/http
+// keeps them over HTTP/2, so each line is trimmed first.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-2.1
+func joinLines(lines []string) string {
+	trimmed := make([]string, len(lines))
+	for i, line := range lines {
+		trimmed[i] = strings.Trim(line, " \t")
+	}
+	return strings.Join(trimmed, ", ")
+}
 
 // populateEvidence adds Evidence from the HTTP request: headers (except cookie),
 // cookies, query and form parameters, client IP, host and protocol, the
@@ -195,10 +225,15 @@ func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 			continue
 		}
 		if len(values) > 0 {
-			fd.AddEvidence("header."+strings.ToLower(name), values[0])
+			key := strings.ToLower(name)
+			value := values[0]
+			if signatureHeaders[key] {
+				value = joinLines(values)
+			}
+			fd.AddEvidence("header."+key, value)
 		}
 	}
-	fd.AddEvidence("header.host", r.Host)
+	fd.AddEvidence("header.host", requesthost.Of(r))
 
 	for _, c := range r.Cookies() {
 		fd.AddEvidence("cookie."+c.Name, c.Value)
@@ -337,7 +372,7 @@ const failedCacheControl = "private, no-cache"
 func (m *Middleware) serveCacheable(w http.ResponseWriter, r *http.Request,
 	contentType string, content func(core.FlowData) []byte) {
 	fd := m.newFlowData(r)
-	defer fd.Close()
+	defer core.CloseResources(fd)
 	etag := m.etag(fd)
 	matched := ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
 	// Reflect the request Origin so a cross-origin client-side callback to these

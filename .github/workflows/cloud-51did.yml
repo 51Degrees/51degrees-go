@@ -1,0 +1,101 @@
+name: Cloud 51Did Tests
+
+# Runs the live 51Did client tests (TestLive in pipeline/did/live_test.go)
+# against the cloud, with the Resource Key that carries the FODid product and
+# the License Key of the same account, which redeem needs.
+#
+# _51DEGREES_RESOURCE_KEY_51DID and _51DEGREES_LICENSE_KEY_51DID come from
+# the organization secrets of the same names, and _51DEGREES_CLOUD_ENDPOINT
+# from the organization variable CLOUD_STAGING_ENDPOINT, as for the other
+# languages' 51Did packages. The tests ask the staging cloud, because they
+# check what it does.
+#
+# The job fails when a name is empty or when a test was skipped or did not
+# run. A cloud test that passes without calling the cloud has proved
+# nothing. A pull request from a fork gets no secrets, so run this workflow
+# from a branch in this repository.
+
+on:
+  workflow_dispatch:
+  # Nightly as well, so a change in what the service answers is found the
+  # next morning rather than by a customer. The other 51Did packages run ten
+  # minutes apart so they do not all ask production at once.
+  schedule:
+    - cron: '50 5 * * *'
+  pull_request:
+    branches: [main, rc]
+    # The package, and the files that set the job's Go version and build.
+    paths:
+      - 'pipeline/did/**'
+      - 'pipeline/go.mod'
+      - 'pipeline/go.sum'
+      - 'go.work'
+      - '.github/workflows/cloud-51did.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-51did:
+    name: Cloud 51Did
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pipeline/go.mod
+          cache: false
+
+      # go test -run exits 0 when its pattern matches nothing, so the job
+      # requires a PASS line. With every name set, a test that still skips
+      # does so by design, and is shown as a warning. A pull request from a
+      # fork gets no secrets, so it passes with a warning. -count=1 calls the
+      # cloud on every run rather than replaying a cached result.
+      - name: Live 51Did tests against the cloud
+        working-directory: pipeline
+        shell: bash
+        env:
+          _51DEGREES_CLOUD_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+          _51DEGREES_RESOURCE_KEY_51DID: ${{ secrets._51DEGREES_RESOURCE_KEY_51DID }}
+          _51DEGREES_LICENSE_KEY_51DID: ${{ secrets._51DEGREES_LICENSE_KEY_51DID }}
+        run: |
+          # Each name, with the organization variable or secret it comes from.
+          declare -A source=(
+            [_51DEGREES_CLOUD_ENDPOINT]='organization variable CLOUD_STAGING_ENDPOINT'
+            [_51DEGREES_RESOURCE_KEY_51DID]='organization secret _51DEGREES_RESOURCE_KEY_51DID'
+            [_51DEGREES_LICENSE_KEY_51DID]='organization secret _51DEGREES_LICENSE_KEY_51DID'
+          )
+          missing=0
+          for name in _51DEGREES_CLOUD_ENDPOINT _51DEGREES_RESOURCE_KEY_51DID _51DEGREES_LICENSE_KEY_51DID; do
+            if [ -z "${!name}" ]; then
+              missing=1
+              if [ "${{ github.event.pull_request.head.repo.fork == true }}" != 'true' ]; then
+                echo "::error::$name is empty or missing. It comes from the ${source[$name]}."
+              fi
+            fi
+          done
+          if [ $missing -ne 0 ] && [ "${{ github.event.pull_request.head.repo.fork == true }}" = 'true' ]; then
+            echo "::warning title=No keys::A fork has no secrets, so the cloud 51Did tests did not run."
+            exit 0
+          fi
+          if [ $missing -ne 0 ]; then exit 1; fi
+          set +e
+          output=$(go test -count=1 -v -run '^TestLive' ./did/ 2>&1)
+          status=$?
+          set -e
+          echo "$output"
+          if ! grep -q -- '--- PASS: TestLive' <<< "$output"; then
+            echo "::error::No live 51Did test passed, so they failed, were skipped or did not run."
+            status=1
+          fi
+          # grep finds nothing when no test skipped, which pipefail would
+          # otherwise make the step's failure.
+          { grep -o -- '--- SKIP: TestLive[^ ]*' <<< "$output" || true; } |
+            while read -r _ _ name; do
+              echo "::warning::$name skipped."
+            done
+          exit $status

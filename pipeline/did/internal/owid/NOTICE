@@ -1,0 +1,10 @@
+This folder holds the OWID parser from owid-go, https://github.com/SWAN-community/owid-go,
+at commit 4a0ba2fd9184 (module version v0.1.7-0.20261006162517-4a0ba2fd9184), under the
+Apache License, Version 2.0, in LICENSE beside this file.
+
+Copied files: owid.go, parse.go, status.go, crypto.go and io.go.
+
+Changed: owid.go leaves out fetching a creator's public key over the network (the key
+client, Verify, SignatureStatusFromDomain and the functions they use), and the imports
+only they needed. The 51Did client fetches and holds keys itself. Nothing else is
+changed.

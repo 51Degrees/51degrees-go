@@ -61,8 +61,8 @@ engine, err := ipi_onpremise.New(
 	Ipi_onpremise.WithAutoUpdate(false),
 	// File System Watcher is by default enabled
 	ipi_onpremise.WithFileWatch(true),
-	// Optional properties configuration
-	ipi_onpremise.WithProperties(common.NetworkProperties),
+	// Every property the data file has, which an empty list asks for
+	ipi_onpremise.WithProperties([]string{}),
 )
 ```
 <br/>
@@ -90,10 +90,10 @@ ipi_onpremise.WithAutoUpdate(false),
 ipi_onpremise.WithFileWatch(true),
 ```
 <br/>
-<b>WithProperties</b> (Optional) Configures the list of properties to be returned. If not configured - all properties will be returned.
+<b>WithProperties</b> (Optional) Configures the list of properties to be returned. An empty list, as here, returns every property the data file has, so the engine is made whatever free data file the example is given. The network properties the example reports are listed afterwards as needing the Enterprise data file when the file has no values for them.
 
 ```
-ipi_onpremise.WithProperties(common.NetworkProperties),
+ipi_onpremise.WithProperties([]string{}),
 ```
 <br/>
 ### Expected output:
@@ -349,8 +349,16 @@ func main() {
 				ipi_onpremise.WithTempDataCopy(false),
 				// File System Watcher is by default enabled
 				ipi_onpremise.WithFileWatch(true),
-				// Defined list of properties
-				ipi_onpremise.WithProperties(common.NetworkProperties),
+				// Every property the data file has, which is what an empty
+				// list asks for. The C library will not make an engine for a
+				// data file that has none of the properties a list names, so
+				// an empty list lets the engine be made from whichever free
+				// data file the example is given. The Lite file has no
+				// values for the network properties this example reports,
+				// and the ASN file has values only for Asn and AsnName.
+				// Which of the network properties need the Enterprise data
+				// file is shown after the run.
+				ipi_onpremise.WithProperties([]string{}),
 			)
 			if err != nil {
 				log.Fatalf("Failed to create engine: %v", err)

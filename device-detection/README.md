@@ -83,8 +83,8 @@ import "github.com/51Degrees/51degrees-go/device-detection/v4/dd"
 which adds `onpremise.DeviceData` to each Flow Data under the Data Key `device`, as the Device Detection Cloud Engine
 does. The DeviceData reads each Property from the data file's results only when it is requested, and holds those results
 in memory the Go garbage collector cannot see until it is released. Closing the Flow Data releases them at once, and
-the web middleware closes each request's Flow Data when the request ends, so call `Close` on the Flow Data when you
-have finished with it:
+the web middleware releases them when each request ends, with `core.CloseResources`, so call `Close` on a Flow Data you
+make yourself when you have finished with it:
 
 ```go
 flowData := pipeline.CreateFlowData()
@@ -116,6 +116,8 @@ The amalgamation is produced automatically and regularly by the [Nightly Package
 ## Test
 
 Unit tests can be run with `go test ./...` from the root dir.
+
+Without the Lite data file in `device-detection` or `cxx/data/device-detection`, the tests that read it are skipped, which `go test -v` shows, or fail where the environment variable `CI` is set.
 
 ## APIs
 

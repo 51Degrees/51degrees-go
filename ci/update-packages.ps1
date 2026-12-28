@@ -119,6 +119,13 @@ foreach ($module in 'common', 'device-detection', 'ip-intelligence', 'pipeline',
         # go@1.22 means the latest 1.22 release, so the line is set back.
         go mod edit "-go=$goVersion" -toolchain=none
         go mod tidy
+        # tidy records the checksum of each requirement it raised to a tagged
+        # version. Make sure it did, so the update never commits a go.mod
+        # without the go.sum a build without the workspace needs.
+        $missing = @(Get-MissingGoSumRequirements $repoRoot $module)
+        if ($missing.Count -gt 0) {
+            throw "go.sum in $module still lacks the checksum of $($missing -join ', ') after the update"
+        }
     } finally {
         Remove-Item Env:GOWORK
         Pop-Location

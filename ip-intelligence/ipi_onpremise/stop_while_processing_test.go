@@ -108,3 +108,18 @@ func TestCallsAfterStop(t *testing.T) {
 		t.Error("NextUpdateDate gave a date after Stop")
 	}
 }
+
+// Stop can be called a second time, as closing a Pipeline engine stops the
+// engine and code written for the engine alone also calls Stop. The second
+// call returns, and the engine stays stopped.
+func TestStopTwice(t *testing.T) {
+	e := newReloadTestEngine(t, WithDataFile(writeDataFile(t, readGoodFile(t))),
+		WithAutoUpdate(false), WithFileWatch(false))
+	e.stop(t)
+	if !stopWithin(e.Engine) {
+		t.Fatal("a second Stop did not return")
+	}
+	if err := lookup(e.Engine); err == nil {
+		t.Error("ProcessData gave no error after a second Stop")
+	}
+}

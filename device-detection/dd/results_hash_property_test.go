@@ -30,6 +30,7 @@ import (
 func initResourceManager(
 	properties string,
 	t *testing.T) *ResourceManager {
+	dataFile := testDataFilePath(t)
 	// Setup a resource manager
 	manager := NewResourceManager()
 	// Create config per performance
@@ -39,11 +40,11 @@ func initResourceManager(
 		manager,
 		*config,
 		properties,
-		testDataFilePath,
+		dataFile,
 	)
 	if err != nil {
 		t.Errorf("Failed to initialize resource manager from file \"%s\"\n.",
-			testDataFilePath)
+			dataFile)
 	}
 	return manager
 }

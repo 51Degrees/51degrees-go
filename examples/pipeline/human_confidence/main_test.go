@@ -19,20 +19,22 @@
  * in the end user terms of the application under an appropriate heading,
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
-
 package main
 
 import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -40,48 +42,37 @@ const (
 	testLicense  = "test-license-key"
 )
 
-// fakeCloud stands in for the cloud. It answers the four calls the example
-// makes and keeps what it was sent.
+// fakeCloud stands in for the cloud. It answers the calls the example makes
+// and keeps what hc/redeem was sent. A sealed value named sealed-<Value>
+// redeems for the License Key and a transaction, sealed-expired gives that
+// status, and anything else is unreadable. Every answer is 200, as the
+// cloud's are.
 type fakeCloud struct {
-	server       *httptest.Server
-	properties   []string
-	passiveBody  string
+	server     *httptest.Server
+	properties []string
+	// redeemStatus and redeemBody, where set, replace the hc/redeem answer.
 	redeemStatus int
 	redeemBody   string
 
-	mu       sync.Mutex
-	evidence url.Values
-	redeemed url.Values
-	// keysFailures is how many more times evidencekeys answers 503.
-	keysFailures int
+	mu          sync.Mutex
+	redeemForm  url.Values
+	redeemHead  http.Header
+	redeemCalls int
+	// jsonCalls counts calls to the JSON path, which the example never
+	// makes.
+	jsonCalls int
 }
 
 func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
-	cloud := &fakeCloud{
-		properties:   properties,
-		passiveBody:  `{"derived":{"humanconfidencesource":"Passive","humanconfidence":"Medium"}}`,
-		redeemStatus: http.StatusOK,
-		redeemBody:   `{"humanConfidence":"High","secondsSinceVerified":2}`,
-	}
+	cloud := &fakeCloud{properties: properties}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v4/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
-		cloud.mu.Lock()
-		fail := cloud.keysFailures > 0
-		if fail {
-			cloud.keysFailures--
-		}
-		cloud.mu.Unlock()
-		if fail {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			io.WriteString(w, `{"error":"unavailable"}`)
-			return
-		}
 		json.NewEncoder(w).Encode([]string{
-			"header.user-agent", "header.Sec-CH-UA", "query.fod", "cookie.x"})
+			"header.user-agent", "header.ja4", "header.h2", "header.client-ip",
+			"query.client-ip"})
 	})
 	mux.HandleFunc("/api/v4/accessibleproperties", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("resource") != testResource {
+		if r.FormValue("resource") != testResource {
 			http.Error(w, "unknown key", http.StatusBadRequest)
 			return
 		}
@@ -92,21 +83,39 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 		json.NewEncoder(w).Encode(map[string]any{"Products": map[string]any{
 			"device": map[string]any{"Properties": list}}})
 	})
-	mux.HandleFunc("/api/v4/"+testResource+".json", func(w http.ResponseWriter, r *http.Request) {
-		r.ParseForm()
+	mux.HandleFunc("/api/v4/json", func(w http.ResponseWriter, r *http.Request) {
 		cloud.mu.Lock()
-		cloud.evidence = r.PostForm
+		cloud.jsonCalls++
 		cloud.mu.Unlock()
-		io.WriteString(w, cloud.passiveBody)
+		http.Error(w, "not expected", http.StatusTeapot)
 	})
 	mux.HandleFunc("/api/v4/hc/redeem", func(w http.ResponseWriter, r *http.Request) {
 		r.ParseForm()
 		cloud.mu.Lock()
-		cloud.redeemed = r.PostForm
+		cloud.redeemCalls++
+		cloud.redeemForm = r.PostForm
+		cloud.redeemHead = r.Header.Clone()
+		status, body := cloud.redeemStatus, cloud.redeemBody
 		cloud.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(cloud.redeemStatus)
-		io.WriteString(w, cloud.redeemBody)
+		if status != 0 {
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+			return
+		}
+		level, outcome := "Medium", "unreadable"
+		sealed := r.PostForm.Get("sealedResult")
+		if r.Header.Get("X-51D-License-Key") == testLicense &&
+			r.PostForm.Get("transaction") != "" {
+			switch value, _ := strings.CutPrefix(sealed, "sealed-"); value {
+			case "High", "Medium", "Low":
+				level, outcome = value, "success"
+			case "expired":
+				outcome = "expired"
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]string{
+			"humanConfidence": level, "status": outcome})
 	})
 	cloud.server = httptest.NewServer(mux)
 	t.Cleanup(cloud.server.Close)
@@ -121,11 +130,20 @@ func (c *fakeCloud) config() config {
 	}
 }
 
-// startExample starts the example's handler against the fake cloud.
+// startExample starts the example against the fake cloud.
 func startExample(t *testing.T, cloud *fakeCloud) *httptest.Server {
 	t.Helper()
-	handler := newExample(cloud.config(), cloud.server.Client(), io.Discard)
-	server := httptest.NewServer(handler)
+	return startExampleWith(t, cloud, cloud.config())
+}
+
+func startExampleWith(t *testing.T, cloud *fakeCloud, cfg config) *httptest.Server {
+	t.Helper()
+	e, err := newExample(cfg, cloud.server.Client(), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	server := httptest.NewServer(e)
 	t.Cleanup(server.Close)
 	return server
 }
@@ -140,6 +158,56 @@ func readBody(t *testing.T, response *http.Response) string {
 	return string(body)
 }
 
+// visitor is a browser with its own cookies.
+func visitor(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Client{Jar: jar}
+}
+
+// transactionIn finds the transaction value in the page's script address.
+var transactionIn = regexp.MustCompile(`\.js\?transaction=([0-9a-f]+)"`)
+
+// openPage loads the page as browser does and gives the transaction value
+// the page carries.
+func openPage(t *testing.T, browser *http.Client, example *httptest.Server) string {
+	t.Helper()
+	response, err := browser.Get(example.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := transactionIn.FindStringSubmatch(readBody(t, response))
+	if match == nil {
+		t.Fatal("the page has no transaction in its script address")
+	}
+	return match[1]
+}
+
+// humanCheck posts a sealed value as the page does, with the extra headers,
+// and gives the answer.
+func humanCheck(t *testing.T, browser *http.Client, example *httptest.Server,
+	sealed string, headers map[string]string) answer {
+	t.Helper()
+	request, _ := http.NewRequest(http.MethodPost, example.URL+"/human-check",
+		strings.NewReader(url.Values{"humanconfidence": {sealed}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	response, err := browser.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got answer
+	if err := json.Unmarshal([]byte(readBody(t, response)), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
 func TestPageHasKeysAndNoStore(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence", "HumanConfidenceSource")
 	example := startExample(t, cloud)
@@ -151,148 +219,217 @@ func TestPageHasKeysAndNoStore(t *testing.T) {
 	if response.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control is %q", response.Header.Get("Cache-Control"))
 	}
-	if !strings.Contains(body, `"`+testResource+`"`) ||
-		!strings.Contains(body, `"`+cloud.config().API+`"`) {
-		t.Error("the page lacks the Resource Key or the API base")
+	if !strings.Contains(body, `"`+cloud.config().API+testResource+`.js?transaction=`) {
+		t.Error("the page lacks the script address with its transaction")
 	}
-	if strings.Contains(body, "__RESOURCE__") || strings.Contains(body, "__API__") {
+	if strings.Contains(body, "__SCRIPT__") || strings.Contains(body, "__NOTICE__") {
 		t.Error("the page still has a placeholder")
 	}
 	if strings.Contains(body, testLicense) {
 		t.Error("the page holds the License Key")
 	}
-	if strings.Contains(body, "contact-us") {
+	if strings.Contains(body, contactUs) {
 		t.Error("the page says the key lacks HumanConfidence when it has it")
 	}
 }
 
-func TestPassiveSendsOnlyCloudHeaders(t *testing.T) {
+// A session keeps its transaction value until it's used, and two sessions
+// get different values.
+func TestEachSessionHasItsOwnTransaction(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	example := startExample(t, cloud)
-	request, _ := http.NewRequest(http.MethodGet, example.URL+"/passive", nil)
-	request.Header.Set("User-Agent", "test agent")
-	request.Header.Set("Sec-CH-UA", `"Test";v="1"`)
-	request.Header.Set("Authorization", "Bearer not-a-real-token")
-	request.Header.Set("X-Other", "other")
+	first := visitor(t)
+	a := openPage(t, first, example)
+	if again := openPage(t, first, example); again != a {
+		t.Error("a reload changed the session's transaction")
+	}
+	if b := openPage(t, visitor(t), example); b == a {
+		t.Error("two sessions have the same transaction")
+	}
+}
+
+// A session id the visitor makes up isn't used. The server issues its own.
+func TestAClientMadeSessionIDIsNotUsed(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	example := startExample(t, cloud)
+	request, _ := http.NewRequest(http.MethodGet, example.URL+"/", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "chosen-by-visitor"})
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var answer map[string]any
-	if err := json.Unmarshal([]byte(readBody(t, response)), &answer); err != nil {
-		t.Fatal(err)
-	}
-	if answer["source"] != "Passive" || answer["humanConfidence"] != "Medium" {
-		t.Errorf("the passive answer is %v", answer)
-	}
-	cloud.mu.Lock()
-	defer cloud.mu.Unlock()
-	if cloud.evidence.Get("user-agent") != "test agent" ||
-		cloud.evidence.Get("sec-ch-ua") != `"Test";v="1"` {
-		t.Errorf("the cloud's headers were not passed on, got %v", cloud.evidence)
-	}
-	for name := range cloud.evidence {
-		if name != "user-agent" && name != "sec-ch-ua" && name != "client-ip" {
-			t.Errorf("%s was passed on but is not in the cloud's list", name)
+	readBody(t, response)
+	issued := ""
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == sessionCookie {
+			issued = cookie.Value
 		}
 	}
-	if cloud.evidence.Get("client-ip") != "127.0.0.1" {
-		t.Errorf("client-ip is %q", cloud.evidence.Get("client-ip"))
+	if issued == "" || issued == "chosen-by-visitor" {
+		t.Errorf("the server kept the visitor's session id, issued %q", issued)
 	}
 }
 
-// passiveAnswer calls /passive and returns the decoded answer.
-func passiveAnswer(t *testing.T, example *httptest.Server) map[string]any {
-	t.Helper()
-	response, err := http.Get(example.URL + "/passive")
-	if err != nil {
-		t.Fatal(err)
+// Sessions older than the lifetime are dropped, and a full store makes room.
+func TestSessionsExpireAndAreCapped(t *testing.T) {
+	now := time.Now()
+	e := &example{sessions: map[string]session{
+		"old": {transaction: "a", created: now.Add(-sessionLifetime - time.Minute)},
+		"new": {transaction: "b", created: now},
+	}}
+	e.pruneLocked(now)
+	if _, ok := e.sessions["old"]; ok {
+		t.Error("an expired session was kept")
 	}
-	var answer map[string]any
-	if err := json.Unmarshal([]byte(readBody(t, response)), &answer); err != nil {
-		t.Fatal(err)
+	if _, ok := e.sessions["new"]; !ok {
+		t.Error("a current session was dropped")
 	}
-	return answer
+	for i := 0; i < maxSessions+5; i++ {
+		e.sessions[strconv.Itoa(i)] = session{created: now}
+	}
+	e.pruneLocked(now)
+	if len(e.sessions) >= maxSessions {
+		t.Errorf("the store holds %d sessions after pruning", len(e.sessions))
+	}
 }
 
-// The answer for a key without the properties has a null source and a null
-// level, and the example reports neither rather than making one up.
-func TestPassiveWithoutTheSourceReportsNone(t *testing.T) {
+// The server posts the sealed value as sealedResult and the session's
+// transaction to hc/redeem, with the License Key in the header and never
+// in the form, and gives the level for success.
+func TestRedeemSendsSealedResultTransactionAndLicenseHeader(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.passiveBody = `{"derived":{` +
-		`"humanconfidence":null,"humanconfidencenullreason":"Not in this key.",` +
-		`"humanconfidencesource":null,` +
-		`"humanconfidencesourcenullreason":"Not in this key."}}`
 	example := startExample(t, cloud)
-	answer := passiveAnswer(t, example)
-	if _, failed := answer["error"]; failed {
-		t.Fatalf("the passive answer is an error, %v", answer)
-	}
-	if answer["source"] != nil || answer["humanConfidence"] != nil {
-		t.Errorf("the passive answer is %v, want no source and no level", answer)
-	}
-}
-
-func TestPassiveAsksForTheHeadersAgainAfterAFailure(t *testing.T) {
-	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.keysFailures = 1
-	example := startExample(t, cloud)
-	first := passiveAnswer(t, example)
-	if message, _ := first["error"].(string); !strings.Contains(message, "HTTP 503") {
-		t.Errorf("the first answer is %v, want an error with HTTP 503", first)
-	}
-	second := passiveAnswer(t, example)
-	if second["source"] != "Passive" || second["humanConfidence"] != "Medium" {
-		t.Errorf("the second answer is %v", second)
-	}
-}
-
-func TestRedeemPassesTheAnswerOn(t *testing.T) {
-	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.redeemStatus = http.StatusConflict
-	cloud.redeemBody = `{"result":"replayed","extra":1}`
-	example := startExample(t, cloud)
-	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"value": {"sealed-value"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := readBody(t, response)
-	if response.StatusCode != http.StatusConflict || body != cloud.redeemBody {
-		t.Errorf("redeem gave %d %q", response.StatusCode, body)
+	browser := visitor(t)
+	transaction := openPage(t, browser, example)
+	got := humanCheck(t, browser, example, "sealed-High", nil)
+	if got != (answer{"High", "success"}) {
+		t.Errorf("the answer is %+v", got)
 	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if cloud.redeemed.Get("value") != "sealed-value" ||
-		cloud.redeemed.Get("license") != testLicense {
-		t.Error("the cloud was not sent the value and the License Key")
+	if cloud.redeemForm.Get("sealedResult") != "sealed-High" {
+		t.Errorf("sealedResult was %q", cloud.redeemForm.Get("sealedResult"))
+	}
+	if cloud.redeemForm.Get("transaction") != transaction {
+		t.Error("the transaction sent is not the page's")
+	}
+	if cloud.redeemHead.Get("X-51D-License-Key") != testLicense {
+		t.Error("the License Key was not in the X-51D-License-Key header")
+	}
+	if cloud.redeemForm.Has("license") || cloud.redeemForm.Has("resource") {
+		t.Errorf("the form has more than it needs, %v", cloud.redeemForm)
+	}
+	if cloud.jsonCalls != 0 {
+		t.Errorf("the example called the JSON path %d times", cloud.jsonCalls)
 	}
 }
 
-func TestRedeemNotFoundSaysServiceDoesNotRedeem(t *testing.T) {
+// What the visitor sends never reaches the cloud, so a visitor can't
+// supply the JA4, HTTP/2 settings or IP address Human Confidence is judged
+// on.
+func TestVisitorValuesNeverReachTheCloud(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
-	cloud.redeemStatus = http.StatusNotFound
-	cloud.redeemBody = "not found"
 	example := startExample(t, cloud)
-	response, err := http.PostForm(example.URL+"/redeem",
-		url.Values{"value": {"sealed-value"}})
-	if err != nil {
-		t.Fatal(err)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	humanCheck(t, browser, example, "sealed-Low", map[string]string{
+		"Ja4": "t13d1516h2_8daaf6152771_02713d6af862", "H2": "1:65536",
+		"Client-Ip": "203.0.113.7", "X-Forwarded-For": "203.0.113.7"})
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	for _, name := range []string{"Ja4", "H2", "Client-Ip", "X-Forwarded-For"} {
+		if cloud.redeemHead.Get(name) != "" {
+			t.Errorf("the visitor's %s header reached the cloud", name)
+		}
 	}
-	var answer map[string]string
-	if err := json.Unmarshal([]byte(readBody(t, response)), &answer); err != nil {
-		t.Fatal(err)
+	for name := range cloud.redeemForm {
+		if name != "sealedResult" && name != "transaction" {
+			t.Errorf("the form carried %s", name)
+		}
 	}
-	if !strings.Contains(answer["error"], "doesn't redeem Human Confidence") {
-		t.Errorf("the error is %q", answer["error"])
+}
+
+// Any status but success counts as Medium, with the status shown.
+func TestNotRedeemedGivesMedium(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	example := startExample(t, cloud)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "sealed-expired", nil); got != (answer{"Medium", "expired"}) {
+		t.Errorf("an expired value gives %+v", got)
+	}
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "not-a-sealed-value", nil); got != (answer{"Medium", "unreadable"}) {
+		t.Errorf("an unreadable value gives %+v", got)
+	}
+}
+
+// The transaction is taken out of the session when it's used, so a post
+// without a page load first has none, and isn't sent to the cloud.
+func TestTheTransactionIsUsedOnce(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	example := startExample(t, cloud)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	humanCheck(t, browser, example, "sealed-High", nil)
+	got := humanCheck(t, browser, example, "sealed-Low", nil)
+	if got.HumanConfidence != "Medium" || !strings.Contains(got.Status, "no transaction") {
+		t.Errorf("a post with no transaction gives %+v", got)
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if cloud.redeemCalls != 1 {
+		t.Errorf("hc/redeem was called %d times", cloud.redeemCalls)
+	}
+}
+
+func TestRedeemWithoutALicenseKeyGivesMedium(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	cfg := cloud.config()
+	cfg.License = ""
+	example := startExampleWith(t, cloud, cfg)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	got := humanCheck(t, browser, example, "sealed-High", nil)
+	if got.HumanConfidence != "Medium" || !strings.Contains(got.Status, "no License Key") {
+		t.Errorf("no License Key gives %+v", got)
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if cloud.redeemCalls != 0 {
+		t.Error("hc/redeem was called with no License Key")
+	}
+}
+
+func TestRedeemWhenTheCloudFailsGivesMedium(t *testing.T) {
+	cloud := newFakeCloud(t, "HumanConfidence")
+	cloud.mu.Lock()
+	cloud.redeemStatus, cloud.redeemBody = http.StatusInternalServerError, "oops"
+	cloud.mu.Unlock()
+	example := startExample(t, cloud)
+	browser := visitor(t)
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "sealed-High", nil); got != (answer{"Medium", "HTTP 500 with no JSON answer"}) {
+		t.Errorf("a failed call gives %+v", got)
+	}
+	cloud.mu.Lock()
+	cloud.redeemStatus, cloud.redeemBody = http.StatusOK, `{"status":"success"}`
+	cloud.mu.Unlock()
+	openPage(t, browser, example)
+	if got := humanCheck(t, browser, example, "sealed-High", nil); got.HumanConfidence != "Medium" {
+		t.Errorf("success with no level gives %+v", got)
 	}
 }
 
 func TestMissingPropertyLinksToContactUs(t *testing.T) {
 	cloud := newFakeCloud(t, "BrowserName")
 	var console strings.Builder
-	handler := newExample(cloud.config(), cloud.server.Client(), &console)
-	example := httptest.NewServer(handler)
+	e, err := newExample(cloud.config(), cloud.server.Client(), &console)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	example := httptest.NewServer(e)
 	defer example.Close()
 	response, err := http.Get(example.URL + "/")
 	if err != nil {
@@ -308,6 +445,29 @@ func TestMissingPropertyLinksToContactUs(t *testing.T) {
 	if !strings.Contains(contactUs, "utm_campaign=51degrees-go") ||
 		!strings.Contains(contactUs, "utm_content=human-confidence") {
 		t.Errorf("the contact link is not tagged, %s", contactUs)
+	}
+}
+
+// With no Resource Key, the console says a Resource Key is needed, names the
+// variable to set, links to where one is created and to contact us, and ends
+// with the page's Find out more links.
+func TestNoResourceKeySaysWhereToGetOne(t *testing.T) {
+	var console strings.Builder
+	writeNoResourceKey(&console)
+	output := console.String()
+	for _, want := range []string{"_51DEGREES_RESOURCE_KEY", configuratorURL, contactUs} {
+		if !strings.Contains(output, want) {
+			t.Errorf("the console lacks %q:\n%s", want, output)
+		}
+	}
+	at := strings.LastIndex(output, "Find out more")
+	if at < 0 || !strings.Contains(output[at:], "https://github.com/51Degrees/51degrees-go") {
+		t.Errorf("the console does not end with Find out more:\n%s", output)
+	}
+	for _, link := range websiteLink.FindAllString(output, -1) {
+		if !taggedLink.MatchString(link) {
+			t.Errorf("the console has a link without the five tags, %s", link)
+		}
 	}
 }
 

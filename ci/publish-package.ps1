@@ -6,6 +6,7 @@ param (
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 . (Join-Path $PSScriptRoot 'packages.ps1')
+. (Join-Path $PSScriptRoot 'products.ps1')
 
 # The repository on GitHub, which Go downloads this repository's modules from.
 $RepositoryUrl = "https://github.com/$OrgName/$RepoName"
@@ -47,6 +48,14 @@ function New-RequirementCommit {
             go mod edit "-require=$requirement" | Out-Host
         }
         go mod tidy | Out-Host
+        # tidy records the checksum of each raised requirement in go.sum. Make
+        # sure it did, so a release never tags a commit that a build without the
+        # workspace would fail for a missing go.sum entry.
+        $missing = @(Get-MissingGoSumRequirements $worktree $Package.Path)
+        if ($missing.Count -gt 0) {
+            throw "go.sum in $($Package.Path) still lacks the checksum of " +
+                "$($missing -join ', ') after go mod tidy"
+        }
         git add go.mod go.sum | Out-Host
         git commit --quiet -m "Require $($Requirements -join ', ') in $($Package.Name) $Version" |
             Out-Host
@@ -65,6 +74,13 @@ function New-RequirementCommit {
 # Each module is released by its own tag and GitHub release, in place of
 # common-ci's single tag, which would name no module.
 $global:SkipUpdateTag = $true
+
+# The committed go.sum of every module must already hold the checksums of its
+# tagged own-module requirements, or a build without the workspace fails for a
+# missing go.sum entry. A release that raises a requirement records them below,
+# so this guards against one that a hand edit left out, before anything is
+# tagged.
+& (Join-Path $PSScriptRoot 'check-go-sum-requirements.ps1') -RepoName $RepoName
 
 # Read before anything is tagged, because the tags made below change it.
 $plan = @(Get-ModuleReleasePlan $RepoName)

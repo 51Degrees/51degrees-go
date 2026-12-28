@@ -176,7 +176,7 @@ func (e *Element) Process(fd core.FlowData) error {
 	if errs := fd.Errors(); len(errs) > 0 {
 		msgs := make([]string, 0, len(errs))
 		for _, fe := range errs {
-			msgs = append(msgs, fe.Err.Error())
+			msgs = append(msgs, core.ErrorLogText(fe.Err.Error(), fd))
 		}
 		result["errors"] = msgs
 	}

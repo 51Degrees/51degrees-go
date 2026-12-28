@@ -23,8 +23,8 @@
 // Package ipi_onpremise is the on-premise IP Intelligence and IP geolocation
 // engine for Go. It reads a 51Degrees IP Intelligence data file on your server
 // to find an IP address's likely location (country, region, town, and
-// coordinates), connection type, and network. An alternative to MaxMind and
-// IPinfo.
+// coordinates), connection type, and network. An alternative to MaxMind,
+// IP2Location, IPinfo, DB-IP and Digital Element.
 package ipi_onpremise
 
 import (
@@ -57,6 +57,8 @@ type Engine struct {
 
 	stopCh           chan *sync.WaitGroup
 	reloadFileEvents chan struct{}
+	// stopOnce makes Stop run once, however often it is called.
+	stopOnce sync.Once
 	// reloadLoop is done once reloadFileEvent has returned.
 	reloadLoop sync.WaitGroup
 	// reloadMu makes each reload of the data file run on its own, whether
@@ -126,7 +128,10 @@ func (e *Engine) acquire() bool {
 func (e *Engine) release() { e.useMu.RUnlock() }
 
 const (
-	defaultDataFileUrl = "" // TODO: set default file path url (when it will be available)
+	// defaultDataFileUrl is the Distributor's, for an IP Intelligence data
+	// file. The license key is added to it.
+	// See https://github.com/51Degrees/specifications/blob/9efca12ff613a23493a5e6bc7477c4d07cbebed7/pipeline-specification/features/data-updates.md?plain=1#L401
+	defaultDataFileUrl = "https://distributor.51degrees.com/api/v2/download?Type=IPIV41&Download=True"
 
 	// engineTypeName names the engine in the data update log messages.
 	engineTypeName = "IpiOnPremiseEngine"
@@ -303,9 +308,16 @@ func (e *Engine) RefreshData() error {
 // instance goes out of scope. It waits for the refreshes and the calls that
 // read the data already running, then frees the data, and each such call
 // made later gives an error or nothing. Results and Data already returned
-// keep the data they were made from until they are freed.
+// keep the data they were made from until they are freed. Stop can be called
+// more than once, as closing a Pipeline engine also stops its engine. A
+// later call waits for the first to finish and does nothing more.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L33-L40
 func (e *Engine) Stop() {
+	e.stopOnce.Do(e.stop)
+}
+
+// stop frees the engine's resources, once, for Stop.
+func (e *Engine) stop() {
 	e.stopping.Store(true)
 	num := 0
 	if e.IsAutoUpdateEnabled() && e.IsFilePullerStarted() {
@@ -548,7 +560,7 @@ func (e *Engine) validateAndAppendUrlParams() error {
 // names a product already, which only a caller's own URL can, is left as it
 // is, and so is any URL when the option is not set, so the first request of
 // an update then names no product.
-// See https://github.com/51Degrees/specifications/blob/5f4a2ee6c435bd78c3ae283756400317864e42f9/pipeline-specification/features/data-updates.md#configured-product
+// See https://github.com/51Degrees/specifications/blob/1651a6449e746bc33260e43c2d15610710f15375/pipeline-specification/features/data-updates.md#configured-product
 func (e *Engine) appendProduct() error {
 	if e.product == "" {
 		return nil

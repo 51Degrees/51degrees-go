@@ -56,6 +56,8 @@ type Engine struct {
 
 	stopCh           chan *sync.WaitGroup
 	reloadFileEvents chan struct{}
+	// stopOnce makes Stop run once, however often it is called.
+	stopOnce sync.Once
 	// reloadLoop is done once reloadFileEvent has returned.
 	reloadLoop sync.WaitGroup
 	// reloadMu makes each reload of the data file run on its own, whether
@@ -289,9 +291,16 @@ func (e *Engine) RefreshData() error {
 // instance goes out of scope. It waits for the refreshes and the calls that
 // read the data already running, then frees the data, and each such call
 // made later gives an error or nothing. Results already returned keep the
-// data they were made from until they are freed.
+// data they were made from until they are freed. Stop can be called more
+// than once, as closing a Pipeline engine also stops its engine. A later
+// call waits for the first to finish and does nothing more.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L33-L40
 func (e *Engine) Stop() {
+	e.stopOnce.Do(e.stop)
+}
+
+// stop frees the engine's resources, once, for Stop.
+func (e *Engine) stop() {
 	e.stopping.Store(true)
 	num := 0
 	if e.IsAutoUpdateEnabled() && e.IsFilePullerStarted() {
@@ -534,7 +543,7 @@ func (e *Engine) validateAndAppendUrlParams() error {
 // names a product already, which only a caller's own URL can, is left as it
 // is, and so is any URL when the option is not set, so the first request of
 // an update then names no product.
-// See https://github.com/51Degrees/specifications/blob/5f4a2ee6c435bd78c3ae283756400317864e42f9/pipeline-specification/features/data-updates.md#configured-product
+// See https://github.com/51Degrees/specifications/blob/1651a6449e746bc33260e43c2d15610710f15375/pipeline-specification/features/data-updates.md#configured-product
 func (e *Engine) appendProduct() error {
 	if e.product == "" {
 		return nil

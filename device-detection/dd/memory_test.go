@@ -34,7 +34,7 @@ import (
 // readTestData returns the bytes of the data file the tests use.
 func readTestData(t *testing.T) []byte {
 	t.Helper()
-	data, err := os.ReadFile(testDataFilePath)
+	data, err := os.ReadFile(testDataFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
