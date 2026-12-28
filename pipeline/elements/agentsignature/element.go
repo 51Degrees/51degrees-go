@@ -199,6 +199,9 @@ func newElement(s settings, logger *slog.Logger) *Element {
 	if s.newTimer == nil {
 		s.newTimer = systemTimer
 	}
+	if s.parse == nil {
+		s.parse = parseDictionary
+	}
 	e := &Element{
 		BaseElement: core.NewBaseElement(DataKey, newAcceptedEvidence(s), logger),
 		settings:    s,
@@ -529,11 +532,14 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 	if !hasSignature || !hasInput {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
-	input, ok := parseDictionary(inputHeader)
+	// The signatures of the request share what is read from its headers.
+	resolver := &evidenceResolver{evidence: evidence, src: src, settings: &e.settings,
+		dictionaries: map[string]*sfDictionary{}}
+	input, ok := resolver.dictionary(EvidenceSignatureInputName, inputHeader)
 	if !ok {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
-	signature, ok := parseDictionary(signatureHeader)
+	signature, ok := resolver.dictionary(EvidenceSignatureName, signatureHeader)
 	if !ok {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
@@ -544,7 +550,8 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 	}
 	var agents []signatureAgent
 	if header, ok := signatureText(evidence, src.agent); ok {
-		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
+		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent,
+			func(text string) (*sfDictionary, bool) { return resolver.dictionary(EvidenceSignatureAgentName, text) }); !ok {
 			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
 		if len(agents) > 0 {
@@ -560,8 +567,6 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 	// The request waits for one wait budget in all, across every signature,
 	// directory and card, counted from here.
 	waitEnd := e.settings.clock().Add(e.settings.waitBudget)
-	resolver := &evidenceResolver{evidence: evidence, src: src, settings: &e.settings,
-		dictionaries: map[string]*sfDictionary{}}
 	var first *outcome
 	checked := 0
 	for i := range candidates {
@@ -922,9 +927,20 @@ type evidenceResolver struct {
 	// and the start of "@target-uri". It is empty where it is not known.
 	scheme        string
 	schemeSettled bool
-	// dictionaries holds each header read as a dictionary, so a header
-	// several components name members of is parsed once.
+	// dictionaries holds what each header, by its name in lowercase, was read
+	// as, nil where it is no dictionary, so a header is read once however many
+	// signatures and components need it.
 	dictionaries map[string]*sfDictionary
+}
+
+// dictionary reads the header with the name, which holds text, as a dictionary.
+func (r *evidenceResolver) dictionary(name, text string) (*sfDictionary, bool) {
+	d, found := r.dictionaries[name]
+	if !found {
+		d, _ = r.settings.parse(text)
+		r.dictionaries[name] = d
+	}
+	return d, d != nil
 }
 
 func (r *evidenceResolver) get(key string) (string, bool) { return evidenceText(r.evidence, key) }
@@ -965,12 +981,9 @@ func (r *evidenceResolver) resolve(name string, component sfItem) (string, bool)
 	if label, ok := stringParameter(component.parameters, "key"); ok {
 		// RFC 9421 section 2.1.2 puts the strict serialization of the member
 		// value on the line, not the text the sender wrote.
-		d, ok := r.dictionaries[strings.ToLower(name)]
+		d, ok := r.dictionary(strings.ToLower(name), header)
 		if !ok {
-			if d, ok = parseDictionary(header); !ok {
-				return "", false
-			}
-			r.dictionaries[strings.ToLower(name)] = d
+			return "", false
 		}
 		m := d.get(label)
 		if m == nil {

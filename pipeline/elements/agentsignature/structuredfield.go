@@ -72,6 +72,10 @@ type sfDictionary struct {
 	members map[string]*sfMember
 }
 
+// dictionaryParser reads a header as a dictionary, or gives false where it cannot
+// be read.
+type dictionaryParser func(text string) (*sfDictionary, bool)
+
 // get gives the member with the key, or nil.
 func (d *sfDictionary) get(key string) *sfMember { return d.members[key] }
 

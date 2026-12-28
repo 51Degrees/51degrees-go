@@ -448,7 +448,7 @@ func TestOnlySafeAddressesAreFetched(t *testing.T) {
 // A Signature-Agent member of type directory is a bare HTTPS origin, which
 // resolves to the well known path.
 func TestASignatureAgentResolvesToTheWellKnownPath(t *testing.T) {
-	agents, ok := parseSignatureAgents(`agent1="https://Signer.Example.com:443"`, true)
+	agents, ok := parseSignatureAgents(`agent1="https://Signer.Example.com:443"`, true, parseDictionary)
 	if !ok || agents[0].keyURL != "https://signer.example.com"+DirectoryPath {
 		t.Errorf("the member resolves to %+v", agents)
 	}
@@ -456,11 +456,11 @@ func TestASignatureAgentResolvesToTheWellKnownPath(t *testing.T) {
 		`a="https://signer.example/?"`, `a="https://signer.example/#"`,
 		`a="https://user@signer.example"`, `a="http://signer.example"`,
 		`a="https://signer.example";type=other`, `a=("https://signer.example")`} {
-		if _, ok := parseSignatureAgents(header, true); ok {
+		if _, ok := parseSignatureAgents(header, true, parseDictionary); ok {
 			t.Errorf("%s was read", header)
 		}
 	}
-	if _, ok := parseSignatureAgents(`"https://signer.example"`, false); ok {
+	if _, ok := parseSignatureAgents(`"https://signer.example"`, false, parseDictionary); ok {
 		t.Error("the older bare string form was read where it is not allowed")
 	}
 }

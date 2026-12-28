@@ -151,8 +151,8 @@ type signatureAgent struct {
 
 // parseSignatureAgents reads the Signature-Agent header. It gives false
 // where the header, or any member of it, cannot be read, which reports
-// Malformed.
-func parseSignatureAgents(header string, allowLegacy bool) ([]signatureAgent, bool) {
+// Malformed. A dictionary is read with parse.
+func parseSignatureAgents(header string, allowLegacy bool, parse dictionaryParser) ([]signatureAgent, bool) {
 	trimmed := strings.TrimSpace(header)
 	if strings.HasPrefix(trimmed, `"`) {
 		// The bare quoted string form the earlier drafts used.
@@ -169,7 +169,7 @@ func parseSignatureAgents(header string, allowLegacy bool) ([]signatureAgent, bo
 		}
 		return []signatureAgent{agent}, true
 	}
-	d, ok := parseDictionary(header)
+	d, ok := parse(header)
 	if !ok {
 		return nil, false
 	}

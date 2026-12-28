@@ -75,6 +75,7 @@ type settings struct {
 	maxResponseBytes          int
 	clock                     func() time.Time
 	newTimer                  timerFunc
+	parse                     dictionaryParser
 	// lookup, dial and rootCAs replace the resolver, the connection and the
 	// trusted roots of the Element's own client, for the tests.
 	lookup  lookupFunc
