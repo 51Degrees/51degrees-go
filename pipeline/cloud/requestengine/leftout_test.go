@@ -133,6 +133,10 @@ func TestWhatTheRequestLeavesOut(t *testing.T) {
 		{"a listed request-query parameter", `["query.request-query"]`, "query.request-query", "request-query", false},
 		{"a listed Request-Method header", `["header.request-method"]`, "header.request-method", "request-method", false},
 		{"a name that only ends in request-method", listsUserAgent, "header.x.request-method", "x.request-method", true},
+		{"the Authorization header", listsUserAgent, "header.authorization", "authorization", false},
+		{"the Authorization header, listed", `["header.authorization"]`, "header.authorization", "authorization", false},
+		{"the Proxy-Authorization header", listsUserAgent, "header.proxy-authorization", "proxy-authorization", false},
+		{"the Proxy-Authorization header, listed", `["header.proxy-authorization"]`, "header.proxy-authorization", "proxy-authorization", false},
 		{"the scheme of the connection", listsUserAgent, "server.request-scheme", "request-scheme", false},
 		{"the scheme of the connection, listed", `["server.request-scheme"]`, "server.request-scheme", "request-scheme", true},
 		{"the Forwarded header", listsUserAgent, "header.forwarded", "forwarded", false},
@@ -153,6 +157,23 @@ func TestWhatTheRequestLeavesOut(t *testing.T) {
 				t.Errorf("user-agent was sent as %q, want ua", got)
 			}
 		})
+	}
+}
+
+// The Referer header is sent up to its first "?", whether or not the cloud
+// service lists it, and a parameter of the same name is sent whole.
+func TestTheRefererIsSentWithoutItsQueryString(t *testing.T) {
+	const page = "https://example.com/a"
+	for _, tc := range []struct{ accepted, key, want string }{
+		{listsUserAgent, "header.referer", page},
+		{`["header.referer"]`, "header.referer", page},
+		{`["query.referer"]`, "query.referer", page + "?q=1"},
+	} {
+		form := formSent(t, tc.accepted, map[string]string{tc.key: page + "?q=1"})
+		if got := form.Get("referer"); got != tc.want {
+			t.Errorf("%s with %s accepted was sent as %q, want %q",
+				tc.key, tc.accepted, got, tc.want)
+		}
 	}
 }
 

@@ -822,9 +822,7 @@ func isAccepted(fd core.FlowData, key string) bool {
 // core.IsNeverPassedOn gives, the requestMethodHeader, the
 // sentIfAccepted keys no Flow Element accepts, the cookies whose names don't
 // start 51D_, and the parameters whose names don't start 51D_ and that no
-// Flow Element accepts. Every other key is sent, whether or not the cloud
-// service lists it. They're the rules usage sharing applies whatever its
-// configuration, apart from the sentIfAccepted keys.
+// Flow Element accepts. core.PassedOnValue has the rules for the values.
 // See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func isSent(fd core.FlowData, key string) bool {
 	lower := strings.ToLower(key)
@@ -898,8 +896,8 @@ func (e *CloudRequestEngine) isUnlistedConnectionKey(key string) bool {
 
 // resolveEvidence returns the values of all, the Evidence of fd, that isSent
 // lets through, each with its prefix removed, leaving out any that strips to
-// a field the engine writes itself, and the connectionKeys the cloud service
-// does not list. Other Evidence is sent whether or not it is listed, as what
+// a field the engine writes itself, the connectionKeys the cloud service does
+// not list, and what core.PassedOnValue leaves out. Other Evidence is sent whether or not it is listed, as what
 // the service uses changes and that Evidence helps it improve.
 // Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
@@ -922,7 +920,10 @@ func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, all map[string]an
 		if engineFields[strings.ToLower(field)] {
 			continue
 		}
-		val := valueToString(raw)
+		val, ok := core.PassedOnValue(key, valueToString(raw))
+		if !ok {
+			continue
+		}
 		if cur, ok := best[field]; ok {
 			if core.ComparePrefixes(prefix, cur.prefix) < 0 {
 				best[field] = choice{prefix, val}

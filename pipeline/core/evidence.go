@@ -131,6 +131,40 @@ var neverPassedOn = map[string]bool{
 // See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
 func IsNeverPassedOn(key string) bool { return neverPassedOn[strings.ToLower(key)] }
 
+// credentialHeaders lists the Evidence keys that hold the credentials of the
+// request.
+var credentialHeaders = []string{PrefixHeader + ".authorization",
+	PrefixHeader + ".proxy-authorization"}
+
+// refererHeader is the Evidence key of the address of the page before.
+const refererHeader = PrefixHeader + ".referer"
+
+// isKeyOrEndsWith reports whether key is name, as the whole key or after a
+// ".", without regard to case.
+func isKeyOrEndsWith(key, name string) bool {
+	rest := len(key) - len(name)
+	return rest >= 0 && strings.EqualFold(key[rest:], name) &&
+		(rest == 0 || key[rest-1] == '.')
+}
+
+// PassedOnValue gives what the Cloud Request Engine and the Usage Sharing
+// Element pass on of value, the value of the Evidence key, and false where
+// they leave it out. The Authorization and Proxy-Authorization headers are
+// left out. The Referer header is passed on up to its first "?", because the
+// rest is the query string of another page. Every other value is unchanged.
+// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared
+func PassedOnValue(key, value string) (string, bool) {
+	for _, name := range credentialHeaders {
+		if isKeyOrEndsWith(key, name) {
+			return "", false
+		}
+	}
+	if isKeyOrEndsWith(key, refererHeader) {
+		value, _, _ = strings.Cut(value, "?")
+	}
+	return value, true
+}
+
 // webRequestPlaceholder is what formatting a WebRequest prints.
 const webRequestPlaceholder = "[web request]"
 

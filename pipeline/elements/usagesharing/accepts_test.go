@@ -25,6 +25,7 @@ package usagesharing
 import (
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -109,6 +110,40 @@ func TestUsageSharingSharesTheWebRequest(t *testing.T) {
 	}
 	if got := e.shareableEvidence(fd); !reflect.DeepEqual(got, want) {
 		t.Errorf("shared %v, want %v", got, want)
+	}
+}
+
+// The headers that hold credentials are never shared, and the Referer header is
+// shared up to its first "?", from the Evidence and from the web request,
+// whether or not all Evidence is shared.
+func TestUsageSharingLeavesOutCredentialsAndTheReferersQuery(t *testing.T) {
+	const page = "https://example.com/a"
+	for _, all := range []bool{false, true} {
+		for _, fromRequest := range []bool{false, true} {
+			p, e := newSharingPipeline(t, NewBuilder().SetShareAllEvidence(all))
+			fd := p.CreateFlowData()
+			if fromRequest {
+				r := httptest.NewRequest("GET", "/page", nil)
+				r.Header.Set("Authorization", "Basic abc")
+				r.Header.Set("Proxy-Authorization", "Basic abc")
+				r.Header.Set("Referer", page+"?q=1")
+				fd.AddEvidence(httpRequestKey, core.NewWebRequest(r))
+			} else {
+				fd.AddEvidence("header.authorization", "Basic abc")
+				fd.AddEvidence("header.proxy-authorization", "Basic abc")
+				fd.AddEvidence("header.referer", page+"?q=1")
+			}
+			got := e.shareableEvidence(fd)
+			for _, key := range []string{"header.authorization", "header.proxy-authorization"} {
+				if value, ok := got[key]; ok {
+					t.Errorf("all %v, from the request %v: %s is shared as %q", all, fromRequest, key, value)
+				}
+			}
+			if got["header.referer"] != page {
+				t.Errorf("all %v, from the request %v: the Referer is shared as %q, want %q",
+					all, fromRequest, got["header.referer"], page)
+			}
+		}
 	}
 }
 
@@ -198,8 +233,9 @@ func TestUsageSharingNeverSharesASealedResultOrItsPage(t *testing.T) {
 	}
 }
 
-// The eight keys that are never passed on aren't shared, though a Pipeline
-// accepts them. The headers and the method of the request line are.
+// The eight keys that are never passed on and the headers that hold
+// credentials aren't shared, though a Pipeline accepts them. The other headers
+// and the method of the request line are.
 func TestUsageSharingSharesNoneOfTheKeysNeverPassedOn(t *testing.T) {
 	accepted := func(string) bool { return true }
 	for _, shareAll := range []bool{false, true} {
@@ -220,6 +256,12 @@ func TestUsageSharingSharesNoneOfTheKeysNeverPassedOn(t *testing.T) {
 			"server.request-method": true,
 			"server.request-scheme": true,
 			"header.forwarded":      true,
+
+			"header.authorization":              false,
+			"Header.Proxy-Authorization":        false,
+			"server.header.proxy-authorization": false,
+			"header.x-authorization":            true,
+			"header.referer":                    true,
 		} {
 			if got := e.isSharedIn(key, accepted); got != want {
 				t.Errorf("share all %v: isSharedIn(%q) = %v, want %v",
@@ -504,6 +546,72 @@ func TestUsageSharingSharesTheKeysOfTheWebRequest(t *testing.T) {
 				t.Errorf("all query %v: %s = %q, found %v, shared %v",
 					allQuery, key, v, found, got)
 			}
+		}
+	}
+}
+
+// The eight keys that are never passed on aren't shared from the web request
+// either, though a Flow Element in the Pipeline accepts them.
+func TestUsageSharingSharesNoneOfTheEightKeysOfTheWebRequest(t *testing.T) {
+	names := []string{"signature", "signature-input", "signature-agent", "host",
+		"protocol", "request-method", "request-path", "request-query"}
+	query := url.Values{"campaign": {"spring"}}
+	keys := []string{"query.campaign"}
+	for _, name := range names {
+		query.Set(name, "value")
+		keys = append(keys, "query."+name)
+	}
+	for _, all := range []bool{false, true} {
+		e := NewBuilder().SetShareAllEvidence(all).SetSharePercentage(0).
+			SetShareUsageURL("http://127.0.0.1:1/").Build()
+		p, err := core.NewPipelineBuilder().
+			AddFlowElement(&userAgentEngine{BaseElement: core.NewBaseElement(
+				"accepting", core.NewWhitelistFilter(keys...), nil)}).
+			AddFlowElement(e).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fd := p.CreateFlowData()
+		fd.AddEvidence(httpRequestKey, core.NewWebRequest(
+			httptest.NewRequest("GET", "/page?"+query.Encode(), nil)))
+		got := e.shareableEvidence(fd)
+		if got["query.campaign"] != "spring" {
+			t.Errorf("all %v: query.campaign is shared as %q", all, got["query.campaign"])
+		}
+		for _, name := range names {
+			if value, ok := got["query."+name]; ok {
+				t.Errorf("all %v: query.%s is shared as %q", all, name, value)
+			}
+		}
+		p.Close()
+	}
+}
+
+// Two requests whose Referer headers differ only after the "?" are a repeat,
+// as they're compared by what is shared.
+func TestTheReferersQueryIsNotComparedForARepeat(t *testing.T) {
+	sent := &capture{}
+	srv := sent.server()
+	defer srv.Close()
+	p, err := core.NewPipelineBuilder().AddFlowElement(
+		NewBuilder().SetHTTPClient(srv.Client()).SetShareUsageURL(srv.URL).
+			SetMinimumEntriesPerMessage(1).Build()).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	for _, referer := range []string{"first?q=1", "first?q=2", "second?q=3"} {
+		fd := p.CreateFlowData()
+		fd.AddEvidence("header.referer", "https://example.com/"+referer)
+		if err := fd.Process(); err != nil {
+			t.Fatalf("process: %v", err)
+		}
+	}
+	waitForEntries(t, sent, 2)
+	records := strings.Join(devices(sent), "\n")
+	for _, page := range []string{"first", "second"} {
+		if got := strings.Count(records, ">https://example.com/"+page+"<"); got != 1 {
+			t.Errorf("%s was shared %d times, want once, in\n%s", page, got, records)
 		}
 	}
 }
