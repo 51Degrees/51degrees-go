@@ -142,6 +142,10 @@ which is `query.tenant`. If you add a JavaScript Builder of your own, put it
 after the Cloud Request Engine, which learns from the cloud service which keys
 it accepts.
 
+The Cloud Request Engine sends the cloud service the cookies whose names start
+with `51D_`, and the parameters whose names start with `51D_` or whose keys a
+Flow Element in the Pipeline accepts.
+
 ```go
 pipeline, err := web.AssemblePipeline(web.PipelineConfig{}, myElements...)
 if err != nil {
