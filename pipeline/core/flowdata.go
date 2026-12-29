@@ -323,18 +323,19 @@ func (fd *flowData) HasErrors() bool {
 func (fd *flowData) AddError(err error, element FlowElement) {
 	if fd.finished.Load() {
 		if fd.closed.Load() {
-			finishedPanic(fmt.Sprintf("the error '%v'", err))
+			finishedPanic(fmt.Sprintf("an error of type %T", err))
 		}
 		w := &fd.pipeline.lateWrites
 		if place, first := w.first(lateErrorMessage); first {
-			w.log(lateErrorMessage, place, "error", err)
+			w.log(lateErrorMessage, place, "error", ErrorLogText(fmt.Sprint(err), fd))
 		}
 	}
 	if fd.parallel.Load() > 0 {
 		fd.errMu.Lock()
 		defer fd.errMu.Unlock()
 	}
-	fd.errs = append(fd.errs, FlowError{Element: element, Err: err})
+	fd.errs = append(fd.errs, FlowError{Element: element, Err: err,
+		shown: &shownText{err: err, data: fd}})
 }
 
 func (fd *flowData) markStarted() bool {
@@ -359,6 +360,13 @@ func (fd *flowData) markFinished() {
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L13
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L112
 func (fd *flowData) Close() error {
+	// What an element leaves out of a text can be in its Element Data, so
+	// the texts are made while that can be read.
+	if !fd.closed.Load() {
+		for _, e := range fd.Errors() {
+			e.shown.keep()
+		}
+	}
 	if !fd.closed.CompareAndSwap(false, true) {
 		return nil
 	}

@@ -27,6 +27,7 @@ package requestengine
 // See https://github.com/51Degrees/specifications/blob/989cd787712b130bfa2a221011087586676dd9d8/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -45,6 +46,10 @@ type redeemer struct {
 func newRedeemer(t *testing.T, cs *cloudServer, license string, requested []string,
 	setup ...func(*Builder)) *redeemer {
 	t.Helper()
+	if cs.evidenceKeys == "" {
+		cs.evidenceKeys = `["header.user-agent","query.user-agent",` +
+			`"query.humanconfidence","query.transaction"]`
+	}
 	srv := httptest.NewServer(cs.handler())
 	t.Cleanup(srv.Close)
 	b := NewBuilder().SetResourceKey("test-key").
@@ -213,6 +218,111 @@ func TestAStraySealedResultIsLeftOut(t *testing.T) {
 	}
 }
 
+// unfiltered is a Cloud Request Engine in a Pipeline that gives no Evidence
+// key filter, so that Pipeline accepts no key, the engine's own included.
+type unfiltered struct{ *CloudRequestEngine }
+
+func (u unfiltered) Process(fd core.FlowData) error {
+	return u.CloudRequestEngine.Process(flowDataIn{fd, noFilterPipeline{fd.Pipeline()}})
+}
+
+// newUnfilteredRedeemer is newRedeemer with the engine as unfiltered gives it.
+func newUnfilteredRedeemer(t *testing.T, cs *cloudServer, setup ...func(*Builder)) *redeemer {
+	t.Helper()
+	r := newRedeemer(t, cs, "test-license", nil, setup...)
+	p, err := core.NewPipelineBuilder().AddFlowElement(unfiltered{r.e}).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	r.p = p
+	return r
+}
+
+// Where the Pipeline doesn't accept the sealed result, the request leaves it
+// out with any transaction, nothing redeems it, and the page's transaction
+// stays kept.
+func TestASealedResultNoElementAcceptsIsLeftOut(t *testing.T) {
+	r := newUnfilteredRedeemer(t, &cloudServer{jsonBody: `{}`,
+		evidenceKeys: `["header.user-agent"]`})
+	page, fd := r.sealed("sealed", "header.transaction", "from-a-header")
+	for _, field := range []string{"humanconfidence", "transaction"} {
+		if r.cs.lastForm.Has(field) {
+			t.Errorf("the call holds %s = %q", field, r.cs.lastForm.Get(field))
+		}
+	}
+	wantSealed(t, fd, "Medium", "", msgNothingRedeems)
+	if !r.e.transactions.holds(page.ID(), r.e.now()) {
+		t.Error("the page's transaction was used by a call that can't redeem")
+	}
+}
+
+// The reason is the same where the request isn't answered, being one that
+// failed and then one a recovery period held back.
+func TestASealedResultNoElementAcceptsGivesTheSameReasonUnanswered(t *testing.T) {
+	r := newUnfilteredRedeemer(t, &cloudServer{jsonStatus: 500, jsonBody: `boom`,
+		evidenceKeys: `["header.user-agent"]`},
+		func(b *Builder) { b.SetFailuresToEnterRecovery(1) })
+	_, failed := r.sealed("sealed")
+	wantSealed(t, failed, "Medium", "", msgNothingRedeems)
+	if _, recovering := r.e.inRecovery(); !recovering {
+		t.Fatal("the engine isn't in a recovery period")
+	}
+	_, held := r.sealed("sealed")
+	wantSealed(t, held, "Medium", "", msgNothingRedeems)
+}
+
+// Until the keys the service lists are known, the engine sends no Evidence, so
+// the reason is the request's own.
+func TestAFailedDiscoveryGivesTheReasonOfTheRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+	defer srv.Close()
+	for failures, want := range map[int]string{
+		1: msgNoRequest, 100: msgRequestFailed} {
+		e, err := NewBuilder().SetResourceKey("test-key").
+			SetLicenseKey("test-license").SetEndpoint(srv.URL + "/").
+			SetHTTPClient(srv.Client()).
+			SetFailuresToEnterRecovery(failures).Build()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		defer p.Close()
+		r := &redeemer{t: t, e: e, p: p}
+		_, fd := r.sealed("sealed")
+		wantSealed(t, fd, "Medium", "", want)
+	}
+}
+
+// The element that gives the redeemed value accepts the sealed result, so it
+// is redeemed whatever the cloud service lists.
+func TestASealedResultAnotherElementAcceptsIsRedeemed(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{"derived":{` +
+		`"humanconfidence":"High","humanconfidencesource":"Active"}}`,
+		evidenceKeys: `["header.user-agent"]`}, "test-license", nil)
+	p, err := core.NewPipelineBuilder().AddFlowElement(r.e).
+		AddFlowElement(newAccepting(HumanConfidenceEvidence, PageEvidence)).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	r.p = p
+	_, fd := r.sealed("sealed")
+	wantSealed(t, fd, "High", "Active", "")
+	for field, want := range map[string]bool{"humanconfidence": true,
+		"transaction": true, "humanconfidencepage": false} {
+		if got := r.cs.lastForm.Has(field); got != want {
+			t.Errorf("%s was sent = %v, want %v", field, got, want)
+		}
+	}
+}
+
 // A transaction or challenge in the request, under any prefix and in any
 // letter case, is left out of a call that redeems, because only the
 // transaction the engine kept may go in it.
@@ -351,7 +461,8 @@ func TestEachCaseNotRedeemedSaysWhy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRedeemer(t, tc.cs, tc.license, nil)
-			evidence := []string{HumanConfidenceEvidence, "sealed"}
+			// Not a word, because a reason has the sealed result left out.
+			evidence := []string{HumanConfidenceEvidence, "q1Z-9_xK.sealed"}
 			if tc.page {
 				evidence = append(evidence, PageEvidence, r.page().ID())
 			}

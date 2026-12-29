@@ -34,14 +34,14 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// The request carries every Evidence value, those the cloud service does not
-// list included, with each prefix removed and the query value winning a
+// The request carries Evidence whose keys the cloud service does not
+// list, with each prefix removed and the query value winning a
 // conflict. Evidence that strips to resource, license, licence or values is
 // left out even when the service lists those keys, because the engine writes
 // those fields itself, the service reads licence as the license key, and a
 // second field would leave which applied undecided.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
-func TestRequestCarriesEveryEvidenceValueButTheEngineFields(t *testing.T) {
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func TestRequestCarriesUnlistedEvidenceButNotTheEngineFields(t *testing.T) {
 	var mu sync.Mutex
 	var form url.Values
 	mux := http.NewServeMux()
@@ -81,7 +81,7 @@ func TestRequestCarriesEveryEvidenceValueButTheEngineFields(t *testing.T) {
 		"header.user-agent":      "header agent",
 		"query.user-agent":       "query agent",
 		"header.accept-language": "en-GB",
-		"cookie.session":         "abc",
+		"cookie.51D_session":     "abc",
 		"server.client-ip":       "203.0.113.1",
 		"query.resource":         "evidence-resource",
 		"header.resource":        "header-resource",
@@ -101,7 +101,7 @@ func TestRequestCarriesEveryEvidenceValueButTheEngineFields(t *testing.T) {
 		"resource":        {"configured-key"},
 		"user-agent":      {"query agent"},
 		"accept-language": {"en-GB"},
-		"session":         {"abc"},
+		"51d_session":     {"abc"},
 		"client-ip":       {"203.0.113.1"},
 	}
 	if !reflect.DeepEqual(form, want) {
@@ -112,7 +112,7 @@ func TestRequestCarriesEveryEvidenceValueButTheEngineFields(t *testing.T) {
 // Evidence that strips to resource, license, licence or values in any letter
 // case is left out, whatever the letter case of the keys the cloud service
 // lists, and other Evidence is sent.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func TestRequestLeavesOutEngineFieldsInAnyLetterCase(t *testing.T) {
 	var mu sync.Mutex
 	var form url.Values

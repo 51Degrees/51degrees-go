@@ -139,6 +139,10 @@ func TestUpdateCallbackHearsEachPull(t *testing.T) {
 		return reports.count(common_go.UpdateNotNeeded) > 0
 	})
 	server.publish(bad.data)
+	waitFor(t, "the header that cannot be read to be reported", func() bool {
+		return reports.count(common_go.UpdateUnknownError) > 0
+	})
+	server.publish(cutShortFile(t, good).data)
 	waitFor(t, "the failed load to be reported", func() bool {
 		return reports.count(common_go.UpdateRefreshFailed) > 0
 	})

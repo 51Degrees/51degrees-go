@@ -175,7 +175,7 @@ func TestNewConfigHashSetGetBoolean(t *testing.T) {
 func TestSizeManagerFromFile(t *testing.T) {
 	testFunc := func(perf PerformanceProfile, t *testing.T) {
 		config := NewConfigHash(perf)
-		s, err := config.SizeManagerFromFile("", testDataFilePath)
+		s, err := config.SizeManagerFromFile("", testDataFilePath(t))
 		if err != nil {
 			t.Errorf("Failed to size manager from file")
 		}

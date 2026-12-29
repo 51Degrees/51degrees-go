@@ -28,6 +28,7 @@ package main
 */
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -345,5 +346,38 @@ func TestHandlerShowsEnterprise(t *testing.T) {
 	}
 	if err := examples.CheckEnterprise(rr.Body.String()); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestFailAnswers500 checks the answer when the device can't be detected.
+func TestFailAnswers500(t *testing.T) {
+	rr := httptest.NewRecorder()
+	fail(rr, errors.New("a made-up error"))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("ERROR: Expected status code %v but got %v",
+			http.StatusInternalServerError, rr.Code)
+	}
+}
+
+// TestHandlerAnswers500 checks the handler's answer when the detection gives
+// an error.
+func TestHandlerAnswers500(t *testing.T) {
+	manager = dd.NewResourceManager()
+	defer manager.Free()
+	config = dd.NewConfigHash(dd.Balanced)
+	config.SetUseUpperPrefixHeaders(false)
+	filePath := examples.GetFilePathByName([]string{examples.LiteDataFile})
+	if err := dd.InitManagerFromFile(manager, *config, "", filePath); err != nil {
+		t.Fatal(err)
+	}
+	detect = func(*dd.ResultsHash, *dd.Evidence) error {
+		return errors.New("a made-up error")
+	}
+	defer func() { detect = match }()
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(handler).ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("ERROR: Expected status code %v but got %v",
+			http.StatusInternalServerError, rr.Code)
 	}
 }

@@ -59,7 +59,7 @@ func (e *visitorDevice) Process(fd core.FlowData) error {
 // Property of the engine it read before, one it did not read, and a name
 // held in its own values, while the next request reads its own.
 func TestKeptDeviceDataRefusesReadsAfterClose(t *testing.T) {
-	engine, err := New(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := New(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}

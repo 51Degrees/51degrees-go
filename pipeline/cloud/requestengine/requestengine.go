@@ -40,10 +40,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/cache"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/errortext"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 // DataKey is the Element Data key under which the Cloud Request Engine stores
@@ -83,6 +86,12 @@ type CloudRequestData struct {
 	// result, or where there was none, and otherwise the message
 	// HumanConfidenceSource gives for why it wasn't redeemed.
 	notRedeemed string
+	// valuesToHide holds the sealed result and the transaction of the Flow
+	// Data, sent or not.
+	valuesToHide []string
+	// others holds the same of another Cloud Request Engine in the
+	// Pipeline, whose Element Data this one's place holds.
+	others atomic.Pointer[[]string]
 	// task is the request, nil where the engine failed before starting one.
 	task *requestTask
 	// fd is the Flow Data the data is held in, so that the first reader to
@@ -250,6 +259,11 @@ type CloudRequestEngine struct {
 	licenseKey  string
 	origin      string
 
+	// licenseKeys are the License Key and, where it is several keys in one,
+	// each of them.
+	// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md
+	licenseKeys hiding.Values
+
 	// requestedProperties are the fully qualified names of the Properties a
 	// request asks for, sent as values beside whichever key is set.
 	requestedProperties []string
@@ -355,12 +369,15 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 	// it, and otherwise a failed request.
 	added := false
 	notRedeemed, known := "", false
+	// Read first, as the page's transaction is kept only until it's taken.
+	values := e.valuesToHide(fd)
+	secrets := e.leftOut(fd)
 	defer func() {
 		if !added {
 			if !known {
 				notRedeemed = e.unansweredMessage(fd, true)
 			}
-			e.storeFailed(fd, notRedeemed)
+			e.storeFailed(fd, notRedeemed, values)
 		}
 	}()
 
@@ -386,26 +403,28 @@ func (e *CloudRequestEngine) Process(fd core.FlowData) error {
 	if notRedeemed == "" && CarriesSealedResult(fd) {
 		notRedeemed = msgRequestFailed
 	}
-	task, err := e.startRequest(form)
+	task, err := e.startRequest(form, secrets)
 	if err != nil {
 		return err
 	}
 	data := newCloudRequestData()
 	data.task = task
 	data.notRedeemed = reason
-	fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data })
+	data.valuesToHide = values
+	e.addData(fd, data)
 	added = true
 	return nil
 }
 
 // startRequest starts the data request for form on its own goroutine, and
-// gives its task, or an error once the engine is closed. The goroutine
+// gives its task, or an error once the engine is closed. The reasons in the
+// answer leave out secrets, as the log entries of the request do. The goroutine
 // counts the outcome toward the recovery period before the task finishes.
 // A panic on the goroutine fails the task with an error naming the panic,
 // as a panic in Process fails that Flow Element, rather than end the
 // program.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md?plain=1#L178-L183
-func (e *CloudRequestEngine) startRequest(form url.Values) (*requestTask, error) {
+func (e *CloudRequestEngine) startRequest(form url.Values, secrets hiding.Values) (*requestTask, error) {
 	e.tasksMu.RLock()
 	defer e.tasksMu.RUnlock()
 	if e.closed {
@@ -420,8 +439,8 @@ func (e *CloudRequestEngine) startRequest(form url.Values) (*requestTask, error)
 		defer func() {
 			if r := recover(); r != nil {
 				t.body = ""
-				t.err = fmt.Errorf("panic processing element '%s': %v",
-					e.DataKey(), r)
+				t.err = fmt.Errorf("panic processing element '%s': %s",
+					e.DataKey(), hide(fmt.Sprint(r), secrets))
 			}
 		}()
 		body, err := e.makeDataRequest(form)
@@ -432,10 +451,18 @@ func (e *CloudRequestEngine) startRequest(form url.Values) (*requestTask, error)
 		}
 		e.recordSuccess()
 		e.reportPropertiesNotReturned(body)
-		t.body = body
+		t.body = secrets.ReplaceInReasons(body, asterisks)
 	}()
 	return t, nil
 }
+
+// String shows the data endpoint, and never a key.
+func (e *CloudRequestEngine) String() string {
+	return "CloudRequestEngine{endpoint: " + hide(e.dataEndpoint, e.licenseKeys) + "}"
+}
+
+// GoString shows the data endpoint, and never a key.
+func (e *CloudRequestEngine) GoString() string { return e.String() }
 
 // SetCache keeps no cache and logs one warning, however often it is called.
 // Every request reaches the cloud service, so an answer made for one visitor
@@ -466,12 +493,34 @@ func (e *CloudRequestEngine) Close() error {
 // the engine has no response for. A Cloud Aspect Engine after it can then
 // tell a failed request from a Pipeline with no Cloud Request Engine, and
 // adds no error of its own. notRedeemed is why a sealed Human Confidence
-// result the Flow Data carries wasn't redeemed.
-func (e *CloudRequestEngine) storeFailed(fd core.FlowData, notRedeemed string) {
+// result the Flow Data carries wasn't redeemed, and valuesToHide is what
+// the method of that name gave for it.
+func (e *CloudRequestEngine) storeFailed(fd core.FlowData, notRedeemed string, valuesToHide []string) {
 	data := newCloudRequestData()
 	data.failed = true
 	data.notRedeemed = notRedeemed
-	fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data })
+	data.valuesToHide = valuesToHide
+	e.addData(fd, data)
+}
+
+// addData adds the engine's Element Data to fd. Where another Cloud Request
+// Engine has added its own, that stays, and is given the values to hide of
+// this one's request.
+func (e *CloudRequestEngine) addData(fd core.FlowData, data *CloudRequestData) {
+	held, ok := fd.GetOrAdd(e.DataKey(), func(core.FlowData) core.ElementData { return data }).(*CloudRequestData)
+	if !ok || held == data {
+		return
+	}
+	for {
+		before := held.others.Load()
+		values := slices.Clone(data.valuesToHide)
+		if before != nil {
+			values = append(values, *before...)
+		}
+		if held.others.CompareAndSwap(before, &values) {
+			return
+		}
+	}
 }
 
 func (e *CloudRequestEngine) makeDataRequest(form url.Values) (string, error) {
@@ -481,38 +530,42 @@ func (e *CloudRequestEngine) makeDataRequest(form url.Values) (string, error) {
 	}
 	if !json.Valid(raw) {
 		return "", NewCloudResponseError(
-			fmt.Sprintf("failed to parse the response from cloud service at '%s' as JSON",
-				e.dataEndpoint), resp.StatusCode, resp.Header)
+			hide(fmt.Sprintf("failed to parse the response from cloud service at '%s' as JSON",
+				e.dataEndpoint), e.licenseKeys), resp.StatusCode, resp.Header)
 	}
 	return string(raw), nil
 }
 
 // postEndpoint posts form to endpoint as URL-encoded form data, so the
-// credentials it holds stay out of the URL, and returns the checked answer.
-// No message it builds holds the License Key, or the sealed result or the
-// transaction the form carries.
+// credentials it holds stay out of the URL, and returns the checked answer,
+// with the License Key hidden in every string of it. The License Key, and the
+// sealed result and the transaction the form carries, are hidden in every
+// message it builds. A match of the last two that overlaps the License Key is
+// left out.
 func (e *CloudRequestEngine) postEndpoint(endpoint string, form url.Values) ([]byte, *http.Response, error) {
 	secrets := e.secretsIn(form)
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, secrets.Error(err, asterisks)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	e.setCommonHeaders(req)
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return nil, nil, NewCloudRequestError(fmt.Sprintf("error contacting cloud service at '%s'", endpoint),
-			hideInError(redactResourceKey(err), secrets))
+		return nil, nil, NewCloudRequestError(
+			hide(fmt.Sprintf("error contacting cloud service at '%s'", endpoint), secrets),
+			secrets.With(e.resourceKey).Error(err, asterisks))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	resp.Header = hideInHeaders(resp.Header, e.licenseKeys)
 	e.logWarnings(raw, secrets)
 
 	if err := e.checkResponse(endpoint, resp.StatusCode, resp.Header, raw, secrets); err != nil {
 		return nil, nil, err
 	}
-	return raw, resp, nil
+	return []byte(e.licenseKeys.ReplaceInJSON(string(raw), asterisks)), resp, nil
 }
 
 // credentials returns the configured keys as the form fields the cloud
@@ -529,61 +582,136 @@ func (e *CloudRequestEngine) credentials() url.Values {
 	return form
 }
 
-// licenseKeys returns the License Key, which no error or log entry may hold
-// in full, or none.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/features/logging.md#license-keys
-func (e *CloudRequestEngine) licenseKeys() []string {
-	if e.licenseKey == "" {
-		return nil
-	}
-	return []string{e.licenseKey}
-}
-
 // secretsIn gives the values no message may hold, in whole or in part,
 // being the License Key, and the sealed result and the transaction form
 // carries.
 // See https://github.com/51Degrees/specifications/blob/81c1e4df5c7eb923d88ec3b1926d562b0a754ad3/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes
-func (e *CloudRequestEngine) secretsIn(form url.Values) []string {
-	secrets := e.licenseKeys()
-	for _, field := range []string{"humanconfidence", "transaction"} {
-		if value := form.Get(field); value != "" {
-			secrets = append(secrets, value)
-		}
-	}
-	return secrets
+func (e *CloudRequestEngine) secretsIn(form url.Values) hiding.Values {
+	return e.licenseKeys.With(form.Get(sealedResultField),
+		form.Get(transactionField))
 }
 
-// hide returns text with each of secrets, and its URL-encoded form, replaced
-// by as many asterisks as it has characters, so no part of it is shown.
-func hide(text string, secrets []string) string {
-	sorted := slices.Clone(secrets)
-	slices.SortFunc(sorted, func(a, b string) int { return len(b) - len(a) })
-	for _, secret := range sorted {
-		if secret == "" {
-			continue
-		}
-		forms := []string{secret}
-		if encoded := url.QueryEscape(secret); encoded != secret {
-			forms = append(forms, encoded)
-		}
-		for _, f := range forms {
-			text = strings.ReplaceAll(text, f, strings.Repeat("*", len([]rune(f))))
-		}
-	}
-	return text
+// valuesToHide gives every sealed result and transaction fd's Evidence holds,
+// whether or not they're sent, and the transaction kept for its page.
+func (e *CloudRequestEngine) valuesToHide(fd core.FlowData) []string {
+	return append(valuesToHideIn(fd), e.keptFor(fd)...)
 }
 
-// hideInError returns err with none of secrets in its message, keeping its
-// type where the message holds none.
-func hideInError(err error, secrets []string) error {
-	if err == nil || len(secrets) == 0 {
-		return err
+// keptFor gives the transaction e keeps for the page fd's Evidence names, or
+// has taken for it, and changes nothing. It gives nothing where there is none.
+func (e *CloudRequestEngine) keptFor(fd core.FlowData) []string {
+	if raw, ok := fd.Evidence().Get(PageEvidence); ok {
+		if kept, ok := e.transactions.known(valueToString(raw), e.now()); ok {
+			return []string{kept}
+		}
 	}
-	text := err.Error()
-	if hidden := hide(text, secrets); hidden != text {
-		return errors.New(hidden)
+	return nil
+}
+
+// valuesToHideIn gives every sealed result and transaction fd's Evidence
+// holds.
+func valuesToHideIn(fd core.FlowData) []string {
+	var values []string
+	for key, raw := range fd.Evidence().AsMap() {
+		_, field := core.SplitEvidenceKey(key)
+		if strings.EqualFold(field, sealedResultField) ||
+			slices.ContainsFunc(transactionFields, func(name string) bool {
+				return strings.EqualFold(field, name)
+			}) {
+			values = append(values, valueToString(raw))
+		}
 	}
-	return err
+	return values
+}
+
+// SealedErrorLogText returns text, which is about an error of any Flow
+// Element, with every sealed result and transaction in fd's Evidence hidden.
+// It is for a Flow Element that can stand in a Pipeline with no Cloud Request
+// Engine.
+func SealedErrorLogText(text string, fd core.FlowData) string {
+	return hide(text, hiding.New().With(valuesToHideIn(fd)...))
+}
+
+// ErrorLogText returns text, which is about an error of any Flow Element,
+// with the License Key, and the sealed result and the transaction of fd,
+// hidden. The License Key's places are found first, with those of the License
+// Key of any other Cloud Request Engine in the Pipeline, and the transaction
+// any of them keeps for the page is hidden too.
+// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md
+func (e *CloudRequestEngine) ErrorLogText(text string, fd core.FlowData) string {
+	return hide(text, e.leftOut(fd))
+}
+
+// KeepErrorLogText gives ErrorLogText for fd as it is now, for an entry that is
+// written later. It is for the packages of this module.
+func (e *CloudRequestEngine) KeepErrorLogText(_ errortext.Kept, data any) func(text string) string {
+	fd, ok := data.(core.FlowData)
+	if !ok {
+		return func(text string) string { return hide(text, e.licenseKeys) }
+	}
+	values := e.leftOut(fd)
+	return func(text string) string { return hide(text, values) }
+}
+
+// leftOut gives the values ErrorLogText leaves out for fd.
+func (e *CloudRequestEngine) leftOut(fd core.FlowData) hiding.Values {
+	values := e.valuesToHide(fd)
+	if data, err := fd.Get(e.DataKey()); err == nil {
+		if d, ok := data.(*CloudRequestData); ok {
+			values = append(values, d.valuesToHide...)
+			if others := d.others.Load(); others != nil {
+				values = append(values, *others...)
+			}
+		}
+	}
+	keys := e.licenseKeys
+	if p := fd.Pipeline(); p != nil {
+		for _, other := range enginesIn(p.FlowElements()) {
+			keys = keys.And(other.licenseKeys)
+			values = append(values, other.keptFor(fd)...)
+		}
+	}
+	return keys.With(values...)
+}
+
+// enginesIn returns each Cloud Request Engine among elements, and in any
+// parallel group there.
+func enginesIn(elements []core.FlowElement) []*CloudRequestEngine {
+	var engines []*CloudRequestEngine
+	for _, el := range elements {
+		if e, ok := el.(*CloudRequestEngine); ok {
+			engines = append(engines, e)
+		} else if group, ok := el.(interface{ Children() []core.FlowElement }); ok {
+			engines = append(engines, enginesIn(group.Children())...)
+		}
+	}
+	return engines
+}
+
+// hide returns text with each of secrets, in any letter case and in its
+// URL-encoded and JSON-escaped forms, replaced by as many asterisks as it has
+// characters.
+func hide(text string, secrets hiding.Values) string {
+	return secrets.Replace(text, asterisks)
+}
+
+// asterisks returns as many asterisks as found has characters.
+func asterisks(found string) string {
+	return strings.Repeat("*", utf8.RuneCountInString(found))
+}
+
+// hideInHeaders returns a copy of an answer's headers, which an error for the
+// answer carries, with the License Key hidden in every name and value. Nothing
+// else in them changes.
+func hideInHeaders(headers http.Header, licenseKeys hiding.Values) http.Header {
+	out := make(http.Header, len(headers))
+	for name, values := range headers {
+		name = hide(name, licenseKeys)
+		for _, value := range values {
+			out[name] = append(out[name], hide(value, licenseKeys))
+		}
+	}
+	return out
 }
 
 // reportPropertiesNotReturned compares the Properties a request asked for
@@ -645,17 +773,87 @@ func lowerKeys(raw []byte) (map[string]json.RawMessage, bool) {
 var engineFields = map[string]bool{
 	"resource": true, "license": true, "licence": true, "values": true}
 
+// neverSent lists the keys the request leaves out, matched as the whole key
+// or after a ".".
+var neverSent = []string{"header.cookie", "request-query", "request-path"}
+
+// sentIfAccepted lists the keys the request leaves out unless a Flow Element
+// in the Pipeline accepts that exact key, matched in the same way. The cloud
+// service needs them to create a 51Did from a hashed email.
+var sentIfAccepted = []string{"id.email", "id.salt"}
+
+// requestMethodHeader is a header the request leaves out, matched as the whole
+// key, because the request-method it carries is server.request-method.
+const requestMethodHeader = core.PrefixHeader + ".request-method"
+
+// connectionKeys lists the keys that say how the request reached this server.
+// They're sent only if the cloud service lists them.
+var connectionKeys = []string{core.PrefixServer + ".request-scheme",
+	core.PrefixHeader + ".forwarded", core.PrefixHeader + ".x-origin-proto",
+	core.PrefixHeader + ".x-forwarded-proto"}
+
+// prefix51D is how the name of a cookie or parameter that 51Degrees sets
+// starts, in lower case.
+const prefix51D = "51d_"
+
+// isNamed reports whether key, in lower case, is one of names, as the whole
+// key or after a ".".
+func isNamed(key string, names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		return key == name || strings.HasSuffix(key, "."+name)
+	})
+}
+
+// isAccepted reports whether a Flow Element in the Pipeline processing fd
+// accepts key, this engine included. A Pipeline with no filter accepts
+// nothing.
+func isAccepted(fd core.FlowData, key string) bool {
+	p := fd.Pipeline()
+	if p == nil {
+		return false
+	}
+	filter := p.EvidenceKeyFilter()
+	return filter != nil && filter.Include(key)
+}
+
+// isSent reports whether the request carries the Evidence key of fd, by the
+// rules the specification gives for the request, compared without regard to
+// case. They leave out the web request, the neverSent keys, the keys
+// core.IsNeverPassedOn gives, the requestMethodHeader, the
+// sentIfAccepted keys no Flow Element accepts, the cookies whose names don't
+// start 51D_, and the parameters whose names don't start 51D_ and that no
+// Flow Element accepts. core.PassedOnValue has the rules for the values.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func isSent(fd core.FlowData, key string) bool {
+	lower := strings.ToLower(key)
+	if lower == core.EvidenceHTTPRequest || lower == requestMethodHeader ||
+		isNamed(lower, neverSent) || core.IsNeverPassedOn(lower) {
+		return false
+	}
+	if isNamed(lower, sentIfAccepted) && !isAccepted(fd, key) {
+		return false
+	}
+	switch prefix, field := core.SplitEvidenceKey(lower); prefix {
+	case core.PrefixCookie:
+		return strings.HasPrefix(field, prefix51D)
+	case core.PrefixQuery:
+		return strings.HasPrefix(field, prefix51D) || isAccepted(fd, key)
+	}
+	return true
+}
+
 // buildForm constructs the URL-encoded form, being the credentials, the
 // Requested Properties as values, comma separated, and the Evidence, as
 // resolveEvidence gives it, with the Human Confidence fields that
 // humanConfidenceFields sets. It gives why a sealed Human Confidence result
 // the Flow Data carries isn't redeemed, or "" where it's sent or there's
 // none.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, string) {
 	form := e.credentials()
-	evidence := e.resolveEvidence(fd)
-	transaction, notRedeemed := e.humanConfidenceFields(fd, evidence)
+	all := fd.Evidence().AsMap()
+	evidence := e.resolveEvidence(fd, all)
+	transaction, notRedeemed := e.humanConfidenceFields(fd, all, evidence)
 	// A sealed request always names both Human Confidence Properties, with
 	// or without a configured list, so the answer carries
 	// HumanConfidenceSource where the Resource Key alone doesn't include it.
@@ -689,22 +887,30 @@ func withProperties(names, more []string) []string {
 	return out
 }
 
-// resolveEvidence returns every Evidence value with its prefix removed,
-// leaving out the web request, which is not a value to send, and any that
-// strips to a field the engine writes itself. The keys the cloud service
-// accepts do not limit it, as what the service uses changes and the other
-// Evidence helps it improve. Conflicts between prefixes are resolved using
+// isUnlistedConnectionKey reports whether key is one of the connectionKeys, in
+// any letter case, and the cloud service doesn't list it.
+func (e *CloudRequestEngine) isUnlistedConnectionKey(key string) bool {
+	return slices.Contains(connectionKeys, strings.ToLower(key)) &&
+		!e.EvidenceKeyFilter().Include(key)
+}
+
+// resolveEvidence returns the values of all, the Evidence of fd, that isSent
+// lets through, each with its prefix removed, leaving out any that strips to
+// a field the engine writes itself, the connectionKeys the cloud service does
+// not list, and what core.PassedOnValue leaves out. Other Evidence is sent whether or not it is listed, as what
+// the service uses changes and that Evidence helps it improve.
+// Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
 // prefix is the whole key, giving query the precedence of query Evidence
 // and anything else the lowest precedence.
-func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData) map[string]string {
+func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, all map[string]any) map[string]string {
 	type choice struct {
 		prefix string
 		value  string
 	}
 	best := map[string]choice{}
-	for key, raw := range fd.Evidence().AsMap() {
-		if strings.EqualFold(key, core.EvidenceHTTPRequest) {
+	for key, raw := range all {
+		if !isSent(fd, key) || e.isUnlistedConnectionKey(key) {
 			continue
 		}
 		prefix, field := core.SplitEvidenceKey(key)
@@ -714,7 +920,10 @@ func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData) map[string]string
 		if engineFields[strings.ToLower(field)] {
 			continue
 		}
-		val := valueToString(raw)
+		val, ok := core.PassedOnValue(key, valueToString(raw))
+		if !ok {
+			continue
+		}
 		if cur, ok := best[field]; ok {
 			if core.ComparePrefixes(prefix, cur.prefix) < 0 {
 				best[field] = choice{prefix, val}
@@ -747,7 +956,8 @@ const maxLoggedContentBytes = 512
 // The License Key is masked in each message, as the cloud service may write
 // it in its answer.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
-func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets []string) error {
+func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets hiding.Values) error {
+	url = hide(url, secrets)
 	if status >= 300 && status < 400 {
 		// Any 3xx is a failure, as the engine never follows a redirect and
 		// sends no conditional request that a 304 would answer. The body and
@@ -770,9 +980,9 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 		// The content is masked before it is cut, so a License Key across
 		// the cut is still found.
 		content := truncate(hide(string(raw), secrets), maxLoggedContentBytes)
-		return NewCloudResponseError(hide(
+		return NewCloudResponseError(
 			fmt.Sprintf("Cloud service at '%s' returned status code '%d' with content %s",
-				url, status, content), secrets), status, headers)
+				url, status, content), status, headers)
 	}
 	return nil
 }
@@ -780,7 +990,7 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 // logWarnings logs each entry of an answer's warnings array as a warning. It
 // runs on every answer the engine reads, from discovery and data requests
 // alike, with the License Key masked.
-func (e *CloudRequestEngine) logWarnings(raw []byte, secrets []string) {
+func (e *CloudRequestEngine) logWarnings(raw []byte, secrets hiding.Values) {
 	for _, w := range extractMessages(raw, "warnings") {
 		e.Logger().Warn("cloud service warning", "warning", hide(w, secrets))
 	}
@@ -812,7 +1022,7 @@ func (e *CloudRequestEngine) discoverAtBuild() error {
 	if err := errors.Join(errs...); err != nil {
 		e.Logger().Warn("the cloud request engine could not complete discovery "+
 			"when it was built because of a transient failure, and will retry "+
-			"when it is first used", "error", err)
+			"when it is first used", "error", err.Error())
 	}
 	return nil
 }
@@ -830,8 +1040,15 @@ func isDefinitive(err error) bool {
 // makes no request once both are known. The evidence keys are fetched first
 // and a failure stops there, so while the service is down each use costs one
 // failed request. No lock is held across the requests, so a slow service
-// cannot queue uses behind one another, and the first result kept wins.
-func (e *CloudRequestEngine) retryDiscovery() error {
+// cannot queue uses behind one another, and the first result kept wins. A panic
+// is returned as an error naming it, as startRequest does.
+func (e *CloudRequestEngine) retryDiscovery() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic processing element '%s': %s",
+				e.DataKey(), hide(fmt.Sprint(r), e.licenseKeys))
+		}
+	}()
 	if e.evidenceKeys.Load() == nil {
 		if err := e.loadEvidenceKeys(); err != nil {
 			return err
@@ -933,15 +1150,24 @@ func cloneProperties(properties []PropertyMeta) []PropertyMeta {
 }
 
 // acceptedEvidence is the engine's Evidence key filter, holding the keys from
-// the evidencekeys endpoint. It accepts nothing until they are known. It
-// reads them on each call, so a Pipeline that keeps the filter sees them as
-// soon as a retry after a transient failure fetches them.
+// the evidencekeys endpoint, and the sealed Human Confidence result with its
+// page id, which the engine reads itself. It accepts only those two until the
+// endpoint's keys are known. It reads the keys on each call, so a Pipeline
+// that keeps the filter sees them as soon as a retry after a transient failure
+// fetches them.
 type acceptedEvidence struct {
 	e *CloudRequestEngine
 }
 
-// Include reports whether the cloud service accepts the Evidence key.
+// redeemEvidence are the Evidence keys the engine redeems a sealed Human
+// Confidence result with, which it accepts whatever the cloud service lists.
+var redeemEvidence = core.NewWhitelistFilter(HumanConfidenceEvidence, PageEvidence)
+
+// Include reports whether the engine accepts the Evidence key.
 func (f acceptedEvidence) Include(key string) bool {
+	if redeemEvidence.Include(key) {
+		return true
+	}
 	if keys := f.e.evidenceKeys.Load(); keys != nil {
 		return keys.Include(key)
 	}
@@ -1006,39 +1232,23 @@ func (e *CloudRequestEngine) getEndpoint(endpoint string, appendResource bool) (
 	}
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return nil, e.licenseKeys.Error(err, asterisks)
 	}
 	e.setCommonHeaders(req)
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		// The transport error embeds the request URL, which carries the
-		// resource key on this endpoint; redact it before wrapping.
-		return nil, NewCloudRequestError(fmt.Sprintf("error contacting cloud service at '%s'", endpoint), redactResourceKey(err))
+		return nil, NewCloudRequestError(
+			hide(fmt.Sprintf("error contacting cloud service at '%s'", endpoint), e.licenseKeys),
+			e.licenseKeys.With(e.resourceKey).Error(err, asterisks))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	e.logWarnings(raw, e.licenseKeys())
-	if err := e.checkResponse(endpoint, resp.StatusCode, resp.Header, raw, e.licenseKeys()); err != nil {
+	resp.Header = hideInHeaders(resp.Header, e.licenseKeys)
+	e.logWarnings(raw, e.licenseKeys)
+	if err := e.checkResponse(endpoint, resp.StatusCode, resp.Header, raw, e.licenseKeys); err != nil {
 		return nil, err
 	}
-	return raw, nil
-}
-
-// redactResourceKey removes the resource key from the URL embedded in a
-// transport (*url.Error) so it cannot leak into logs or fd.Errors().
-func redactResourceKey(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		if u, perr := url.Parse(ue.URL); perr == nil {
-			q := u.Query()
-			if q.Has("resource") {
-				q.Set("resource", "***")
-				u.RawQuery = q.Encode()
-				ue.URL = u.String()
-			}
-		}
-	}
-	return err
+	return []byte(e.licenseKeys.ReplaceInJSON(string(raw), asterisks)), nil
 }
 
 // --- Recovery mode -------------------------------------------------------

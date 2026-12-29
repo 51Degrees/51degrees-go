@@ -63,6 +63,7 @@ type credentialCloud struct {
 	propertiesBody   string
 	jsonStatus       int
 	jsonBody         string
+	moreKeys         string // More evidence keys, each after a comma.
 
 	mu       sync.Mutex
 	requests map[string]recordedRequest
@@ -102,7 +103,7 @@ func (c *credentialCloud) serve(t *testing.T) *httptest.Server {
 			answer(c.propertiesStatus, c.propertiesBody)
 		case "evidencekeys":
 			answer(0, `["header.user-agent","query.user-agent",`+
-				`"query.values","query.license","query.resource"]`)
+				`"query.values","query.license","query.resource"`+c.moreKeys+`]`)
 		case "json":
 			answer(c.jsonStatus, c.jsonBody)
 		default:
@@ -227,7 +228,7 @@ func TestCredentialCombinations(t *testing.T) {
 // license and the Requested Properties as values, comma separated, with no
 // resource, all in the body and nothing in the URL. Evidence that strips to
 // values or license is still left out.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func TestLicenseKeyAloneSendsLicenseAndValues(t *testing.T) {
 	cloud := newCredentialCloud()
 	e, err := credentialBuilder(cloud.serve(t), &logRecorder{}).

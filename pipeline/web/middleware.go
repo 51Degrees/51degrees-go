@@ -32,6 +32,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/javascriptbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/setheaders"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/requesthost"
 )
 
 // Default intercepted URL paths.
@@ -179,7 +181,7 @@ func (m *Middleware) run(fd core.FlowData) (failed bool) {
 	// a recovered panic is logged so production failures are still visible.
 	defer func() {
 		if rec := recover(); rec != nil {
-			m.logger().Warn("panic recovered during pipeline processing", "error", rec)
+			m.logger().Warn("panic recovered during pipeline processing", "error", core.ErrorLogText(fmt.Sprint(rec), fd))
 			failed = true
 		}
 	}()
@@ -191,10 +193,36 @@ func (m *Middleware) run(fd core.FlowData) (failed bool) {
 // does not expose its own.
 func (m *Middleware) logger() *slog.Logger { return slog.Default() }
 
+// joinedHeaders are the headers that can be sent in more than one line and are
+// read whole, being the signature headers and those a gateway gives the scheme
+// in. Their lines are joined with a comma and a space in the order sent, and an
+// empty line keeps its comma, so the value is the one RFC 9110 section 5.2
+// gives.
+var joinedHeaders = map[string]bool{
+	"signature":         true,
+	"signature-input":   true,
+	"signature-agent":   true,
+	"forwarded":         true,
+	"x-origin-proto":    true,
+	"x-forwarded-proto": true,
+}
+
+// joinLines joins the lines of a header with a comma and a space. The spaces
+// and tabs at the ends of a line are not part of its value, and net/http
+// keeps them over HTTP/2, so each line is trimmed first.
+// See https://www.rfc-editor.org/rfc/rfc9421#section-2.1
+func joinLines(lines []string) string {
+	trimmed := make([]string, len(lines))
+	for i, line := range lines {
+		trimmed[i] = strings.Trim(line, " \t")
+	}
+	return strings.Join(trimmed, ", ")
+}
+
 // populateEvidence adds Evidence from the HTTP request: headers (except cookie),
 // cookies, query and form parameters, client IP, host and protocol, the
-// request line where an element accepts it, and the request itself as
-// core.EvidenceHTTPRequest.
+// request line and the scheme of the connection where an element accepts them,
+// and the request itself as core.EvidenceHTTPRequest.
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/web-integration.md#populating-evidence
 func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 	for name, values := range r.Header {
@@ -202,10 +230,15 @@ func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 			continue
 		}
 		if len(values) > 0 {
-			fd.AddEvidence("header."+strings.ToLower(name), values[0])
+			key := strings.ToLower(name)
+			value := values[0]
+			if joinedHeaders[key] {
+				value = joinLines(values)
+			}
+			fd.AddEvidence("header."+key, value)
 		}
 	}
-	fd.AddEvidence("header.host", r.Host)
+	fd.AddEvidence("header.host", requesthost.Of(r))
 
 	for _, c := range r.Cookies() {
 		fd.AddEvidence("cookie."+c.Name, c.Value)
@@ -249,6 +282,7 @@ func (m *Middleware) populateEvidence(fd core.FlowData, r *http.Request) {
 
 	request := core.NewWebRequest(r).WithClientIP(clientIP).WithProtocol(protocol)
 	m.addRequestLine(fd, r, request)
+	m.addRequestScheme(fd, r)
 
 	// The request itself, whether or not an element accepts it, so that the
 	// Usage Sharing Element can share headers no element accepts.
@@ -276,6 +310,21 @@ func (m *Middleware) addRequestLine(fd core.FlowData, r *http.Request, request c
 	fd.AddEvidence(core.EvidenceRequestMethod, request.Method())
 	fd.AddEvidence(core.EvidenceRequestPath, request.Path())
 	fd.AddEvidence(core.EvidenceRequestQuery, request.RawQuery())
+}
+
+// addRequestScheme adds the scheme of the connection the request came over when
+// an element in the Pipeline accepts it. net/http gives a request over TLS its
+// state and any other none, so the scheme is always known. No header changes it.
+func (m *Middleware) addRequestScheme(fd core.FlowData, r *http.Request) {
+	filter := m.pipeline.EvidenceKeyFilter()
+	if filter == nil || !filter.Include(core.EvidenceRequestScheme) {
+		return
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	fd.AddEvidence(core.EvidenceRequestScheme, scheme)
 }
 
 // applyResponseHeaders sets the response headers requested by the Set Headers
@@ -479,17 +528,23 @@ func scanEntityTag(s string) (opaque, rest string, ok bool) {
 }
 
 // varyHeader lists the HTTP headers in the Pipeline's Evidence key filter that
-// can be enumerated, so caches re-fetch when those request headers change. It
-// is empty, and no Vary header is sent, when the filter holds no header or
-// cannot list its keys, because Vary names only headers the filter holds.
+// can be enumerated, and those an element adds with core.UnlistedVaryLister, so
+// caches re-fetch when those request headers change. It is empty, and no Vary
+// header is sent, when there is none of either, because Vary names only headers
+// the filter holds.
 func (m *Middleware) varyHeader() string {
 	filter := m.pipeline.EvidenceKeyFilter()
-	lister, ok := filter.(core.KeyLister)
-	if !ok {
-		return ""
+	var keys []string
+	if lister, ok := filter.(core.KeyLister); ok {
+		keys = lister.Keys()
+	}
+	if lister, ok := filter.(core.UnlistedVaryLister); ok {
+		keys = append(slices.Clone(keys), lister.UnlistedVaryKeys()...)
+		sort.Strings(keys)
+		keys = slices.Compact(keys)
 	}
 	var headers []string
-	for _, key := range lister.Keys() {
+	for _, key := range keys {
 		prefix, field := core.SplitEvidenceKey(key)
 		if prefix == core.PrefixHeader {
 			headers = append(headers, http.CanonicalHeaderKey(field))

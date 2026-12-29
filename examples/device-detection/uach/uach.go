@@ -259,39 +259,49 @@ func extractEvidence(strEvidence []stringEvidence) *dd.Evidence {
 // if the device is a mobile device.
 func match(
 	results *dd.ResultsHash,
-	evidence *dd.Evidence) {
+	evidence *dd.Evidence) error {
 	err := results.MatchEvidence(evidence)
 	if err != nil {
-		log.Fatal("ERROR: Failed to perform detection.")
+		return fmt.Errorf("detecting the evidence: %w", err)
 	}
+	return nil
 }
 
 // function getValue return a value results for a property
 func getValue(
 	results *dd.ResultsHash,
-	propertyName string) string {
+	propertyName string) (string, error) {
 	// Get the values in string
 	value, err := results.ValuesString(
 		propertyName,
 		",")
 	if err != nil {
-		log.Fatalln("ERROR: Failed to get results values string.")
+		return "", fmt.Errorf("getting the value of %s: %w", propertyName, err)
 	}
 
 	hasValues, err := results.HasValues(propertyName)
 	if err != nil {
-		log.Fatalf(
-			"ERROR: Failed to check if a matched value exists for property "+
-				"%s.\n", propertyName)
+		return "", fmt.Errorf(
+			"checking if %s has a value: %w", propertyName, err)
 	}
 
 	if !hasValues {
 		log.Printf("Property %s does not have a matched value.\n", propertyName)
-		return "Unknown"
+		return "Unknown", nil
 	}
 
-	return value
+	return value, nil
 }
+
+// function fail writes an error to the log and answers the request with a 500.
+func fail(w http.ResponseWriter, err error) {
+	log.Printf("ERROR: %v\n", err)
+	http.Error(w, "The device could not be detected.",
+		http.StatusInternalServerError)
+}
+
+// detect is match, unless a test sets another function.
+var detect = match
 
 // Handler for web request
 func handler(w http.ResponseWriter, r *http.Request) {
@@ -308,17 +318,27 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	defer results.Free()
 
 	// Perform detection on mobile User-Agent
-	match(results, evidence)
+	if err := detect(results, evidence); err != nil {
+		fail(w, err)
+		return
+	}
 
 	// NOTE: Add response headers to request User-Agent Client Hints
 	// from client. This is IMPORTANT so that User-Agent Client Hints
 	// required by Device Detection engine are returned in the subsequence
 	// requests.
-	results.SetResponseHeaders(w, manager)
+	if err := results.SetResponseHeaders(w, manager); err != nil {
+		fail(w, err)
+		return
+	}
 
 	// The properties only the Enterprise data file has, each with its value
 	// or as needing that file.
-	enterprise, missing := examples.Enterprise(results)
+	enterprise, missing, err := examples.ReadEnterprise(results)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	shown := make(map[string]string)
 	for _, property := range enterprise {
 		shown[property.Name] = property.Value
@@ -326,23 +346,27 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	hardwareVendor := shown["HardwareVendor"]
 	hardwareName := shown["HardwareName"]
 	deviceType := shown["DeviceType"]
-	platformVendor := getValue(results, "PlatformVendor")
-	platformName := getValue(results, "PlatformName")
-	platformVersion := getValue(results, "PlatformVersion")
-	browserVendor := getValue(results, "BrowserVendor")
-	browserName := getValue(results, "BrowserName")
-	browserVersion := getValue(results, "BrowserVersion")
+	for _, name := range []string{
+		"PlatformVendor", "PlatformName", "PlatformVersion",
+		"BrowserVendor", "BrowserName", "BrowserVersion"} {
+		value, err := getValue(results, name)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		shown[name] = value
+	}
 	p := &Page{
 		filteredEvidence,
 		hardwareVendor,
 		hardwareName,
 		deviceType,
-		platformVendor,
-		platformName,
-		platformVersion,
-		browserVendor,
-		browserName,
-		browserVersion,
+		shown["PlatformVendor"],
+		shown["PlatformName"],
+		shown["PlatformVersion"],
+		shown["BrowserVendor"],
+		shown["BrowserName"],
+		shown["BrowserVersion"],
 		"",
 		examples.FindOutMoreLinks("examples-device-detection-uach-uach.go"),
 	}

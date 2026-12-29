@@ -29,10 +29,10 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// The Cloud Request Engine accepts only the keys the cloud service's
-// evidencekeys list names, compared without regard to case, so a header that
-// changes no result, such as If-None-Match, stays out of the Pipeline's cache
-// keys and the ETag. Before the list has loaded it accepts nothing.
+// The Cloud Request Engine accepts the keys the cloud service's evidencekeys
+// list names, compared without regard to case, and the sealed Human Confidence
+// result with its page id. So a header that changes no result, such as
+// If-None-Match, stays out of the Pipeline's cache keys and the ETag.
 func TestAcceptsOnlyTheCloudsEvidenceKeys(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	srv := httptest.NewServer(cs.handler())
@@ -52,15 +52,18 @@ func TestAcceptsOnlyTheCloudsEvidenceKeys(t *testing.T) {
 	}
 
 	// The test server's evidencekeys list is header.user-agent and
-	// query.user-agent.
+	// query.user-agent. The engine accepts the sealed Human Confidence result
+	// and its page id itself.
 	for key, want := range map[string]bool{
-		"header.user-agent":    true,
-		"Query.User-Agent":     true,
-		"header.if-none-match": false,
-		"header.x-test":        false,
-		"cookie.51d_test":      false,
-		"query.extra":          false,
-		"server.http-request":  false,
+		"header.user-agent":         true,
+		"Query.User-Agent":          true,
+		"query.humanconfidence":     true,
+		"Query.HumanConfidencePage": true,
+		"header.if-none-match":      false,
+		"header.x-test":             false,
+		"cookie.51d_test":           false,
+		"query.extra":               false,
+		"server.http-request":       false,
 	} {
 		if got := e.EvidenceKeyFilter().Include(key); got != want {
 			t.Errorf("the engine accepts %s = %v, want %v", key, got, want)
