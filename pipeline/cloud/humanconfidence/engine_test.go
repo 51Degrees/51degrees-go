@@ -29,6 +29,7 @@ package humanconfidence_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
 	"log/slog"
 	"net/http"
@@ -44,6 +45,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/derivedproperty"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/usagesharing"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/missingproperty"
 )
@@ -696,6 +698,60 @@ func TestASealedResultRedeemsWithItsPagesTransaction(t *testing.T) {
 	for field := range form {
 		if strings.EqualFold(field, "challenge") || strings.EqualFold(field, "humanconfidencepage") {
 			t.Errorf("the call held %s", field)
+		}
+	}
+}
+
+// A sealed result redeems with a Usage Sharing Element in the Pipeline, which
+// shares neither it nor its page id.
+func TestASealedResultRedeemsWithUsageSharingInThePipeline(t *testing.T) {
+	var mu sync.Mutex
+	var shared strings.Builder
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, err := gzip.NewReader(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if _, err := io.Copy(&shared, body); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer receiver.Close()
+	c := newFakeCloud(t)
+	first, engine := build(t, c, io.Discard)
+	p, err := core.NewPipelineBuilder().
+		AddFlowElement(first.GetElement(requestengine.DataKey)).
+		AddFlowElement(engine).
+		AddFlowElement(usagesharing.NewBuilder().
+			SetSharePercentage(1).
+			SetMinimumEntriesPerMessage(1).
+			SetShareUsageURL(receiver.URL).
+			Build()).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := newPage(t, p)
+	fd := processFrom(t, p, sealedHigh, requestengine.PageEvidence, page.ID(),
+		"query.51D_answer", "the-answer")
+	want(t, fd, engine, "High", humanconfidence.Active)
+	if got := c.lastForm().Get("humanconfidence"); got != sealedHigh {
+		t.Errorf("the call held the sealed result %q", got)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(shared.String(), "the-answer") {
+		t.Errorf("the answer isn't shared: %s", shared.String())
+	}
+	for _, value := range []string{sealedHigh, page.ID()} {
+		if strings.Contains(shared.String(), value) {
+			t.Errorf("%s is shared", value)
 		}
 	}
 }
