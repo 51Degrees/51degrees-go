@@ -145,7 +145,7 @@ it accepts.
 The Cloud Request Engine sends a cookie if its name starts with `51D_`, and a
 parameter if its name starts with `51D_` or a Flow Element in the Pipeline
 accepts its key. It leaves out your site's other cookies and parameters, and the
-Authorization, Proxy-Authorization, and Request-Method headers. The Referer
+Authorization, Cookie, Proxy-Authorization, and Request-Method headers. The Referer
 header goes without its query string. The eight keys that `core.IsNeverPassedOn`
 gives, such as `query.host`, aren't sent, whatever accepts them. The scheme of
 the connection and the Forwarded, X-Origin-Proto, and X-Forwarded-Proto headers

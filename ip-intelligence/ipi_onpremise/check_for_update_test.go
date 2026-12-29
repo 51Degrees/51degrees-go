@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,33 @@ func TestCheckForUpdateLoadsALaterFileFromTheURL(t *testing.T) {
 	}
 
 	wantReport(t, reports, common_go.UpdateSuccess)
+	if !e.published().Equal(later) {
+		t.Errorf("the engine holds data published %v, want %v", e.published(), later)
+	}
+	if n := server.requests.Load(); n != 1 {
+		t.Errorf("the check made %d requests, want 1", n)
+	}
+}
+
+// A check loads the file it downloads with the file watcher on too, which is the
+// default. The watcher can then report a check of its own.
+func TestCheckForUpdateLoadsALaterFileWithTheFileWatcherOn(t *testing.T) {
+	good := readGoodFile(t)
+	published := readPublished(t, good)
+	later := published.AddDate(0, 0, 1)
+	server := newCountingServer(datedGoodFile(t, good, published, later))
+	defer server.Close()
+	reports := &reportLog{}
+	data := writeDataFile(t, good)
+	e, _ := newCheckEngine(t, reports, WithDataFile(data), WithDataUpdateUrl(server.URL), WithFileWatch(true))
+
+	if err := e.CheckForUpdate(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := reports.statuses(); len(got) == 0 || !slices.Contains(got, common_go.UpdateSuccess) {
+		t.Errorf("the checks were reported as %v, want one %s", got, common_go.UpdateSuccess)
+	}
 	if !e.published().Equal(later) {
 		t.Errorf("the engine holds data published %v, want %v", e.published(), later)
 	}

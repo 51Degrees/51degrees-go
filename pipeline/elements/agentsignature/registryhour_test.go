@@ -186,6 +186,8 @@ func TestOnlyASignatureACardCouldMatchStartsTheRead(t *testing.T) {
 		{"a card", func(s *signer) { s.agent, s.agentParams = cimdCard, ";type=cimd" }, StatusVerified, ReasonVerified, false},
 		{"an inline directory", func(s *signer) { s.agent = inline }, StatusVerified, ReasonVerified, false},
 		{"an expired signature", func(s *signer) { s.expires = ptr[int64](testCreated + 1) }, StatusInvalid, ReasonExpired, false},
+		{"no agent covered", func(s *signer) { s.agent = "" }, StatusUnverified, ReasonNoAgent, false},
+		{"no authority covered", func(s *signer) { s.coverAuthority = false }, StatusInvalid, ReasonUnboundSignature, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHourHarness(t, testRegistryURL)

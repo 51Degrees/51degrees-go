@@ -215,7 +215,7 @@ func (b *Builder) SetMaxLifetime(lifetime time.Duration) *Builder {
 // same keys, the first one listed is used, and the first registry added comes
 // first. A later registry's card is used until an earlier registry has given
 // its own. A read ends early only where a client given to SetHTTPClient does not
-// stop at the time limit of a fetch. Only the card Properties are affected. An
+// stop at the time limit of a fetch, or where the Element is closed. Only the card Properties are affected. An
 // address that was added before is not added again.
 func (b *Builder) SetRegistry(registryURL string) *Builder {
 	if registryURL != "" && !slices.Contains(b.settings.registries, registryURL) {

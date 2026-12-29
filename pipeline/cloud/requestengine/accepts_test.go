@@ -29,10 +29,10 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// The Cloud Request Engine accepts only the keys the cloud service's
-// evidencekeys list names, compared without regard to case, so a header that
-// changes no result, such as If-None-Match, stays out of the Pipeline's cache
-// keys and the ETag. Before the list has loaded it accepts nothing.
+// The Cloud Request Engine accepts the keys the cloud service's evidencekeys
+// list names, compared without regard to case, and the sealed Human Confidence
+// result with its page id. So a header that changes no result, such as
+// If-None-Match, stays out of the Pipeline's cache keys and the ETag.
 func TestAcceptsOnlyTheCloudsEvidenceKeys(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	srv := httptest.NewServer(cs.handler())

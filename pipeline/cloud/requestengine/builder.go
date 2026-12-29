@@ -271,7 +271,8 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 		now:                     now,
 	}
 	// The engine accepts the Evidence keys the cloud service gives, which
-	// the filter reads from the engine as discovery completes.
+	// the filter reads from the engine as discovery completes, and the sealed
+	// Human Confidence result with its page id.
 	e.BaseAspectEngine = engines.NewBaseAspectEngine(DataKey,
 		acceptedEvidence{e}, b.logger)
 	e.SetDataSourceTier("cloud")
