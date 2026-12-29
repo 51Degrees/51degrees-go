@@ -33,6 +33,7 @@ package ipi_cloud
 import (
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/aspectengine"
@@ -59,14 +60,27 @@ type Engine struct {
 // them as weighted values.
 type Data struct {
 	*engines.BaseAspectData
+	// lists holds the values of each Property the cloud gives as a list with
+	// no weightings, under its name in lower case. Get gives the same list as
+	// the text of its JSON.
+	lists map[string]plainList
+}
+
+// plainList is a list of values with no weightings, with the text Get gives
+// for it, which tells whether the Property still holds it.
+type plainList struct {
+	text  string
+	items []string
 }
 
 // WeightedValues returns the values of a Property by its name, in any case,
 // as weighted values, whether or not Get gives it as such. A value the cloud
 // gives a weighting has that raw weighting. A value it gives none is the
 // Property's only one, so it has all of the weighting, core.MaxRawWeighting.
-// Each value is the one Get gives. There is no value, with a message, where
-// the address has none, and a name Get gives an error for gives that error.
+// Each value is the one Get gives, but a list with no weightings is one value,
+// given as a []string, where Get gives the text of its JSON. There is no
+// value, with a message, where the address has none, and a name Get gives an
+// error for gives that error.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/ip-intelligence-specification/data-model.md?plain=1#L37
 func (d *Data) WeightedValues(
 	property string) (engines.AspectPropertyValue[[]core.WeightedValue[any]], error) {
@@ -80,6 +94,9 @@ func (d *Data) WeightedValues(
 			return engines.NoValue[[]core.WeightedValue[any]](held.NoValueMessage()), nil
 		}
 		value = held.AsInterface()
+	}
+	if list, ok := d.lists[strings.ToLower(property)]; ok && value == any(list.text) {
+		value = slices.Clone(list.items)
 	}
 	values, ok := value.([]core.WeightedValue[string])
 	if !ok {
@@ -120,7 +137,8 @@ func (e *Engine) Process(fd core.FlowData) error {
 		}
 		return err
 	}
-	data := &Data{BaseAspectData: engines.NewBaseAspectData()}
+	data := &Data{BaseAspectData: engines.NewBaseAspectData(),
+		lists: map[string]plainList{}}
 	properties, err := cloudProperties(fd)
 	if err != nil || len(properties) == 0 {
 		setInferredValues(data, aspect)
@@ -130,7 +148,7 @@ func (e *Engine) Process(fd core.FlowData) error {
 		if strings.Contains(strings.ToLower(p.Type), "weighted") {
 			data.Set(name, weightedValue(aspect, name))
 		} else {
-			data.Set(name, textValue(aspect, name))
+			data.setText(aspect, name)
 		}
 	}
 	fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return data })
@@ -156,7 +174,7 @@ func setInferredValues(data *Data, aspect map[string]json.RawMessage) {
 		if isWeighted(raw) {
 			data.Set(strings.ToLower(name), weightedValue(aspect, name))
 		} else {
-			data.Set(strings.ToLower(name), textValue(aspect, name))
+			data.setText(aspect, name)
 		}
 	}
 }
@@ -199,6 +217,23 @@ func cloudProperties(fd core.FlowData) ([]requestengine.PropertyMeta, error) {
 		return nil, err
 	}
 	return products[DataKey].Properties, nil
+}
+
+// setText sets a Property that is not weighted to its text, and keeps the
+// values of one the cloud gives as a list for WeightedValues.
+func (d *Data) setText(aspect map[string]json.RawMessage, name string) {
+	value := textValue(aspect, name)
+	d.Set(strings.ToLower(name), value)
+	var items []json.RawMessage
+	if json.Unmarshal(aspect[name], &items) != nil || items == nil {
+		return
+	}
+	list := plainList{items: make([]string, len(items))}
+	list.text, _ = value.Value()
+	for i, item := range items {
+		list.items[i] = jsonText(item)
+	}
+	d.lists[strings.ToLower(name)] = list
 }
 
 // textValue gives a Property that is not weighted as text, being a JSON

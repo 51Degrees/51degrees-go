@@ -64,3 +64,22 @@ func TestAcceptsTheEvidenceTheSpecificationGives(t *testing.T) {
 		}
 	}
 }
+
+// The fixed language of a configuration file counts as one set in code.
+func TestAFixedLanguageFromConfigurationAcceptsNoEvidence(t *testing.T) {
+	for _, params := range []map[string]any{
+		{"SourceElementDataKey": "ip"},
+		{"SourceElementDataKey": "ip", "FixedLanguage": "fr_FR"}} {
+		element, err := Factory(params, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, fixed := params["FixedLanguage"]
+		for _, key := range languageEvidence {
+			if element.EvidenceKeyFilter().Include(key) == fixed {
+				t.Errorf("with the parameters %v, Include(%q) is %v", params,
+					key, fixed)
+			}
+		}
+	}
+}

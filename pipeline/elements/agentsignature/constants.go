@@ -55,8 +55,9 @@
 //
 // The registries of agent cards, where any are configured, are read in the
 // background, and a registry or card counts for an hour after it was fetched.
-// One that could not be fetched is tried again after an hour too, and only the
-// card Properties are affected.
+// One that could not be fetched is tried again after an hour too, once a
+// signature that names a key address arrives, and only the card Properties are
+// affected.
 //
 // The Element's own client resolves each host itself, connects only to an
 // address that passes the fetch address rule, and uses no proxy, whatever
