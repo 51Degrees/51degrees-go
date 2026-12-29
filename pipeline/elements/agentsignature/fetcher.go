@@ -84,11 +84,51 @@ type fetcher struct {
 	// documents as it may.
 	firstFailure func(key string) bool
 	// running counts the fetches running now, for the cache's limit on them.
-	// A request the client still has after its fetch ended counts too.
-	running *atomic.Int64
+	// A request the client still has after its fetch ended counts too. The
+	// read of the registries has a count of its own, so it never takes a place
+	// from a key directory.
+	running *runningCount
 	// shown gives a text from a request, or from what it led to, as a log line
 	// has it. It is nil where no request is involved.
 	shown func(text string) string
+}
+
+// runningCount counts the fetches running, and the requests that the HTTP
+// client still has after their fetch ended.
+type runningCount struct {
+	atomic.Int64
+	// returned is sent to when the client returns from such a request, where
+	// something may wait for that.
+	returned chan struct{}
+}
+
+// clientReturned takes off a request that outlived its fetch.
+func (r *runningCount) clientReturned() {
+	r.Add(-1)
+	select {
+	case r.returned <- struct{}{}:
+	default:
+	}
+}
+
+// ends reports whether the client has returned from every request, waiting for
+// that for at most limit and no longer than ctx.
+func (r *runningCount) ends(ctx context.Context, limit time.Duration) bool {
+	if r.Load() == 0 {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for r.Load() > 0 {
+		select {
+		case <-r.returned:
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
 }
 
 // shownFor gives the shown of lines written while data's request is processed.
@@ -263,13 +303,20 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 // errTimedOut is the error of a fetch whose time ran out before it started.
 var errTimedOut = errors.New("the fetch timed out")
 
+// errClosed is the error of a fetch that the Element was closed before.
+var errClosed = errors.New("the element was closed")
+
 // notTried reports whether the error of send means that nothing was sent,
-// because the Element refuses the address or no time was left.
+// because the Element refuses the address, no time was left, or the Element was
+// closed.
 func notTried(err error) bool {
-	return errors.Is(err, errRefusedAddress) || errors.Is(err, errTimedOut)
+	return errors.Is(err, errRefusedAddress) || errors.Is(err, errTimedOut) || errors.Is(err, errClosed)
 }
 
 func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Response, error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, errClosed
+	}
 	if ctx.Err() != nil {
 		return nil, errTimedOut
 	}
@@ -304,7 +351,7 @@ func (f *fetcher) send(ctx context.Context, rawURL, accept string) (*http.Respon
 // first it gives the error of ctx at once, so a client that does not stop at
 // the time limit cannot hold up the fetch or the line that logs it. What call
 // returns after that goes to late, and until then the call counts as running.
-func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, error), late func(T)) (T, error) {
+func within[T any](ctx context.Context, running *runningCount, call func() (T, error), late func(T)) (T, error) {
 	type outcome struct {
 		value    T
 		err      error
@@ -323,7 +370,7 @@ func within[T any](ctx context.Context, running *atomic.Int64, call func() (T, e
 			outcomes <- o
 			return
 		}
-		defer running.Add(-1)
+		defer running.clientReturned()
 		withoutPanic(func() { late(o.value) })
 	}()
 	var o outcome
@@ -378,9 +425,9 @@ func (f *fetcher) failed(rawURL, agentType, reason string) *directoryEntry {
 }
 
 // notFetched gives the failed entry of an address no fetch was tried for,
-// because the Element refuses it, the keys came in the header itself or no time
-// was left, or of an agent card whose keys are at an address the Element
-// refuses.
+// because the Element refuses it, the keys came in the header itself, no time
+// was left, or the Element was closed, or of an agent card whose keys are at an
+// address the Element refuses.
 func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
 	f.logFailure(logDirectoryFetchFailed, rawURL, "", reason)
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
@@ -472,6 +519,19 @@ func (f *fetcher) registryLevel() slog.Level {
 
 func (f *fetcher) logRegistry(rawURL, reason string) {
 	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
+}
+
+// logCardIgnored logs a card whose keys a card read before it names.
+func (f *fetcher) logCardIgnored(card, first *agentCard) {
+	if f.logger.Enabled(context.Background(), slog.LevelDebug) {
+		f.logger.Debug(fmt.Sprintf(logCardIgnored, loggable(card.clientID), loggable(first.clientID)))
+	}
+}
+
+// logReadEnded logs why the read of a registry ended before every card it lists
+// was fetched.
+func (f *fetcher) logReadEnded(rawURL, reason string) {
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryReadEnded, rawURL, reason))
 }
 
 // logCardsNotRead logs how many of the cards a registry lists could not be

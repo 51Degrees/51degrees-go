@@ -121,7 +121,7 @@ type directoryCache struct {
 	size     int
 	// running counts the fetches running now, and the requests that the HTTP
 	// client still has after their fetch ended at its time limit.
-	running atomic.Int64
+	running runningCount
 	// fetches counts the fetches started, for the tests.
 	fetches atomic.Int64
 	// stop is canceled when the Element is closed, which abandons every

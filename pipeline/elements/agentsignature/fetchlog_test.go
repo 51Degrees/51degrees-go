@@ -33,6 +33,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -597,11 +598,7 @@ func TestALoggerThatPanicsEndsNoProcess(t *testing.T) {
 	})
 	wantOutcome(t, h.process(t, newSigner().signRequest().evidence("header")),
 		StatusVerified, ReasonVerified)
-	select {
-	case <-h.element.cards.done:
-	case <-time.After(5 * time.Second):
-		t.Error("the registries were still being read after 5 seconds")
-	}
+	waitForRead(t, h)
 	for i := 0; h.transport.count("https://check.test/keys") == 0 && i < 1000; i++ {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -615,8 +612,8 @@ func TestAFetchWithNoTimeLeftIsNotWarnedOf(t *testing.T) {
 	for _, agentType := range []string{AgentTypeDirectory, AgentTypeJWKSURI, AgentTypeCIMD} {
 		t.Run(agentType, func(t *testing.T) {
 			h := newHarness(t, newFakeTransport(), nil)
-			ended, cancel := context.WithCancel(context.Background())
-			cancel()
+			ended, cancel := context.WithTimeout(context.Background(), 0)
+			defer cancel()
 			entry := h.element.fetcher.fetch(ended, testDirectoryURL, agentType)
 			if entry.failure != "the fetch timed out" {
 				t.Errorf("the reason is %q, want that the fetch timed out", entry.failure)
@@ -673,7 +670,7 @@ func TestARegistryReadEndsWithTheNumberOfCardsNotRead(t *testing.T) {
 	h := registryHarness(t, transport, transport, append([]string{"https://bad1.test/card",
 		"https://bad2.test/card", "https://bad3.test/card"}, cards...), cards)
 	for i, want := range []struct{ warned, debug, closing int }{{3, 0, 1}, {3, 3, 2}} {
-		h.element.loadCards()
+		readCards(h.element)
 		if warned, debug := h.lines("WARN", "The agent card at"), h.lines("DEBUG", "The agent card at"); warned != want.warned || debug != want.debug {
 			t.Errorf("the log has %d warnings and %d debug lines of cards after read %d, want %d and %d",
 				warned, debug, i+1, want.warned, want.debug)
@@ -688,7 +685,7 @@ func TestARegistryWithEveryCardReadHasNoWarning(t *testing.T) {
 	cards := []string{"https://good1.test/card", "https://good2.test/card"}
 	transport := newFakeTransport()
 	h := registryHarness(t, transport, transport, cards, cards)
-	if got := len(h.element.loadCards()); got != 2 {
+	if got := len(readCards(h.element)); got != 2 {
 		t.Errorf("%d cards were read, want 2", got)
 	}
 	if got := h.lines("WARN", ""); got != 0 {
@@ -794,29 +791,73 @@ func (l *fetchLimit) wantOneTimeout(t *testing.T, addresses ...string) {
 	}
 }
 
+// requestTimes is a client that keeps when each request came and the end of its
+// fetch timeout. It answers for the late addresses as a client does once the
+// fetch timeout has run out, without waiting for that.
+type requestTimes struct {
+	http.RoundTripper
+	late []string
+
+	mu       sync.Mutex
+	requests map[string]limitedRequest
+}
+
+func newRequestTimes(client http.RoundTripper, late ...string) *requestTimes {
+	return &requestTimes{RoundTripper: client, late: late, requests: map[string]limitedRequest{}}
+}
+
+func (r *requestTimes) RoundTrip(request *http.Request) (*http.Response, error) {
+	address := request.URL.String()
+	end, _ := request.Context().Deadline()
+	r.mu.Lock()
+	r.requests[address] = limitedRequest{time.Now(), end}
+	r.mu.Unlock()
+	if slices.Contains(r.late, address) {
+		return nil, context.DeadlineExceeded
+	}
+	return r.RoundTripper.RoundTrip(request)
+}
+
+// wantOwnTimeouts fails t unless each request for the addresses, in the order
+// they were made, has a fetch timeout that started after the request before it
+// came.
+func (r *requestTimes) wantOwnTimeouts(t *testing.T, timeout time.Duration, addresses ...string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var before time.Time
+	for _, address := range addresses {
+		got := r.requests[address]
+		if start := got.end.Add(-timeout); start.Before(before) || start.After(got.came) {
+			t.Errorf("the fetch timeout of %s started at %v, want between %v and %v", address, start, before, got.came)
+		}
+		before = got.came
+	}
+}
+
 // A registry with a line of each kind. A card counts where it was read, where
-// its fetch was tried and failed, where its name has only addresses the Element
-// refuses, and where the time ran out before it. An address refused as it is
+// it used up its fetch timeout, where its name has only addresses the Element
+// refuses, and where it answered with an error. An address refused as it is
 // written and a comment do not count. The cards are read one after another, so
 // none can fail to start because too many fetches are running.
 func TestTheCardsNotReadAreCountedByKindOfLine(t *testing.T) {
 	const good, refused = "https://good.test/card", "https://refused.test/card"
-	const failed, skipped = "https://failed.test/card", "https://skipped.test/card"
+	const slow, missing = "https://slow.test/card", "https://missing.test/card"
 	hold := make(chan struct{})
 	defer close(hold)
-	transport := newFakeTransport().with(failed, &fakeResponse{hold: hold})
-	limit := newFetchLimit()
-	h := registryHarness(t, limit.endedAt(failed, refusingTransport{transport, refused}), transport, []string{
-		"# cards", "", good, "https://10.0.0.1/card", refused, failed, skipped}, []string{good})
-	limit.start(h)
-	runToEnd(t, "the read of the registries", func() { h.element.loadCards() })
-	limit.wantOneTimeout(t, testRegistryURL, good, refused, failed)
+	transport := newFakeTransport()
+	times := newRequestTimes(refusingTransport{transport, refused}, slow)
+	h := registryHarness(t, times, transport, []string{
+		"# cards", "", good, "https://10.0.0.1/card", refused, slow, missing}, []string{good})
+	readCards(h.element)
+	times.wantOwnTimeouts(t, h.element.settings.fetchTimeout, testRegistryURL, good, refused, slow, missing)
 	for _, want := range []struct {
 		level, text string
 		lines       int
 	}{
-		{"WARN", "", 2},
-		{"WARN", "The agent card at '" + failed + "'", 1},
+		{"WARN", "", 3},
+		{"WARN", "The agent card at '" + slow + "'", 1},
+		{"WARN", "The agent card at '" + missing + "'", 1},
 		{"WARN", "3 of the 4 agent cards in the registry at '" + testRegistryURL + "' could not be read.", 1},
 		{"DEBUG", "The agent card at", 1},
 		{"DEBUG", "The agent card at '" + refused + "'", 1},
@@ -825,9 +866,6 @@ func TestTheCardsNotReadAreCountedByKindOfLine(t *testing.T) {
 			t.Errorf("the log has %d %s lines with %q, want %d. The log is:\n%s",
 				got, want.level, want.text, want.lines, h.log)
 		}
-	}
-	if got := transport.count(skipped); got != 0 {
-		t.Errorf("the card after the time ran out was asked for %d times, want none", got)
 	}
 }
 
@@ -850,7 +888,7 @@ func TestRegistryCardsHaveALimitOfTheirOwn(t *testing.T) {
 		t.Fatalf("the log has %d warnings after a request, want 1", got)
 	}
 	before := h.lines("DEBUG", "The agent card at")
-	h.element.loadCards()
+	readCards(h.element)
 	if got := h.lines("WARN", ""); got != maximumLoggedKeys+2 {
 		t.Errorf("the log has %d warnings after the registry, want %d", got, maximumLoggedKeys+2)
 	}
@@ -1065,10 +1103,12 @@ func TestClosingTheElementWritesNoWarningForAFetchItStops(t *testing.T) {
 	}
 }
 
-// Closing the Element while a registry is read, or a card it lists, writes no
-// warning for the registry, the card, or a registry left unread.
+// Closing the Element while a registry is read, or a card it lists, ends the
+// read. No further card or registry is fetched, and there is no warning for the
+// registry, its cards, or a registry left unread.
 func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
-	const card, next = "https://stuck.test/card", "https://next.test/registry"
+	const card, nextCard = "https://stuck.test/card", "https://next.test/card"
+	const next = "https://next.test/registry"
 	for _, c := range []struct {
 		name, stuck string
 		lines       []string
@@ -1078,31 +1118,36 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 			"The agent card registry at '" + next + "' could not be read because the element was closed"}},
 		{"on a card", card, []string{
 			"The agent card at '" + card + "'",
-			"1 of the 1 agent cards in the registry at '" + testRegistryURL + "'",
+			"2 of the 2 agent cards in the registry at '" + testRegistryURL + "'",
 			"The agent card registry at '" + next + "' could not be read because the element was closed"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log, released, reached := &lineLog{}, make(chan struct{}), make(chan struct{})
 			defer close(released)
 			client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
-				status: http.StatusOK, contentType: RegistryMediaType, body: card}),
+				status: http.StatusOK, contentType: RegistryMediaType, body: card + "\n" + nextCard}),
 				c.stuck, false, released}
 			h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
 				return b.SetHTTPClient(&http.Client{Transport: reachedTransport{client, c.stuck, reached}}).
 					SetLogger(slog.New(log)).SetRegistry(testRegistryURL).SetRegistry(next).
-					SetFetchTimeout(30 * time.Second)
+					SetFetchTimeout(longLimit)
 			})
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				h.element.loadCards()
+				readCards(h.element)
 			}()
 			<-reached
 			h.element.Close()
 			select {
 			case <-ended:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the registries were still being read 5 seconds after the close")
+			case <-time.After(longLimit):
+				t.Fatalf("the registries were still being read %v after the close", longLimit)
+			}
+			for _, address := range []string{nextCard, next} {
+				if got := client.count(address); got != 0 {
+					t.Errorf("%d requests for %s, want none after the close", got, address)
+				}
 			}
 			if lines := log.with("WARN "); len(lines) != 0 {
 				t.Errorf("the warnings are %q, want none", lines)
@@ -1111,6 +1156,11 @@ func TestClosingTheElementWritesNoWarningForARegistryItStops(t *testing.T) {
 				if got := log.with("DEBUG " + line); len(got) != 1 {
 					t.Errorf("the debug lines of %q are %q, want one", line, got)
 				}
+			}
+			// The next card was never tried, so the registry's line counts it
+			// and it has none of its own.
+			if lines := log.with(nextCard); len(lines) != 0 {
+				t.Errorf("the lines of %s are %q, want none", nextCard, lines)
 			}
 		})
 	}
@@ -1128,36 +1178,6 @@ func (r reachedTransport) RoundTrip(request *http.Request) (*http.Response, erro
 		close(r.reached)
 	}
 	return r.RoundTripper.RoundTrip(request)
-}
-
-// A registry card whose client ignores the time limit has its warning at the
-// limit, and the read of the registry ends then.
-func TestARegistryCardWhoseClientIgnoresTheTimeLimitEndsTheRead(t *testing.T) {
-	const card = "https://stuck.test/card"
-	log, released := &lineLog{}, make(chan struct{})
-	client := stuckTransport{newFakeTransport().with(testRegistryURL, &fakeResponse{
-		status: http.StatusOK, contentType: RegistryMediaType, body: card + "\nhttps://next.test/card"}),
-		card, false, released}
-	limit := newFetchLimit()
-	h := newHarness(t, client.fakeTransport, func(b *Builder) *Builder {
-		return b.SetHTTPClient(&http.Client{Transport: limit.endedAt(card, client)}).
-			SetLogger(slog.New(log)).SetRegistry(testRegistryURL)
-	})
-	limit.start(h)
-	// The client is released only after the read, so a read that waits for the
-	// client never ends.
-	runToEnd(t, "the read of the registries", func() { h.element.loadCards() })
-	limit.wantOneTimeout(t, testRegistryURL, card)
-	lines := log.with("WARN ")
-	if len(lines) != 2 || !strings.Contains(lines[0], "'"+card+"' could not be read because context deadline exceeded") ||
-		!strings.Contains(lines[1], "2 of the 2 agent cards") {
-		t.Errorf("the warnings are %q, want one for the card and one for the registry", lines)
-	}
-	close(released)
-	waitForFetches(t, h)
-	if got := log.with("WARN "); len(got) != len(lines) {
-		t.Errorf("the client's return wrote %q", got[len(lines):])
-	}
 }
 
 // A client that panics fails its fetch, and the process goes on.
@@ -1263,6 +1283,8 @@ func TestARegistryIsReadWhereTheClientFailsOnTheOneBefore(t *testing.T) {
 							return transport.RoundTrip(r)
 						})})
 				})
+				h.element.readRegistries()
+				waitForRead(t, h)
 				if h.element.registryCard(keys, h.waitEnd()) == nil {
 					t.Error("the card of the second registry was not read")
 				}

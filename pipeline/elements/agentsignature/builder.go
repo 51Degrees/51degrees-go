@@ -23,6 +23,7 @@
 package agentsignature
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +69,7 @@ type settings struct {
 	clockSkew                 time.Duration
 	maxLifetime               time.Duration
 	registries                []string
+	clientGrace               time.Duration
 	trustForwardedEvidence    bool
 	fixedScheme               string
 	reachabilityCheckURL      string
@@ -75,7 +78,9 @@ type settings struct {
 	maxResponseBytes          int
 	clock                     func() time.Time
 	newTimer                  timerFunc
-	parse                     dictionaryParser
+	// withTimeout gives the time limit of a fetch of a registry or a card.
+	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	parse       dictionaryParser
 	// lookup, dial and rootCAs replace the resolver, the connection and the
 	// trusted roots of the Element's own client, for the tests.
 	lookup  lookupFunc
@@ -100,6 +105,7 @@ func NewBuilder() *Builder {
 		negativeCacheLifetime:     DefaultNegativeCacheLifetime,
 		waitBudget:                DefaultWaitBudget,
 		fetchTimeout:              DefaultFetchTimeout,
+		clientGrace:               clientGrace,
 		clockSkew:                 DefaultClockSkew,
 		maxLifetime:               DefaultMaxLifetime,
 		allowLegacySignatureAgent: DefaultAllowLegacySignatureAgent,
@@ -108,6 +114,7 @@ func NewBuilder() *Builder {
 		maxResponseBytes:          DefaultMaxResponseBytes,
 		clock:                     time.Now,
 		newTimer:                  systemTimer,
+		withTimeout:               context.WithTimeout,
 	}}
 }
 
@@ -179,7 +186,8 @@ func (b *Builder) SetWaitBudget(budget time.Duration) *Builder {
 	return b.period("WaitBudget", budget, &b.settings.waitBudget)
 }
 
-// SetFetchTimeout sets the time limit on a single fetch.
+// SetFetchTimeout sets the time limit on a single fetch, where each registry
+// and each card is a fetch of its own.
 func (b *Builder) SetFetchTimeout(timeout time.Duration) *Builder {
 	return b.period("FetchTimeout", timeout, &b.settings.fetchTimeout)
 }
@@ -196,14 +204,21 @@ func (b *Builder) SetMaxLifetime(lifetime time.Duration) *Builder {
 	return b.period("MaxLifetime", lifetime, &b.settings.maxLifetime)
 }
 
-// SetRegistry adds the address of a registry of agent cards. The registries
-// are read once for the life of the Element, so a registry or card that
-// cannot be fetched then is not tried again until the Element is built
-// again. Every registry and the cards they list are read within one fetch
-// timeout between them, and each one left unread when it runs out is logged.
-// Only the card Properties are affected.
+// SetRegistry adds the address of a registry of agent cards. A registry and
+// each card it lists are kept for one hour from the end of their own fetch. The
+// registry and its cards are then read again, once a signature arrives that names
+// a key address, and one that could not be fetched is not tried again before
+// that. Each registry and each card has a fetch timeout of its own, so one that is
+// slow leaves the ones after it to be read. A card is used as soon as it is read.
+// Until then the one that the read before gave is used, and requests with neither
+// wait only in the first fetch timeout of the read. Of two cards that name the
+// same keys, the first one listed is used, and the first registry added comes
+// first. A later registry's card is used until an earlier registry has given
+// its own. A read ends early only where a client given to SetHTTPClient does not
+// stop at the time limit of a fetch. Only the card Properties are affected. An
+// address that was added before is not added again.
 func (b *Builder) SetRegistry(registryURL string) *Builder {
-	if registryURL != "" {
+	if registryURL != "" && !slices.Contains(b.settings.registries, registryURL) {
 		b.settings.registries = append(b.settings.registries, registryURL)
 	}
 	return b
