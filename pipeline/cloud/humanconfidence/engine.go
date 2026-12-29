@@ -155,6 +155,17 @@ func holds(el core.FlowElement, e *Engine) bool {
 	return false
 }
 
+// ErrorLogText returns text, which is about an error of any Flow Element,
+// with the sealed result and the transaction of fd hidden, where the Pipeline
+// has no Cloud Request Engine. That engine hides them itself, after the
+// License Key.
+func (e *Engine) ErrorLogText(text string, fd core.FlowData) string {
+	if _, ok := fd.Pipeline().GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine); ok {
+		return text
+	}
+	return requestengine.SealedErrorLogText(text, fd)
+}
+
 // Process gives the two Properties. On a request that carries a sealed
 // result it gives what requestengine.SealedHumanConfidence gives: the
 // redeemed Value and its source, or Medium and no source with the reason,

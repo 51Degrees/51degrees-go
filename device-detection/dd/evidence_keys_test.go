@@ -102,7 +102,7 @@ func TestEvidenceKeysAreWorkedOutAgainOnEachRefresh(t *testing.T) {
 	}{
 		{"ReloadFromOriginalFile", manager.ReloadFromOriginalFile},
 		{"ReloadFromFile", func() error {
-			return manager.ReloadFromFile(testDataFilePath)
+			return manager.ReloadFromFile(testDataFilePath(t))
 		}},
 	} {
 		manager.HttpHeaderKeys = placeholder

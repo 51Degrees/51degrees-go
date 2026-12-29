@@ -23,7 +23,6 @@
 package core
 
 import (
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -83,6 +82,11 @@ func (pe *ParallelElements) Children() []FlowElement {
 	return out
 }
 
+// ErrorLogText gives each child that is an ErrorLogTexter the text in turn.
+func (pe *ParallelElements) ErrorLogText(text string, data FlowData) string {
+	return errorLogText(pe.children, text, data)
+}
+
 // Process runs all child elements concurrently and waits for them to complete.
 // The errors children return, and their panics, are added to the Flow Data
 // once every child has stopped, in the order the children were added, rather
@@ -95,6 +99,7 @@ func (pe *ParallelElements) Process(data FlowData) error {
 		fd.enterParallel()
 	}
 	errs := make([]error, len(pe.children))
+	panics := make([]any, len(pe.children))
 	views := make([]memberView, len(pe.children))
 	var wg sync.WaitGroup
 	for i, c := range pe.children {
@@ -102,11 +107,7 @@ func (pe *ParallelElements) Process(data FlowData) error {
 		wg.Add(1)
 		go func(i int, c FlowElement) {
 			defer wg.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					errs[i] = fmt.Errorf("panic processing element '%s': %v", c.DataKey(), r)
-				}
-			}()
+			defer func() { panics[i] = recover() }()
 			errs[i] = c.Process(&views[i])
 		}(i, c)
 	}
@@ -115,6 +116,11 @@ func (pe *ParallelElements) Process(data FlowData) error {
 		fd.leaveParallel()
 	}
 	for i, err := range errs {
+		if panics[i] != nil {
+			// Made once every child has stopped, so that each has said what
+			// it leaves out of the text.
+			err = panicError(pe.children[i], panics[i], data)
+		}
 		if err != nil {
 			data.AddError(err, pe.children[i])
 		}

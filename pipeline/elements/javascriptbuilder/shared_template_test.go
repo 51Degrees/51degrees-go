@@ -137,6 +137,7 @@ func TestScriptIsTheSharedTemplateRendered(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, err := core.NewPipelineBuilder().
+				AddFlowElement(acceptsEveryKey()).
 				AddFlowElement(sequence.New(nil)).
 				AddFlowElement(jsonbuilder.New(nil, nil)).
 				AddFlowElement(NewBuilder().SetEndpoint(DefaultEndpoint).

@@ -42,7 +42,7 @@ func TestThePropertyTableIsBuiltOnce(t *testing.T) {
 	}{
 		{"ReloadFromOriginalFile", manager.ReloadFromOriginalFile},
 		{"ReloadFromFile", func() error {
-			return manager.ReloadFromFile(testDataFilePath)
+			return manager.ReloadFromFile(testDataFilePath(t))
 		}},
 	} {
 		if err := reload.run(); err != nil {

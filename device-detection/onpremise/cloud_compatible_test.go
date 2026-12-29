@@ -91,7 +91,7 @@ func cloudData(t *testing.T) *dd_cloud.Data {
 // onPremiseData gives the on-premise engine's Element Data for the iPhone,
 // from a Pipeline.
 func onPremiseData(t *testing.T) *DeviceData {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestElementDataIsCompatibleWithTheCloudEngines(t *testing.T) {
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/pipeline-elements/cloud-aspect-engine.md?plain=1#L24-L26
 func TestListPropertiesAreListsOfStrings(t *testing.T) {
 	data := onPremiseData(t)
-	engine, err := New(WithDataFile(aspectDataFile), WithAutoUpdate(false))
+	engine, err := New(WithDataFile(liteDataFile(t)), WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)
 	}

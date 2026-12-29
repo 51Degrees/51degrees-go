@@ -34,6 +34,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
 func TestAPageTransactionIsTakenOnce(t *testing.T) {
@@ -191,5 +193,62 @@ func TestNoMessageHoldsTheSealedResultTheTransactionOrTheLicenseKey(t *testing.T
 				}
 			}
 		}
+	}
+}
+
+// A page's transaction is still known once it's taken, for as long as one is
+// kept. It can't be taken again, and the oldest is let go once there are
+// maxTransactions.
+func TestATakenTransactionIsKnownAndNotUsedAgain(t *testing.T) {
+	now := time.Now()
+	var store transactions
+	page, err := store.issue(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.take(page.ID(), now); !ok {
+		t.Fatal("the transaction wasn't kept")
+	}
+	if got, ok := store.known(page.ID(), now.Add(transactionLifetime-1)); !ok || got != page.transaction {
+		t.Errorf("got %q, %t, want the one taken", got, ok)
+	}
+	if store.holds(page.ID(), now) {
+		t.Error("it's still kept")
+	}
+	if _, ok := store.take(page.ID(), now); ok {
+		t.Error("it was taken twice")
+	}
+	if _, ok := store.known("", now); ok {
+		t.Error("no page has a transaction")
+	}
+	if _, ok := store.known(page.ID(), now.Add(transactionLifetime)); ok {
+		t.Error("it's known past its time")
+	}
+	var pages []string
+	for range maxTransactions + 1 {
+		p, err := store.issue(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.take(p.ID(), now)
+		pages = append(pages, p.ID())
+	}
+	if _, ok := store.known(pages[0], now); ok {
+		t.Error("the oldest is still known")
+	}
+	if _, ok := store.known(pages[1], now); !ok {
+		t.Error("the one after the oldest isn't known")
+	}
+}
+
+// A later request of the same page, whose transaction another has taken, has it
+// left out of its texts too.
+func TestATextLeavesOutATransactionAnotherRequestTook(t *testing.T) {
+	r := newRedeemer(t, &cloudServer{jsonBody: `{}`}, "test-license", nil)
+	page := r.page()
+	r.send(HumanConfidenceEvidence, "q1Z-9_xK.sealed", PageEvidence, page.ID())
+	later := r.send(PageEvidence, page.ID())
+	if got := core.ErrorLogText("<"+page.transaction+">", later); strings.Contains(got, page.transaction) {
+		t.Error("the text has the transaction")
 	}
 }

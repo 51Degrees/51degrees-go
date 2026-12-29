@@ -55,7 +55,7 @@ import (
 const PageEvidence = "query.humanconfidencepage"
 
 // transactionLifetime is how long a transaction is kept for a page whose
-// sealed result hasn't come back.
+// sealed result hasn't come back, and how long one is known once it's used.
 const transactionLifetime = 10 * time.Minute
 
 // maxTransactions is the most pages a transaction is kept for at once. The
@@ -96,10 +96,14 @@ func (p HumanConfidencePage) String() string {
 // GoString shows the page's id, and never its transaction.
 func (p HumanConfidencePage) GoString() string { return p.String() }
 
-// transactions keeps the transaction issued for each page, oldest first.
+// transactions keeps the transaction issued for each page, and knows the ones
+// used, both oldest first.
 type transactions struct {
 	mu   sync.Mutex
 	kept []keptTransaction
+	// taken are the ones used, each known for transactionLifetime from then.
+	// None can be used again.
+	taken []keptTransaction
 }
 
 type keptTransaction struct {
@@ -130,8 +134,8 @@ func (t *transactions) issue(now time.Time) (HumanConfidencePage, error) {
 	return HumanConfidencePage{id, transaction}, nil
 }
 
-// take gives the transaction kept for the page and lets it go, so it's used
-// once. It gives false where none is kept for the page.
+// take gives the transaction kept for the page and moves it to the ones used,
+// so it's used once. It gives false where none is kept for the page.
 func (t *transactions) take(page string, now time.Time) (string, bool) {
 	if page == "" {
 		return "", false
@@ -142,6 +146,10 @@ func (t *transactions) take(page string, now time.Time) (string, bool) {
 	for i, k := range t.kept {
 		if k.page == page {
 			t.kept = append(t.kept[:i:i], t.kept[i+1:]...)
+			if over := len(t.taken) - maxTransactions + 1; over > 0 {
+				t.taken = t.taken[over:]
+			}
+			t.taken = append(t.taken, keptTransaction{page, k.transaction, now.Add(transactionLifetime)})
 			return k.transaction, true
 		}
 	}
@@ -150,30 +158,60 @@ func (t *transactions) take(page string, now time.Time) (string, bool) {
 
 // holds reports whether a transaction is kept for the page, leaving it kept.
 func (t *transactions) holds(page string, now time.Time) bool {
-	if page == "" {
-		return false
-	}
+	_, kept := t.peek(page, now)
+	return kept
+}
+
+// peek gives the transaction kept for the page, leaving it kept. It gives
+// false where none is.
+func (t *transactions) peek(page string, now time.Time) (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.dropOld(now)
-	for _, k := range t.kept {
-		if k.page == page {
-			return true
-		}
-	}
-	return false
+	return find(t.kept, page)
 }
 
-// dropOld lets go of every transaction kept past its time. They're kept in
-// the order issued, so these are at the front.
+// known gives the transaction kept for the page, or the one taken for it. It
+// gives false where there's neither.
+func (t *transactions) known(page string, now time.Time) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.dropOld(now)
+	if kept, ok := find(t.kept, page); ok {
+		return kept, true
+	}
+	return find(t.taken, page)
+}
+
+// find gives the transaction among list for the page.
+func find(list []keptTransaction, page string) (string, bool) {
+	if page == "" {
+		return "", false
+	}
+	for _, k := range list {
+		if k.page == page {
+			return k.transaction, true
+		}
+	}
+	return "", false
+}
+
+// dropOld lets go of every transaction held past its time.
 func (t *transactions) dropOld(now time.Time) {
+	t.kept, t.taken = inTime(t.kept, now), inTime(t.taken, now)
+}
+
+// inTime gives list without those past their time. They're held in the order
+// added, so these are at the front.
+func inTime(list []keptTransaction, now time.Time) []keptTransaction {
 	i := 0
-	for i < len(t.kept) && !now.Before(t.kept[i].until) {
+	for i < len(list) && !now.Before(list[i].until) {
 		i++
 	}
 	if i > 0 {
-		t.kept = append(t.kept[:0:0], t.kept[i:]...)
+		return append(list[:0:0], list[i:]...)
 	}
+	return list
 }
 
 // randomText gives random bytes written as base64url with no padding.

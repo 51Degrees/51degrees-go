@@ -39,6 +39,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/errortext"
 )
 
 // userAgentProduct names the product in the User-Agent of every fetch.
@@ -83,6 +86,31 @@ type fetcher struct {
 	// running counts the fetches running now, for the cache's limit on them.
 	// A request the client still has after its fetch ended counts too.
 	running *atomic.Int64
+	// shown gives a text from a request, or from what it led to, as a log line
+	// has it. It is nil where no request is involved.
+	shown func(text string) string
+}
+
+// shownFor gives the shown of lines written while data's request is processed.
+func shownFor(data core.FlowData) func(text string) string {
+	if data == nil {
+		return nil
+	}
+	return func(text string) string { return core.ErrorLogText(text, data) }
+}
+
+// keptFor gives the shown of the lines about a fetch of address, which can be
+// written at any time. The address is worked out now, and other texts by data as
+// it is now.
+func keptFor(data core.FlowData, address string) func(text string) string {
+	if data == nil {
+		return nil
+	}
+	logged := core.ErrorLogText(address, data)
+	shown := errortext.Keeper(data)
+	return func(text string) string {
+		return shown(strings.ReplaceAll(text, address, logged))
+	}
 }
 
 // fetch fetches the keys at rawURL for a member of type agentType, within
@@ -117,7 +145,7 @@ func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, er
 		return nil, err
 	}
 	if err != nil {
-		f.logCard(cardURL, loggable(err.Error()))
+		f.logCard(cardURL, f.loggable(err.Error()))
 		return nil, nil
 	}
 	defer func() { response.Body.Close() }()
@@ -153,7 +181,7 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 	}
 	response, err := f.send(ctx, registryURL, RegistryMediaType)
 	if err != nil {
-		f.logRegistry(registryURL, loggable(err.Error()))
+		f.logRegistry(registryURL, f.loggable(err.Error()))
 		return nil
 	}
 	defer func() { response.Body.Close() }()
@@ -197,7 +225,7 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		return f.notFetched(rawURL, err.Error())
 	}
 	if err != nil {
-		return f.failed(rawURL, agentType, loggable(err.Error()))
+		return f.failed(rawURL, agentType, f.loggable(err.Error()))
 	}
 	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
@@ -214,7 +242,7 @@ func (f *fetcher) fetchDirectory(ctx context.Context, rawURL, agentType string, 
 		if !hasType {
 			shown = "absent"
 		}
-		return f.failed(rawURL, agentType, fmt.Sprintf("the media type was '%s'", loggable(shown)))
+		return f.failed(rawURL, agentType, fmt.Sprintf("the media type was '%s'", f.loggable(shown)))
 	}
 	body, failure := f.readBody(ctx, response, "the document was too long to read")
 	if failure != "" {
@@ -335,7 +363,7 @@ func (f *fetcher) readBody(ctx context.Context, response *http.Response, tooLong
 		return nil, ctx.Err().Error()
 	}
 	if err != nil {
-		return nil, loggable(err.Error())
+		return nil, f.loggable(err.Error())
 	}
 	if len(body) > f.maxResponseBytes {
 		return nil, tooLong
@@ -375,12 +403,21 @@ func (f *fetcher) logFailure(format, rawURL, agentType, reason string) {
 	if !warn && !debug {
 		return
 	}
-	address := loggable(rawURL)
+	address := f.loggable(rawURL)
 	if warn && f.firstFailure(documentKey(agentType, rawURL)) {
 		f.logger.Warn(fmt.Sprintf(format, address, reason))
 	} else if debug {
 		f.logger.Debug(fmt.Sprintf(format, address, reason))
 	}
+}
+
+// loggable gives text as a log line holds it, with each value to hide left out
+// before it is cut.
+func (f *fetcher) loggable(text string) string {
+	if f.shown != nil {
+		text = f.shown(text)
+	}
+	return loggable(text)
 }
 
 // loggable gives text as a log line holds it. A character that does not
@@ -445,7 +482,7 @@ func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {
 
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {
 	if d.inMilliseconds && f.logger.Enabled(context.Background(), slog.LevelDebug) {
-		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, loggable(rawURL)))
+		f.logger.Debug(fmt.Sprintf(logMillisecondKeyTimes, f.loggable(rawURL)))
 	}
 }
 
