@@ -329,28 +329,24 @@ func (b *Builder) Build() (*Element, error) {
 	return newElement(s, logger), nil
 }
 
-// shownAddress gives an address with its user information, query and
-// fragment left out, so a secret written into one is never logged.
+// shownAddress gives an address with its user information, query, and
+// fragment left out. One that is no address, and has an '@', gives no more
+// than its scheme.
 func shownAddress(address string) string {
-	if u, err := url.Parse(address); err == nil && u.Host != "" {
+	if u, err := url.Parse(address); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
 		return u.Scheme + "://" + u.Host + u.EscapedPath()
 	}
-	shown := address
-	if end := strings.IndexAny(shown, "?#"); end >= 0 {
-		shown = shown[:end]
+	if strings.Contains(address, "@") {
+		scheme, _, _ := strings.Cut(address, "://")
+		if u, err := url.Parse(scheme + "://host"); err == nil && strings.EqualFold(u.Scheme, scheme) {
+			return scheme + "://..."
+		}
+		return "..."
 	}
-	start := 0
-	if i := strings.Index(shown, "://"); i >= 0 {
-		start = i + 3
+	if end := strings.IndexAny(address, "?#"); end >= 0 {
+		return address[:end]
 	}
-	end := len(shown)
-	if i := strings.IndexByte(shown[start:], '/'); i >= 0 {
-		end = start + i
-	}
-	if at := strings.LastIndexByte(shown[start:end], '@'); at >= 0 {
-		shown = shown[:start] + shown[start+at+1:]
-	}
-	return shown
+	return address
 }
 
 // BuilderName is the name to register NewFromConfiguration under, so that a

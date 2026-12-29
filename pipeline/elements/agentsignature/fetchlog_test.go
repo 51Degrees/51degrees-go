@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -38,7 +39,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unsafe"
 )
@@ -192,7 +195,7 @@ func TestAFailureAtALevelThatIsOffIsNotFormatted(t *testing.T) {
 		&slog.HandlerOptions{Level: slog.LevelError}))}
 	address := "https://a.test/" + strings.Repeat("'", 500)
 	if got := testing.AllocsPerRun(10, func() {
-		f.logCard(address, "the request was redirected")
+		f.logCard(address, AgentTypeCIMD, "the request was redirected")
 	}); got != 0 {
 		t.Errorf("a failure that is not logged makes %v allocations, want none", got)
 	}
@@ -678,6 +681,84 @@ func TestARegistryReadEndsWithTheNumberOfCardsNotRead(t *testing.T) {
 		if got := h.lines("WARN", "3 of the 5 agent cards in the registry at '"+testRegistryURL+"' could not be read."); got != want.closing {
 			t.Errorf("the log gives the number %d times after read %d, want %d. The log is:\n%s", got, i+1, want.closing, h.log)
 		}
+	}
+}
+
+// givesTheAddress is a client whose error gives the address of the request,
+// for a host whose name starts with "error" from the request and for one that
+// starts with "body" from the read of the body.
+type givesTheAddress struct{ http.RoundTripper }
+
+func (g givesTheAddress) RoundTrip(r *http.Request) (*http.Response, error) {
+	failure := fmt.Errorf("nothing at %s", r.URL)
+	switch {
+	case strings.HasPrefix(r.URL.Host, "error"):
+		return nil, failure
+	case strings.HasPrefix(r.URL.Host, "body"):
+		return &http.Response{StatusCode: http.StatusOK, ContentLength: -1, Header: http.Header{}, Request: r,
+			Body: io.NopCloser(iotest.ErrReader(failure))}, nil
+	case strings.HasPrefix(r.URL.Host, "refused"):
+		return nil, errRefusedAddress
+	}
+	return g.RoundTripper.RoundTrip(r)
+}
+
+// Each line about a registry or a card it lists gives its address without the
+// query and the fragment, however the client writes it in an error. The whole
+// address is what is counted, so two cards that differ only in the query are
+// each warned of.
+func TestTheLinesOfARegistryGiveAddressesWithoutTheQuery(t *testing.T) {
+	const registry = testRegistryURL + "?part=one#part=two"
+	const first, second = "https://good1.test/card?part=1", "https://good2.test/card?part=2"
+	const typed = "because the HTTP client gave an error of type *errors.errorString."
+	lines := []string{"https://bad.test/card?part=1", "https://bad.test/card?part=2", "https://error.test/card?part=1",
+		"HTTPS://error2.test/card?part=1", "https://error3.test/a card?part=1", "https://body.test/card?part=1",
+		"https://refused.test/card?part=1", first, second}
+	transport := newFakeTransport()
+	for _, card := range lines[:2] {
+		transport.with(card, &fakeResponse{status: http.StatusNotFound})
+	}
+	for _, card := range []string{first, second} {
+		transport.with(card, &fakeResponse{status: http.StatusOK, contentType: JSONMediaType,
+			body: testCard(card, "https://keys.test/keys")})
+	}
+	transport.with(registry, &fakeResponse{status: http.StatusOK, contentType: RegistryMediaType,
+		body: strings.Join(lines, "\n")})
+	h := newHarness(t, transport, func(b *Builder) *Builder {
+		return b.SetRegistry(registry).SetRegistry("HTTPS://error.test/list?part=1#part=2").
+			SetRegistry("https://body.test/list?part=1#part=2").
+			SetHTTPClient(&http.Client{Transport: givesTheAddress{transport}}).
+			SetFetchTimeout(30 * time.Second).SetWaitBudget(30 * time.Second)
+	})
+	readCards(h.element)
+	h.element.registries.all[0].fetcher.logReadEnded(registry, "of a reason")
+	for _, want := range []struct {
+		level, text string
+		count       int
+	}{
+		{"WARN", "The agent card at 'https://bad.test/card' could not be read because the response status was 404.", 2},
+		{"WARN", "The agent card at 'https://error.test/card' could not be read " + typed, 1},
+		{"WARN", "The agent card at 'https://error2.test/card' could not be read " + typed, 1},
+		{"WARN", "The agent card at 'https://error3.test/a%20card' could not be read " + typed, 1},
+		{"WARN", "The agent card at 'https://body.test/card' could not be read " + typed, 1},
+		{"DEBUG", "The agent card at 'https://refused.test/card' could not be read because " + errRefusedAddress.Error() + ".", 1},
+		{"DEBUG", "The agent card at 'https://good2.test/card' is ignored, because the agent card at 'https://good1.test/card' names", 1},
+		{"WARN", "7 of the 9 agent cards in the registry at '" + testRegistryURL + "' could not be read.", 1},
+		{"WARN", "The agent card registry at 'https://error.test/list' could not be read " + typed, 1},
+		{"WARN", "The agent card registry at 'https://body.test/list' could not be read " + typed, 1},
+		{"WARN", "The read of the registry at '" + testRegistryURL + "' ended early because of a reason.", 1},
+	} {
+		if got := h.lines(want.level, want.text); got != want.count {
+			t.Errorf("%d lines at %s have %q, want %d", got, want.level, want.text, want.count)
+		}
+	}
+	if strings.Contains(h.log.String(), "part") {
+		t.Errorf("the log has a query or a fragment. The log is:\n%s", h.log)
+	}
+	// A card that a request names keeps the address the request gave.
+	h.element.fetcher.fetch(context.Background(), lines[2], AgentTypeCIMD)
+	if got := h.lines("WARN", "The agent card at '"+lines[2]+"' could not be read because nothing at "+lines[2]); got != 1 {
+		t.Errorf("%d lines give the whole address of a card a request names, want 1", got)
 	}
 }
 
@@ -1257,13 +1338,22 @@ func TestARegistryIsReadWhereTheClientFailsOnTheOneBefore(t *testing.T) {
 		name, cause string
 		fail        transportFunc
 	}{
-		{"no response", "nil *Response", func(*http.Request) (*http.Response, error) { return nil, nil }},
-		{"an error", "the client gave up", func(*http.Request) (*http.Response, error) {
+		{"no response", "because the HTTP client gave an error of type *errors.errorString.", func(*http.Request) (*http.Response, error) { return nil, nil }},
+		{"an error", "because the HTTP client gave an error of type *errors.errorString.", func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("the client gave up")
 		}},
-		{"a panic", "the client failed", panickingTransport{}.RoundTrip},
-		{"a body that cannot be read", "the body broke off", func(r *http.Request) (*http.Response, error) {
+		{"a panic", "because the HTTP client panicked.", panickingTransport{}.RoundTrip},
+		{"a body that cannot be read", "because the HTTP client gave an error of type *errors.errorString.", func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: failingBody{}, Request: r}, nil
+		}},
+		{"a host name that is not found", "because the host name was not found.", func(*http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", IsNotFound: true}}
+		}},
+		{"a host name that cannot be looked up", "because the host name could not be looked up.", func(*http.Request) (*http.Response, error) {
+			return nil, &net.DNSError{Err: "server misbehaving"}
+		}},
+		{"a refused connection", "because " + syscall.ECONNREFUSED.Error() + ".", func(*http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 		}},
 	} {
 		for _, failing := range []string{testRegistryURL, bad} {

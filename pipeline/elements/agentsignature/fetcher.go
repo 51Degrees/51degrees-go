@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -91,6 +92,10 @@ type fetcher struct {
 	// shown gives a text from a request, or from what it led to, as a log line
 	// has it. It is nil where no request is involved.
 	shown func(text string) string
+	// readsRegistries is set where the fetcher reads the registries and the
+	// cards they list, whose addresses are logged as shownAddress gives them.
+	// A card that a request names is logged with the address in the request.
+	readsRegistries bool
 }
 
 // runningCount counts the fetches running, and the requests that the HTTP
@@ -181,32 +186,32 @@ func (f *fetcher) readInline(value string, content []byte) *directoryEntry {
 func (f *fetcher) fetchCard(ctx context.Context, cardURL string) (*agentCard, error) {
 	response, err := f.send(ctx, cardURL, JSONMediaType)
 	if notTried(err) {
-		f.logFailure(logCardFetchFailed, cardURL, "", err.Error())
+		f.logCard(cardURL, "", err.Error())
 		return nil, err
 	}
 	if err != nil {
-		f.logCard(cardURL, f.loggable(err.Error()))
+		f.logCard(cardURL, AgentTypeCIMD, f.loggableError(err))
 		return nil, nil
 	}
 	defer func() { response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		f.logCard(cardURL, fmt.Sprintf("the response status was %d", response.StatusCode))
+		f.logCard(cardURL, AgentTypeCIMD, fmt.Sprintf("the response status was %d", response.StatusCode))
 		return nil, nil
 	}
 	// The registry draft says a card is returned directly with a 200, so a
 	// card reached through a redirect is not the card asked for.
 	if wasRedirected(response, cardURL) {
-		f.logCard(cardURL, "the request was redirected")
+		f.logCard(cardURL, AgentTypeCIMD, "the request was redirected")
 		return nil, nil
 	}
 	body, failure := f.readBody(ctx, response, "the card was too long to read")
 	if failure != "" {
-		f.logCard(cardURL, failure)
+		f.logCard(cardURL, AgentTypeCIMD, failure)
 		return nil, nil
 	}
 	card, ok := parseCard(string(body), cardURL)
 	if !ok {
-		f.logCard(cardURL, "the card could not be read")
+		f.logCard(cardURL, AgentTypeCIMD, "the card could not be read")
 		return nil, nil
 	}
 	return card, nil
@@ -221,7 +226,7 @@ func (f *fetcher) fetchRegistry(ctx context.Context, registryURL string) []strin
 	}
 	response, err := f.send(ctx, registryURL, RegistryMediaType)
 	if err != nil {
-		f.logRegistry(registryURL, f.loggable(err.Error()))
+		f.logRegistry(registryURL, f.loggableError(err))
 		return nil
 	}
 	defer func() { response.Body.Close() }()
@@ -385,9 +390,16 @@ func within[T any](ctx context.Context, running *runningCount, call func() (T, e
 		o = <-outcomes
 	}
 	if o.panicked != nil {
-		return o.value, fmt.Errorf("the HTTP client panicked with %v", o.panicked)
+		return o.value, clientPanic{o.panicked}
 	}
 	return o.value, o.err
+}
+
+// clientPanic is the error of a request whose HTTP client panicked.
+type clientPanic struct{ value any }
+
+func (p clientPanic) Error() string {
+	return fmt.Sprintf("the HTTP client panicked with %v", p.value)
 }
 
 // readBody gives the body, or why it could not be read, which is tooLong where
@@ -410,7 +422,7 @@ func (f *fetcher) readBody(ctx context.Context, response *http.Response, tooLong
 		return nil, ctx.Err().Error()
 	}
 	if err != nil {
-		return nil, f.loggable(err.Error())
+		return nil, f.loggableError(err)
 	}
 	if len(body) > f.maxResponseBytes {
 		return nil, tooLong
@@ -433,8 +445,10 @@ func (f *fetcher) notFetched(rawURL, reason string) *directoryEntry {
 	return &directoryEntry{fetchedAt: f.clock(), failure: reason}
 }
 
-func (f *fetcher) logCard(rawURL, reason string) {
-	f.logFailure(logCardFetchFailed, rawURL, AgentTypeCIMD, reason)
+// logCard logs a card that could not be read, with its address as
+// loggableAddress gives it.
+func (f *fetcher) logCard(rawURL, agentType, reason string) {
+	f.logFailureAs(logCardFetchFailed, f.loggableAddress, rawURL, agentType, reason)
 }
 
 // logFailure logs the first failure of each address and what it was fetched as
@@ -444,13 +458,19 @@ func (f *fetcher) logCard(rawURL, reason string) {
 // The address can come from a request or a response, so it is written by
 // loggable, as each caller writes such text in the reason.
 func (f *fetcher) logFailure(format, rawURL, agentType, reason string) {
+	f.logFailureAs(format, f.loggable, rawURL, agentType, reason)
+}
+
+// logFailureAs is logFailure where written gives the address as the line has
+// it. The whole address is what is remembered.
+func (f *fetcher) logFailureAs(format string, written func(string) string, rawURL, agentType, reason string) {
 	ctx := context.Background()
 	warn := agentType != "" && !f.isClosed() && f.logger.Enabled(ctx, slog.LevelWarn)
 	debug := f.logger.Enabled(ctx, slog.LevelDebug)
 	if !warn && !debug {
 		return
 	}
-	address := f.loggable(rawURL)
+	address := written(rawURL)
 	if warn && f.firstFailure(documentKey(agentType, rawURL)) {
 		f.logger.Warn(fmt.Sprintf(format, address, reason))
 	} else if debug {
@@ -465,6 +485,47 @@ func (f *fetcher) loggable(text string) string {
 		text = f.shown(text)
 	}
 	return loggable(text)
+}
+
+// loggableAddress gives the address of a registry, or of an agent card, as a
+// log line holds it, which is without its query and fragment where the fetcher
+// reads the registries.
+func (f *fetcher) loggableAddress(rawURL string) string {
+	if !f.readsRegistries {
+		return f.loggable(rawURL)
+	}
+	return f.loggable(shownAddress(rawURL))
+}
+
+// loggableError gives the error of a fetch as a log line holds it. For a
+// registry and the cards it lists that is a text that never has an address,
+// which is one of the Element's own or of the operating system, or the type of
+// the error, because the client can write the address in its error in any form.
+func (f *fetcher) loggableError(err error) string {
+	if !f.readsRegistries {
+		return f.loggable(err.Error())
+	}
+	for _, fixed := range []error{errRefusedAddress, errTimedOut, errClosed,
+		context.DeadlineExceeded, context.Canceled} {
+		if errors.Is(err, fixed) {
+			return fixed.Error()
+		}
+	}
+	if text := systemErrorText(err); text != "" {
+		return text
+	}
+	var lookup *net.DNSError
+	if errors.As(err, &lookup) {
+		if lookup.IsNotFound {
+			return "the host name was not found"
+		}
+		return "the host name could not be looked up"
+	}
+	var panicked clientPanic
+	if errors.As(err, &panicked) {
+		return "the HTTP client panicked"
+	}
+	return fmt.Sprintf("the HTTP client gave an error of type %T", err)
 }
 
 // loggable gives text as a log line holds it. A character that does not
@@ -518,26 +579,26 @@ func (f *fetcher) registryLevel() slog.Level {
 }
 
 func (f *fetcher) logRegistry(rawURL, reason string) {
-	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryFetchFailed, rawURL, reason))
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryFetchFailed, f.loggableAddress(rawURL), reason))
 }
 
 // logCardIgnored logs a card whose keys a card read before it names.
 func (f *fetcher) logCardIgnored(card, first *agentCard) {
 	if f.logger.Enabled(context.Background(), slog.LevelDebug) {
-		f.logger.Debug(fmt.Sprintf(logCardIgnored, loggable(card.clientID), loggable(first.clientID)))
+		f.logger.Debug(fmt.Sprintf(logCardIgnored, f.loggableAddress(card.clientID), f.loggableAddress(first.clientID)))
 	}
 }
 
 // logReadEnded logs why the read of a registry ended before every card it lists
 // was fetched.
 func (f *fetcher) logReadEnded(rawURL, reason string) {
-	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryReadEnded, rawURL, reason))
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryReadEnded, f.loggableAddress(rawURL), reason))
 }
 
 // logCardsNotRead logs how many of the cards a registry lists could not be
 // read, once its read has ended.
 func (f *fetcher) logCardsNotRead(rawURL string, notRead, listed int) {
-	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryCardsNotRead, notRead, listed, rawURL))
+	f.logger.Log(context.Background(), f.registryLevel(), fmt.Sprintf(logRegistryCardsNotRead, notRead, listed, f.loggableAddress(rawURL)))
 }
 
 func (f *fetcher) reportMilliseconds(rawURL string, d *keyDirectory) {
