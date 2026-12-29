@@ -80,10 +80,11 @@ const (
 // Headers on the cloud's list that a visitor can set to anything. They are
 // never sent. protocol describes the connection, which only the server
 // knows. Send the signature headers only if your server verifies Web Bot
-// Auth.
-var dropped = map[string]bool{"protocol": true, "id.usage": true,
+// Auth. The last three are for your own server.
+var dropped = map[string]bool{"protocol": true, "request-method": true, "id.usage": true,
 	"id.email": true, "id.salt": true, "signature": true,
-	"signature-input": true, "signature-agent": true}
+	"signature-input": true, "signature-agent": true,
+	"cookie": true, "authorization": true, "proxy-authorization": true}
 
 // client calls the cloud. Its limit covers the whole call, answer included.
 var client = &http.Client{Timeout: timeout}
@@ -188,7 +189,12 @@ func humanCheck(r *http.Request) *human {
 			// visitor sends.
 			if headers[name] && !dropped[name] && name != "ja4" &&
 				name != "h2" && name != "client-ip" {
-				add(name, strings.Join(value, ", "))
+				text := strings.Join(value, ", ")
+				if name == "referer" {
+					// The Referer goes without its query string.
+					text, _, _ = strings.Cut(text, "?")
+				}
+				add(name, text)
 			}
 		}
 		sort.Strings(evidence)
