@@ -111,9 +111,11 @@ func ja4Answer(status int, body string) func(http.ResponseWriter, cloudCall) {
 	return func(w http.ResponseWriter, call cloudCall) {
 		if strings.HasSuffix(call.path, "/evidencekeys") {
 			io.WriteString(w, `["header.user-agent","header.accept-language",`+
-				`"header.client-ip","header.protocol","header.signature",`+
+				`"header.client-ip","header.protocol","header.request-method",`+
+				`"header.signature",`+
 				`"header.signature-input","header.ja4","header.h2",`+
-				`"query.ja4","cookie.x"]`)
+				`"header.referer","header.cookie","header.authorization",`+
+				`"header.proxy-authorization","query.ja4","cookie.x"]`)
 			return
 		}
 		w.WriteHeader(status)
@@ -593,7 +595,11 @@ func TestJA4GateSendsOnlyListedHeadersAndClientIPLast(t *testing.T) {
 	v := newJA4Visitor(t, startJA4(t, cloud.endpoint()))
 	v.header.Set("Accept-Language", "en-GB")
 	v.header.Set("Authorization", "Bearer secret")
+	v.header.Set("Proxy-Authorization", "Basic secret")
+	v.header.Set("Cookie", "a=b")
+	v.header.Set("Referer", "https://example.com/a?b=c?d")
 	v.header.Set("Protocol", "HTTP/3")
+	v.header.Set("Request-Method", "PUT")
 	v.header.Set("Signature", "forged")
 	v.header.Set("Signature-Input", "forged")
 	v.header.Set("ja4", "forged")
@@ -617,12 +623,13 @@ func TestJA4GateSendsOnlyListedHeadersAndClientIPLast(t *testing.T) {
 		names = append(names, name)
 		form.Add(name, value)
 	}
-	want := "accept-language,user-agent,ja4,h2,license,values,client-ip"
+	want := "accept-language,referer,user-agent,ja4,h2,license,values,client-ip"
 	if got := strings.Join(names, ","); got != want {
 		t.Errorf("sent %s, want %s", got, want)
 	}
 	for name, value := range map[string]string{
 		"accept-language": "en-GB",
+		"referer":         "https://example.com/a",
 		"user-agent":      "test-agent",
 		"ja4":             ja4Value,
 		"h2":              h2Value,
