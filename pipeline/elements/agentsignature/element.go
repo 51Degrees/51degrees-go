@@ -534,7 +534,7 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 	}
 	// The signatures of the request share what is read from its headers.
 	resolver := &evidenceResolver{evidence: evidence, src: src, settings: &e.settings,
-		dictionaries: map[string]*sfDictionary{}}
+		dictionaries: map[string]*sfDictionary{}, trimmed: map[string]string{}}
 	input, ok := resolver.dictionary(EvidenceSignatureInputName, inputHeader)
 	if !ok {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
@@ -931,6 +931,12 @@ type evidenceResolver struct {
 	// as, nil where it is no dictionary, so a header is read once however many
 	// signatures and components need it.
 	dictionaries map[string]*sfDictionary
+	// trimmed holds each header, by its name in lowercase, without the space
+	// around it, and authority the request's "@authority", empty where there is
+	// none. Each is worked out once.
+	trimmed          map[string]string
+	authority        string
+	authoritySettled bool
 }
 
 // dictionary reads the header with the name, which holds text, as a dictionary.
@@ -991,7 +997,26 @@ func (r *evidenceResolver) resolve(name string, component sfItem) (string, bool)
 		}
 		return serializeMember(m), true
 	}
-	return trimFieldSpace(header), true
+	name = strings.ToLower(name)
+	value, found := r.trimmed[name]
+	if !found {
+		value = trimFieldSpace(header)
+		r.trimmed[name] = value
+	}
+	return value, true
+}
+
+// requestAuthority gives the authority of the request the signature describes.
+func (r *evidenceResolver) requestAuthority() (string, bool) {
+	if !r.authoritySettled {
+		r.authoritySettled = true
+		if host, ok := r.get(r.src.host); ok {
+			if authority, ok := buildAuthority(host, r.requestScheme()); ok {
+				r.authority = authority
+			}
+		}
+	}
+	return r.authority, r.authority != ""
 }
 
 // isCoveredHeader reports whether the Element reads a covered header.
@@ -1021,11 +1046,7 @@ func (r *evidenceResolver) requestScheme() string {
 func (r *evidenceResolver) derived(name string) (string, bool) {
 	switch name {
 	case "@authority":
-		host, ok := r.get(r.src.host)
-		if !ok {
-			return "", false
-		}
-		return buildAuthority(host, r.requestScheme())
+		return r.requestAuthority()
 	case "@scheme":
 		scheme := r.requestScheme()
 		return scheme, scheme != ""
@@ -1060,14 +1081,10 @@ func (r *evidenceResolver) derived(name string) (string, bool) {
 // is built.
 func (r *evidenceResolver) targetURI() (string, bool) {
 	scheme := r.requestScheme()
-	host, okHost := r.get(r.src.host)
+	authority, okAuthority := r.requestAuthority()
 	path, okPath := r.get(r.src.path)
 	query, okQuery := r.get(r.src.query)
-	if scheme == "" || !okHost || !okPath || !okQuery {
-		return "", false
-	}
-	authority, ok := buildAuthority(host, scheme)
-	if !ok {
+	if scheme == "" || !okAuthority || !okPath || !okQuery {
 		return "", false
 	}
 	if path == "" {
