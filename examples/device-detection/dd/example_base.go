@@ -75,7 +75,7 @@ type Property struct {
 // Enterprise returns each of EnterpriseProperties with its value in the
 // results, or NeedsEnterprise when the data file does not have it, and
 // whether any needed it.
-func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
+func Enterprise(results *dd.ResultsHash) ([]Property, bool, error) {
 	shown := make([]Property, 0, len(EnterpriseProperties))
 	missing := false
 	for _, property := range EnterpriseProperties {
@@ -86,7 +86,7 @@ func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
 		}
 		hasValues, err := results.HasValues(property)
 		if err != nil {
-			log.Fatalln(err)
+			return nil, false, err
 		}
 		if !hasValues {
 			shown = append(shown, Property{property, "no value for this device"})
@@ -94,18 +94,21 @@ func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
 		}
 		value, err := results.ValuesString(property, ",")
 		if err != nil {
-			log.Fatalln(err)
+			return nil, false, err
 		}
 		shown = append(shown, Property{property, value})
 	}
-	return shown, missing
+	return shown, missing, nil
 }
 
 // EnterpriseValues returns a line for each of EnterpriseProperties, starting
 // with indent, as Enterprise gives it, and whether any needed the Enterprise
 // data file.
 func EnterpriseValues(results *dd.ResultsHash, indent string) (string, bool) {
-	shown, missing := Enterprise(results)
+	shown, missing, err := Enterprise(results)
+	if err != nil {
+		log.Fatalln(err)
+	}
 	output := ""
 	for _, property := range shown {
 		output += fmt.Sprintf("%s%s: %s\n", indent, property.Name, property.Value)

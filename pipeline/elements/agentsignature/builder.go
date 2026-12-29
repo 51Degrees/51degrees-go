@@ -119,10 +119,10 @@ func (b *Builder) SetLogger(logger *slog.Logger) *Builder { b.logger = logger; r
 // so the caller decides whether it follows redirects, and the Element does
 // not close it. Without one, the Element makes a client that follows no
 // redirects, and that resolves each host itself and connects only to an
-// address that is neither multicast nor marked as not globally reachable in
-// the IANA IPv4 and IPv6 Special-Purpose Address Registries. An IPv6
-// address that carries an IPv4 address is held to the rule for that IPv4
-// address as well.
+// address that is not multicast or site-local, and that the IANA IPv4 and
+// IPv6 Special-Purpose Address Registries do not mark as not globally
+// reachable. An IPv6 address that carries an IPv4 address is held to the
+// rule for that IPv4 address as well.
 //
 // Whichever client fetches, the Element refuses an address written as an IP
 // address that fails that rule, and refuses a document from any address

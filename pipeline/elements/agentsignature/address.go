@@ -101,6 +101,10 @@ var globallyReachableWithin = prefixes(
 // multicast holds the IPv4 and IPv6 multicast blocks.
 var multicast = prefixes("224.0.0.0/4", "ff00::/8")
 
+// siteLocal holds the IPv6 site-local block, which RFC 3879 section 4
+// deprecates and the registries do not list.
+var siteLocal = prefixes("fec0::/10")
+
 // The IPv6 blocks whose addresses carry an IPv4 address.
 var (
 	ipv4Compatible = netip.MustParsePrefix("::/96")
@@ -127,12 +131,12 @@ func inAny(blocks []netip.Prefix, a netip.Addr) bool {
 }
 
 // refusedAddress reports whether the Element does not connect to a. That is
-// a multicast address, or one the registries mark as not globally
-// reachable. An IPv6 address that carries an IPv4 address is refused where
-// the IPv4 address it carries is refused as well.
+// a multicast or site-local address, or one the registries mark as not
+// globally reachable. An IPv6 address that carries an IPv4 address is
+// refused where the IPv4 address it carries is refused as well.
 func refusedAddress(a netip.Addr) bool {
 	a = a.WithZone("")
-	if !a.IsValid() || inAny(multicast, a) ||
+	if !a.IsValid() || inAny(multicast, a) || inAny(siteLocal, a) ||
 		(inAny(notGloballyReachable, a) && !inAny(globallyReachableWithin, a)) {
 		return true
 	}
