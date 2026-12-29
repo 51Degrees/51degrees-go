@@ -132,7 +132,8 @@ this option can only be used when using the default data file url from 51Degrees
 
 #### WithFileWatch enables or disables file watching
 in case 3rd party updates the data file on file system
-engine will automatically reload the data file
+engine will automatically reload the data file when its published date is later than that of the data loaded
+call `RefreshData` on the engine to load the file whatever its published date
 default is true
 ```go
     WithFileWatch(enabled bool) EngineOptions
@@ -142,7 +143,7 @@ default is true
 default is true
 if enabled, engine will automatically pull the data file from the distributor
 if disabled, engine will not pull the data file from the distributor
-options like WithDataUpdateUrl, WithLicenseKey will be ignored since auto update is disabled
+WithDataUpdateUrl and WithLicenseKey are then used only by WithUpdateOnStart and by `CheckForUpdate`, which checks for a newer data file when the application calls it
 
 ```go
     WithAutoUpdate(enabled bool) EngineOptions

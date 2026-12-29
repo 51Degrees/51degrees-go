@@ -48,6 +48,11 @@ const (
 	EvidenceAcceptLanguage      = "header.accept-language"
 )
 
+// languageEvidence lists the keys used for language selection, in order of
+// precedence.
+var languageEvidence = []string{EvidenceTranslation,
+	EvidenceQueryAcceptLanguage, EvidenceAcceptLanguage}
+
 // MissingBehavior controls what happens when a translation is unavailable.
 type MissingBehavior int
 
