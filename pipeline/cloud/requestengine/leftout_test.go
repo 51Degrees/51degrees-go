@@ -24,7 +24,7 @@ package requestengine
 
 // The request leaves out the Evidence the specification lists, compared
 // without regard to case, and carries the rest.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 
 import (
 	"net/http/httptest"

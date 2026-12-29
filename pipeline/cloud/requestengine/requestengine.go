@@ -823,7 +823,7 @@ func isAccepted(fd core.FlowData, key string) bool {
 // sentIfAccepted keys no Flow Element accepts, the cookies whose names don't
 // start 51D_, and the parameters whose names don't start 51D_ and that no
 // Flow Element accepts. core.PassedOnValue has the rules for the values.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func isSent(fd core.FlowData, key string) bool {
 	lower := strings.ToLower(key)
 	if lower == core.EvidenceHTTPRequest || lower == requestMethodHeader ||
@@ -848,7 +848,7 @@ func isSent(fd core.FlowData, key string) bool {
 // humanConfidenceFields sets. It gives why a sealed Human Confidence result
 // the Flow Data carries isn't redeemed, or "" where it's sent or there's
 // none.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, string) {
 	form := e.credentials()
 	all := fd.Evidence().AsMap()
