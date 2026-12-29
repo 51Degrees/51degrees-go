@@ -218,12 +218,33 @@ func TestAStraySealedResultIsLeftOut(t *testing.T) {
 	}
 }
 
-// Where no Flow Element in the Pipeline accepts the sealed result, the
-// request leaves it out with any transaction, nothing redeems it, and the
-// page's transaction stays kept.
+// unfiltered is a Cloud Request Engine in a Pipeline that gives no Evidence
+// key filter, so that Pipeline accepts no key, the engine's own included.
+type unfiltered struct{ *CloudRequestEngine }
+
+func (u unfiltered) Process(fd core.FlowData) error {
+	return u.CloudRequestEngine.Process(flowDataIn{fd, noFilterPipeline{fd.Pipeline()}})
+}
+
+// newUnfilteredRedeemer is newRedeemer with the engine as unfiltered gives it.
+func newUnfilteredRedeemer(t *testing.T, cs *cloudServer, setup ...func(*Builder)) *redeemer {
+	t.Helper()
+	r := newRedeemer(t, cs, "test-license", nil, setup...)
+	p, err := core.NewPipelineBuilder().AddFlowElement(unfiltered{r.e}).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	r.p = p
+	return r
+}
+
+// Where the Pipeline doesn't accept the sealed result, the request leaves it
+// out with any transaction, nothing redeems it, and the page's transaction
+// stays kept.
 func TestASealedResultNoElementAcceptsIsLeftOut(t *testing.T) {
-	r := newRedeemer(t, &cloudServer{jsonBody: `{}`,
-		evidenceKeys: `["header.user-agent"]`}, "test-license", nil)
+	r := newUnfilteredRedeemer(t, &cloudServer{jsonBody: `{}`,
+		evidenceKeys: `["header.user-agent"]`})
 	page, fd := r.sealed("sealed", "header.transaction", "from-a-header")
 	for _, field := range []string{"humanconfidence", "transaction"} {
 		if r.cs.lastForm.Has(field) {
@@ -239,8 +260,8 @@ func TestASealedResultNoElementAcceptsIsLeftOut(t *testing.T) {
 // The reason is the same where the request isn't answered, being one that
 // failed and then one a recovery period held back.
 func TestASealedResultNoElementAcceptsGivesTheSameReasonUnanswered(t *testing.T) {
-	r := newRedeemer(t, &cloudServer{jsonStatus: 500, jsonBody: `boom`,
-		evidenceKeys: `["header.user-agent"]`}, "test-license", nil,
+	r := newUnfilteredRedeemer(t, &cloudServer{jsonStatus: 500, jsonBody: `boom`,
+		evidenceKeys: `["header.user-agent"]`},
 		func(b *Builder) { b.SetFailuresToEnterRecovery(1) })
 	_, failed := r.sealed("sealed")
 	wantSealed(t, failed, "Medium", "", msgNothingRedeems)
