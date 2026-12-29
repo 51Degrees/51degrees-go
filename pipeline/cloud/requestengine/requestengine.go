@@ -1130,15 +1130,24 @@ func cloneProperties(properties []PropertyMeta) []PropertyMeta {
 }
 
 // acceptedEvidence is the engine's Evidence key filter, holding the keys from
-// the evidencekeys endpoint. It accepts nothing until they are known. It
-// reads them on each call, so a Pipeline that keeps the filter sees them as
-// soon as a retry after a transient failure fetches them.
+// the evidencekeys endpoint, and the sealed Human Confidence result with its
+// page id, which the engine reads itself. It accepts only those two until the
+// endpoint's keys are known. It reads the keys on each call, so a Pipeline
+// that keeps the filter sees them as soon as a retry after a transient failure
+// fetches them.
 type acceptedEvidence struct {
 	e *CloudRequestEngine
 }
 
-// Include reports whether the cloud service accepts the Evidence key.
+// redeemEvidence are the Evidence keys the engine redeems a sealed Human
+// Confidence result with, which it accepts whatever the cloud service lists.
+var redeemEvidence = core.NewWhitelistFilter(HumanConfidenceEvidence, PageEvidence)
+
+// Include reports whether the engine accepts the Evidence key.
 func (f acceptedEvidence) Include(key string) bool {
+	if redeemEvidence.Include(key) {
+		return true
+	}
 	if keys := f.e.evidenceKeys.Load(); keys != nil {
 		return keys.Include(key)
 	}
