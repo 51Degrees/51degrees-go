@@ -25,7 +25,7 @@ package core
 import "testing"
 
 // The eight keys are given in any letter case and as whole keys.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
 func TestTheEightKeysAreNeverPassedOn(t *testing.T) {
 	names := []string{"signature", "signature-input", "signature-agent",
 		"host", "protocol", "request-method", "request-path", "request-query"}

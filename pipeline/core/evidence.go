@@ -128,7 +128,7 @@ var neverPassedOn = map[string]bool{
 // JavaScript Builder Element leave out of what they pass on, whichever
 // Element accepts them. It compares the whole key, without regard to case. A
 // Flow Element that accepts one of them for its own use still gets it.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
 func IsNeverPassedOn(key string) bool { return neverPassedOn[strings.ToLower(key)] }
 
 // credentialHeaders lists the Evidence keys that hold the credentials of the
@@ -152,7 +152,7 @@ func isKeyOrEndsWith(key, name string) bool {
 // they leave it out. The Authorization and Proxy-Authorization headers are
 // left out. The Referer header is passed on up to its first "?", because the
 // rest is the query string of another page. Every other value is unchanged.
-// See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared
 func PassedOnValue(key, value string) (string, bool) {
 	for _, name := range credentialHeaders {
 		if isKeyOrEndsWith(key, name) {
