@@ -156,6 +156,9 @@ func fail(w http.ResponseWriter, err error) {
 		http.StatusInternalServerError)
 }
 
+// detect is match, unless a test sets another function.
+var detect = match
+
 // Handler for web request
 func handler(w http.ResponseWriter, r *http.Request) {
 	// Create results. A results instance is not safe to use from several
@@ -166,7 +169,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	defer results.Free()
 
 	// Perform detection on mobile User-Agent
-	if err := match(results, r.UserAgent()); err != nil {
+	if err := detect(results, r.UserAgent()); err != nil {
 		fail(w, err)
 		return
 	}
@@ -180,7 +183,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	enterprise, missing, err := examples.Enterprise(results)
+	enterprise, missing, err := examples.ReadEnterprise(results)
 	if err != nil {
 		fail(w, err)
 		return

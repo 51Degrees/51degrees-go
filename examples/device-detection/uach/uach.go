@@ -300,6 +300,9 @@ func fail(w http.ResponseWriter, err error) {
 		http.StatusInternalServerError)
 }
 
+// detect is match, unless a test sets another function.
+var detect = match
+
 // Handler for web request
 func handler(w http.ResponseWriter, r *http.Request) {
 	filteredEvidence := extractEvidenceStrings(r, manager.HeaderKeys())
@@ -315,7 +318,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	defer results.Free()
 
 	// Perform detection on mobile User-Agent
-	if err := match(results, evidence); err != nil {
+	if err := detect(results, evidence); err != nil {
 		fail(w, err)
 		return
 	}
@@ -324,11 +327,14 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	// from client. This is IMPORTANT so that User-Agent Client Hints
 	// required by Device Detection engine are returned in the subsequence
 	// requests.
-	results.SetResponseHeaders(w, manager)
+	if err := results.SetResponseHeaders(w, manager); err != nil {
+		fail(w, err)
+		return
+	}
 
 	// The properties only the Enterprise data file has, each with its value
 	// or as needing that file.
-	enterprise, missing, err := examples.Enterprise(results)
+	enterprise, missing, err := examples.ReadEnterprise(results)
 	if err != nil {
 		fail(w, err)
 		return

@@ -72,10 +72,20 @@ type Property struct {
 	Value string
 }
 
-// Enterprise returns each of EnterpriseProperties with its value in the
+// Enterprise returns what ReadEnterprise does, and ends the program with a
+// log entry where a value can't be read.
+func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
+	shown, missing, err := ReadEnterprise(results)
+	if err != nil {
+		log.Fatalln(err)
+	}
+	return shown, missing
+}
+
+// ReadEnterprise returns each of EnterpriseProperties with its value in the
 // results, or NeedsEnterprise when the data file does not have it, and
 // whether any needed it.
-func Enterprise(results *dd.ResultsHash) ([]Property, bool, error) {
+func ReadEnterprise(results *dd.ResultsHash) ([]Property, bool, error) {
 	shown := make([]Property, 0, len(EnterpriseProperties))
 	missing := false
 	for _, property := range EnterpriseProperties {
@@ -105,10 +115,7 @@ func Enterprise(results *dd.ResultsHash) ([]Property, bool, error) {
 // with indent, as Enterprise gives it, and whether any needed the Enterprise
 // data file.
 func EnterpriseValues(results *dd.ResultsHash, indent string) (string, bool) {
-	shown, missing, err := Enterprise(results)
-	if err != nil {
-		log.Fatalln(err)
-	}
+	shown, missing := Enterprise(results)
 	output := ""
 	for _, property := range shown {
 		output += fmt.Sprintf("%s%s: %s\n", indent, property.Name, property.Value)
