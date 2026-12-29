@@ -28,6 +28,7 @@ package main
 */
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -345,5 +346,15 @@ func TestHandlerShowsEnterprise(t *testing.T) {
 	}
 	if err := examples.CheckEnterprise(rr.Body.String()); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestFailAnswers500 checks the answer when the device can't be detected.
+func TestFailAnswers500(t *testing.T) {
+	rr := httptest.NewRecorder()
+	fail(rr, errors.New("a made-up error"))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("ERROR: Expected status code %v but got %v",
+			http.StatusInternalServerError, rr.Code)
 	}
 }

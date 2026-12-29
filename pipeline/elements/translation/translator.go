@@ -164,11 +164,7 @@ func candidatesFromEvidence(fd core.FlowData, fixedLanguage string) []string {
 		return []string{normalizeLang(fixedLanguage)}
 	}
 	var out []string
-	for _, key := range []string{
-		EvidenceTranslation,
-		EvidenceQueryAcceptLanguage,
-		EvidenceAcceptLanguage,
-	} {
+	for _, key := range languageEvidence {
 		v, ok := fd.Evidence().Get(key)
 		if !ok {
 			continue
