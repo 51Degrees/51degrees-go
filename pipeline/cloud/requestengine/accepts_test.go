@@ -52,15 +52,18 @@ func TestAcceptsOnlyTheCloudsEvidenceKeys(t *testing.T) {
 	}
 
 	// The test server's evidencekeys list is header.user-agent and
-	// query.user-agent.
+	// query.user-agent. The engine accepts the sealed Human Confidence result
+	// and its page id itself.
 	for key, want := range map[string]bool{
-		"header.user-agent":    true,
-		"Query.User-Agent":     true,
-		"header.if-none-match": false,
-		"header.x-test":        false,
-		"cookie.51d_test":      false,
-		"query.extra":          false,
-		"server.http-request":  false,
+		"header.user-agent":         true,
+		"Query.User-Agent":          true,
+		"query.humanconfidence":     true,
+		"Query.HumanConfidencePage": true,
+		"header.if-none-match":      false,
+		"header.x-test":             false,
+		"cookie.51d_test":           false,
+		"query.extra":               false,
+		"server.http-request":       false,
 	} {
 		if got := e.EvidenceKeyFilter().Include(key); got != want {
 			t.Errorf("the engine accepts %s = %v, want %v", key, got, want)

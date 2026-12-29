@@ -448,7 +448,7 @@ func TestOnlySafeAddressesAreFetched(t *testing.T) {
 // A Signature-Agent member of type directory is a bare HTTPS origin, which
 // resolves to the well known path.
 func TestASignatureAgentResolvesToTheWellKnownPath(t *testing.T) {
-	agents, ok := parseSignatureAgents(`agent1="https://Signer.Example.com:443"`, true)
+	agents, ok := parseSignatureAgents(`agent1="https://Signer.Example.com:443"`, true, parseDictionary)
 	if !ok || agents[0].keyURL != "https://signer.example.com"+DirectoryPath {
 		t.Errorf("the member resolves to %+v", agents)
 	}
@@ -456,11 +456,11 @@ func TestASignatureAgentResolvesToTheWellKnownPath(t *testing.T) {
 		`a="https://signer.example/?"`, `a="https://signer.example/#"`,
 		`a="https://user@signer.example"`, `a="http://signer.example"`,
 		`a="https://signer.example";type=other`, `a=("https://signer.example")`} {
-		if _, ok := parseSignatureAgents(header, true); ok {
+		if _, ok := parseSignatureAgents(header, true, parseDictionary); ok {
 			t.Errorf("%s was read", header)
 		}
 	}
-	if _, ok := parseSignatureAgents(`"https://signer.example"`, false); ok {
+	if _, ok := parseSignatureAgents(`"https://signer.example"`, false, parseDictionary); ok {
 		t.Error("the older bare string form was read where it is not allowed")
 	}
 }
@@ -511,7 +511,7 @@ func TestAnRSAPSSSignatureIsVerified(t *testing.T) {
 // Evidence is trusted, and then wholly from the query keys.
 func TestForwardedEvidenceIsReadOnlyWhereTrusted(t *testing.T) {
 	evidence := newSigner().signRequest().evidence("query")
-	wantOutcome(t, withTestKey(t).process(t, evidence), StatusAbsent, ReasonNoSignature)
+	wantOutcome(t, withTestKey(t).process(t, evidence), StatusUnverified, ReasonForwardedNotTrusted)
 	h := newHarness(t, newFakeTransport().with(testDirectoryURL,
 		directoryResponse(testDirectory(""))), func(b *Builder) *Builder {
 		return b.SetTrustForwardedEvidence(true)
@@ -520,9 +520,9 @@ func TestForwardedEvidenceIsReadOnlyWhereTrusted(t *testing.T) {
 	mixed := merged(evidence, map[string]any{"header.host": "example.com"})
 	delete(mixed, "query.host")
 	wantOutcome(t, h.process(t, mixed), StatusUnverified, ReasonComponentUnavailable)
-	if !h.element.EvidenceKeyFilter().Include("query.signature") ||
-		withTestKey(t).element.EvidenceKeyFilter().Include("query.signature") {
-		t.Error("query.signature is accepted other than only where forwarded Evidence is trusted")
+	if !h.element.EvidenceKeyFilter().Include("query.host") ||
+		withTestKey(t).element.EvidenceKeyFilter().Include("query.host") {
+		t.Error("query.host is accepted other than only where forwarded Evidence is trusted")
 	}
 }
 
@@ -1209,13 +1209,18 @@ func TestADerivedComponentWithSfBsOrTrIsUnavailable(t *testing.T) {
 func TestOnlySpaceAndTabAreTrimmedInTheSignatureBase(t *testing.T) {
 	h := withTestKey(t)
 	for _, key := range []string{"header.protocol", "header.host"} {
+		// A protocol that is neither scheme leaves the scheme not known.
+		status, reason := StatusInvalid, ReasonSignatureMismatch
+		if key == "header.protocol" {
+			status, reason = StatusUnverified, ReasonComponentUnavailable
+		}
 		for _, c := range []struct {
 			around, status, reason string
 		}{
 			{" \t", StatusVerified, ReasonVerified},
-			{"\v", StatusInvalid, ReasonSignatureMismatch},
-			{"\f", StatusInvalid, ReasonSignatureMismatch},
-			{"\r\n", StatusInvalid, ReasonSignatureMismatch},
+			{"\v", status, reason},
+			{"\f", status, reason},
+			{"\r\n", status, reason},
 		} {
 			t.Run(fmt.Sprintf("%s %q", key, c.around), func(t *testing.T) {
 				s := newSigner()

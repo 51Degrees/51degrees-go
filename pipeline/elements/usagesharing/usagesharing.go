@@ -228,23 +228,28 @@ func (e *Element) sample() bool {
 }
 
 // shareableEvidence returns the values the element finds that isSharedFor
-// lets through, keyed by their Evidence key. It finds every Evidence value and,
-// when the Evidence holds the web request as core.EvidenceHTTPRequest, the
-// request's parts too. A key found in both keeps the Evidence value, and the
-// request itself is never shared.
+// lets through, as core.PassedOnValue gives them, keyed by their Evidence key.
+// It finds every Evidence value and, when the Evidence holds the web request
+// as core.EvidenceHTTPRequest, the request's parts too. A key found in both
+// keeps the Evidence value, and the request itself is never shared.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/usage-sharing-element.md#accepted-evidence
 func (e *Element) shareableEvidence(fd core.FlowData) map[string]string {
 	out := map[string]string{}
+	share := func(key, val string) {
+		if val, ok := core.PassedOnValue(key, val); ok {
+			out[key] = val
+		}
+	}
 	all := fd.Evidence().AsMap()
 	for key, val := range all {
 		if key != core.EvidenceHTTPRequest && e.isSharedFor(fd, key) {
-			out[key] = fmt.Sprintf("%v", val)
+			share(key, fmt.Sprintf("%v", val))
 		}
 	}
 	if w, ok := all[core.EvidenceHTTPRequest].(core.WebRequest); ok {
 		for key, val := range requestEvidence(w) {
 			if _, found := all[key]; !found && e.isSharedFor(fd, key) {
-				out[key] = val
+				share(key, val)
 			}
 		}
 	}

@@ -47,7 +47,7 @@ func TestEveryOptionCanBeSetFromAConfiguration(t *testing.T) {
 			"Registry": "https://registry.example/cards.txt",
 			"TrustForwardedEvidence": "true", "AllowLegacySignatureAgent": false,
 			"AllowInlineDirectory": true, "MaxResponseBytes": "1024",
-			"ReachabilityCheckUrl": ""}}]}}`)); err != nil {
+			"FixedScheme": "https", "ReachabilityCheckUrl": ""}}]}}`)); err != nil {
 		t.Fatal(err)
 	}
 	p, err := registry.BuildFromConfiguration(options, logTo(&strings.Builder{}))
@@ -69,7 +69,7 @@ func TestEveryOptionCanBeSetFromAConfiguration(t *testing.T) {
 		s.fetchTimeout != want.fetchTimeout || s.clockSkew != want.clockSkew ||
 		s.maxLifetime != want.maxLifetime || !s.trustForwardedEvidence ||
 		s.allowLegacySignatureAgent || !s.allowInlineDirectory ||
-		s.maxResponseBytes != want.maxResponseBytes ||
+		s.maxResponseBytes != want.maxResponseBytes || s.fixedScheme != "https" ||
 		len(s.registries) != 1 || s.registries[0] != "https://registry.example/cards.txt" {
 		t.Errorf("the settings are %+v", s)
 	}

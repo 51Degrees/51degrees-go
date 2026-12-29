@@ -662,15 +662,17 @@ func TestTheEngineMustFollowTheCloudRequestEngine(t *testing.T) {
 	}
 }
 
-// The engine names the Evidence it reads, the sealed result and the page
-// id, so the web integration passes them on, and a cache key or an ETag made
-// from the Pipeline's filter changes with them.
-func TestTheEngineNamesTheEvidenceItReads(t *testing.T) {
+// The engine accepts no Evidence, as no Cloud Aspect Engine does. The Cloud
+// Request Engine accepts the sealed result and the page id.
+func TestTheEngineAcceptsNoEvidence(t *testing.T) {
 	filter := humanconfidence.New(nil).EvidenceKeyFilter()
 	for _, key := range []string{"query.humanconfidence", "query.humanconfidencepage"} {
-		if !filter.Include(key) {
-			t.Errorf("the filter leaves out %s", key)
+		if filter.Include(key) {
+			t.Errorf("the engine accepts %s", key)
 		}
+	}
+	if keys := filter.(interface{ Keys() []string }).Keys(); len(keys) != 0 {
+		t.Errorf("the engine lists the keys %v, want none", keys)
 	}
 }
 

@@ -26,6 +26,8 @@ package agentsignature
 // never reads as an answer.
 const (
 	noValueAbsent    = "No signature headers were present in the request"
+	noValueForwarded = "The signature was not in the request headers, so " +
+		"this element did not check it."
 	noValueNotSent   = "The signature did not carry this information"
 	noValueMalformed = "The signature headers could not be read"
 	noValueWrongTag  = "No signature in the request was made for automated " +

@@ -149,7 +149,8 @@ func TestADefaultOrEmptyPortIsRemovedFromTheAuthority(t *testing.T) {
 		{"example.com:80", "http", "example.com"},
 		{"example.com:8443", "https", "example.com:8443"},
 		{"example.com:80", "https", "example.com:80"},
-		{"[2001:db8::1]:443", "", "[2001:db8::1]"},
+		{"[2001:db8::1]:443", "https", "[2001:db8::1]"},
+		{"[2001:db8::1]:8443", "", "[2001:db8::1]:8443"},
 		{"[2001:db8::1]", "", "[2001:db8::1]"},
 		{"example.com:", "https", "example.com"},
 		{"example.com:", "http", "example.com"},
@@ -163,8 +164,12 @@ func TestADefaultOrEmptyPortIsRemovedFromTheAuthority(t *testing.T) {
 			t.Errorf("%s over %s is %s, want %s", c[0], c[1], got, c[2])
 		}
 	}
-	if _, ok := buildAuthority("", ""); ok {
-		t.Error("an empty host gives an authority")
+	for host, why := range map[string]string{"": "an empty host",
+		"example.com:80":    "port 80 with no scheme known",
+		"[2001:db8::1]:443": "port 443 with no scheme known"} {
+		if _, ok := buildAuthority(host, ""); ok {
+			t.Errorf("%s gives an authority", why)
+		}
 	}
 }
 

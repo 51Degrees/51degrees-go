@@ -71,6 +71,7 @@ type settings struct {
 	registries                []string
 	clientGrace               time.Duration
 	trustForwardedEvidence    bool
+	fixedScheme               string
 	reachabilityCheckURL      string
 	allowLegacySignatureAgent bool
 	allowInlineDirectory      bool
@@ -79,6 +80,7 @@ type settings struct {
 	newTimer                  timerFunc
 	// withTimeout gives the time limit of a fetch of a registry or a card.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	parse       dictionaryParser
 	// lookup, dial and rootCAs replace the resolver, the connection and the
 	// trusted roots of the Element's own client, for the tests.
 	lookup  lookupFunc
@@ -223,12 +225,26 @@ func (b *Builder) SetRegistry(registryURL string) *Builder {
 }
 
 // SetTrustForwardedEvidence sets whether a signature forwarded under the
-// query. prefix is checked. Turn it on only in a service that receives
-// forwarded Evidence and that no browser can reach, because with it on a
-// visitor could put a captured signature in a query string and have it
-// reported as Verified.
+// query. prefix is checked, and whether the scheme a gateway gives in Forwarded,
+// X-Origin-Proto, or X-Forwarded-Proto counts. Turn it on only in a service of
+// your own that only your own servers can call. A public site behind a gateway
+// uses SetFixedScheme instead.
 func (b *Builder) SetTrustForwardedEvidence(trust bool) *Builder {
 	b.settings.trustForwardedEvidence = trust
+	return b
+}
+
+// SetFixedScheme sets the scheme of every request to the site, exactly http or
+// https. With none set, which is the default, the scheme comes from the Evidence
+// of each request. Set it to https for a site whose gateway takes HTTPS and calls
+// it over HTTP.
+func (b *Builder) SetFixedScheme(scheme string) *Builder {
+	if scheme != schemeHTTP && scheme != schemeHTTPS {
+		b.errs = append(b.errs, errors.New("the fixed scheme must be 'http' or "+
+			"'https', in lower case, or left out"))
+		return b
+	}
+	b.settings.fixedScheme = scheme
 	return b
 }
 
@@ -399,6 +415,9 @@ func NewFromConfiguration(params map[string]any, logger *slog.Logger) (core.Flow
 		case name == "reachabilitycheckurl":
 			v, _ := core.StringParam(single, key)
 			b.SetReachabilityCheckURL(v)
+		case name == "fixedscheme":
+			v, _ := core.StringParam(single, key)
+			b.SetFixedScheme(v)
 		case name == "httpclient":
 			return nil, fmt.Errorf("'%s' can only be set in code, with SetHTTPClient", key)
 		default:
