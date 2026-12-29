@@ -60,7 +60,7 @@ func TestATypeThatIsNotANameIsMalformed(t *testing.T) {
 func wantRead(t *testing.T, address string, want bool) {
 	t.Helper()
 	for _, agentType := range []string{AgentTypeDirectory, AgentTypeJWKSURI, AgentTypeCIMD} {
-		_, ok := parseSignatureAgents(`a="`+address+`";type=`+agentType, true)
+		_, ok := parseSignatureAgents(`a="`+address+`";type=`+agentType, true, parseDictionary)
 		if ok != want {
 			t.Errorf("%s of type %s is read %v, want %v", address, agentType, ok, want)
 		}
@@ -123,7 +123,7 @@ func TestAnAgentAddressHoldsOnlyURICharacters(t *testing.T) {
 	} {
 		header := `a="https://signer.example` + rest + `";type=`
 		for _, agentType := range []string{AgentTypeJWKSURI, AgentTypeCIMD} {
-			if _, ok := parseSignatureAgents(header+agentType, true); ok != want {
+			if _, ok := parseSignatureAgents(header+agentType, true, parseDictionary); ok != want {
 				t.Errorf("%s%s is read %v, want %v", header, agentType, ok, want)
 			}
 		}
@@ -144,7 +144,7 @@ func TestAnAgentPortIsHeldToItsRange(t *testing.T) {
 func TestAnAgentPortIsReadAsANumber(t *testing.T) {
 	for port, want := range map[string]string{"": "", ":": "", ":443": "", ":0443": "",
 		":8443": ":8443", ":08443": ":8443", ":80": ":80"} {
-		agents, ok := parseSignatureAgents(`a="https://signer.example`+port+`"`, true)
+		agents, ok := parseSignatureAgents(`a="https://signer.example`+port+`"`, true, parseDictionary)
 		if !ok || agents[0].keyURL != "https://signer.example"+want+DirectoryPath {
 			t.Errorf("the port %q resolves to %+v", port, agents)
 		}
@@ -161,7 +161,7 @@ func TestADataURIStatesTheDirectoryMediaType(t *testing.T) {
 		" ;charset=utf-8,a": false, "-x,a": false,
 	} {
 		header := `a="data:` + DirectoryMediaType + after + `"`
-		if _, ok := parseSignatureAgents(header, true); ok != want {
+		if _, ok := parseSignatureAgents(header, true, parseDictionary); ok != want {
 			t.Errorf("%s is read %v, want %v", header, ok, want)
 		}
 	}

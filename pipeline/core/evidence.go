@@ -111,6 +111,14 @@ const (
 	EvidenceRequestQuery  = PrefixServer + ".request-query"
 )
 
+// EvidenceRequestScheme is the Evidence key of the scheme of the connection the
+// request came over, http or https in lowercase. It never comes from a header
+// or from the request target. The value is empty where the server cannot tell,
+// and the key is missing where there was no connection. The web integration
+// adds it when an element in the Pipeline accepts it.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/web-integration.md#populating-evidence
+const EvidenceRequestScheme = PrefixServer + ".request-scheme"
+
 // neverPassedOn lists the Evidence keys that IsNeverPassedOn gives.
 var neverPassedOn = map[string]bool{
 	PrefixQuery + ".signature":       true,

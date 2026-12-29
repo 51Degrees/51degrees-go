@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,47 @@ var querySource = &source{
 	path:      "query.request-path",
 	query:     "query.request-query",
 }
+
+// acceptedEvidence is the filter of the Element. It lists the eight keys of
+// headerSource. It accepts more that it does not list, because a caller learns
+// from the list what to send:
+//   - Under the query prefix, the same eight names where forwarded Evidence is
+//     trusted, and otherwise only the two that say a signature was passed on.
+//   - Without a fixed scheme, the scheme of the connection and the three headers a
+//     gateway gives a scheme in. The Vary header names the three where they count.
+//
+// No other query string parameter is accepted, so an ordinary one never takes
+// part in a cache key or the ETag.
+type acceptedEvidence struct {
+	*core.WhitelistFilter
+	unlisted *core.WhitelistFilter
+	vary     []string
+}
+
+func newAcceptedEvidence(s settings) *acceptedEvidence {
+	unlisted := []string{querySource.signature, querySource.input}
+	if s.trustForwardedEvidence {
+		unlisted = querySource.keys()
+	}
+	f := &acceptedEvidence{WhitelistFilter: core.NewWhitelistFilter(headerSource.keys()...)}
+	if s.fixedScheme == "" {
+		unlisted = append(append(unlisted, core.EvidenceRequestScheme), gatewayKeys...)
+		if s.trustForwardedEvidence {
+			f.vary = gatewayKeys
+		}
+	}
+	f.unlisted = core.NewWhitelistFilter(unlisted...)
+	return f
+}
+
+// Include reports whether the Element accepts key.
+func (f *acceptedEvidence) Include(key string) bool {
+	return f.WhitelistFilter.Include(key) || f.unlisted.Include(key)
+}
+
+// UnlistedVaryKeys gives the headers that count for the scheme and are not
+// listed.
+func (f *acceptedEvidence) UnlistedVaryKeys() []string { return slices.Clone(f.vary) }
 
 // coveredHeaderNames are the headers a signature may cover that the Element
 // reads, being those of its accepted Evidence. A header outside the accepted
@@ -157,12 +199,11 @@ func newElement(s settings, logger *slog.Logger) *Element {
 	if s.newTimer == nil {
 		s.newTimer = systemTimer
 	}
-	filterKeys := headerSource.keys()
-	if s.trustForwardedEvidence {
-		filterKeys = append(filterKeys, querySource.keys()...)
+	if s.parse == nil {
+		s.parse = parseDictionary
 	}
 	e := &Element{
-		BaseElement: core.NewBaseElement(DataKey, core.NewWhitelistFilter(filterKeys...), logger),
+		BaseElement: core.NewBaseElement(DataKey, newAcceptedEvidence(s), logger),
 		settings:    s,
 		closed:      make(chan struct{}),
 	}
@@ -393,7 +434,11 @@ func (e *Element) Process(fd core.FlowData) error {
 	// Nearly every request has no signature at all, so that case is answered
 	// before anything is parsed, from values that never change.
 	if !hasSignature && !hasInput {
-		applyAbsent(data)
+		if wasPassedOn(evidence) {
+			forwardedNotTrusted.apply(data)
+		} else {
+			absent.apply(data)
+		}
 		return nil
 	}
 	result, webBotAuth := e.evaluate(fd, evidence, src, signature, hasSignature, input, hasInput)
@@ -439,6 +484,19 @@ func (e *Element) findSource(evidence core.Evidence) *source {
 	return headerSource
 }
 
+// wasPassedOn reports whether another server passed on a Web Bot Auth signature
+// that this Element does not check. It is asked only where no signature was found
+// to check. The text is looked for and nothing is parsed. The input is looked at
+// first, as almost no request has it.
+func wasPassedOn(evidence core.Evidence) bool {
+	input, ok := signatureText(evidence, querySource.input)
+	if !ok || !strings.Contains(input, TagWebBotAuth) {
+		return false
+	}
+	_, ok = signatureText(evidence, querySource.signature)
+	return ok
+}
+
 // signatureText gives the value of a signature header as text, and false
 // where it is absent. A value of nothing but spaces and tabs is absent too,
 // because a structured field with no members is not sent at all.
@@ -474,11 +532,14 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 	if !hasSignature || !hasInput {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
-	input, ok := parseDictionary(inputHeader)
+	// The signatures of the request share what is read from its headers.
+	resolver := &evidenceResolver{evidence: evidence, src: src, settings: &e.settings,
+		dictionaries: map[string]*sfDictionary{}, trimmed: map[string]string{}}
+	input, ok := resolver.dictionary(EvidenceSignatureInputName, inputHeader)
 	if !ok {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
-	signature, ok := parseDictionary(signatureHeader)
+	signature, ok := resolver.dictionary(EvidenceSignatureName, signatureHeader)
 	if !ok {
 		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
 	}
@@ -489,7 +550,8 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 	}
 	var agents []signatureAgent
 	if header, ok := signatureText(evidence, src.agent); ok {
-		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent); !ok {
+		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent,
+			func(text string) (*sfDictionary, bool) { return resolver.dictionary(EvidenceSignatureAgentName, text) }); !ok {
 			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
 		}
 		if len(agents) > 0 {
@@ -516,7 +578,7 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 		}
 		checked++
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
-		result := e.evaluateCandidate(fd, evidence, src, &candidates[i], agents, attempt, waitEnd)
+		result := e.evaluateCandidate(fd, resolver, &candidates[i], agents, attempt, waitEnd)
 		if result.status == StatusVerified {
 			return e.withRegistryCard(result, waitEnd), webBotAuth
 		}
@@ -533,7 +595,7 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 // evaluateCandidate takes one signature through the checks, from its
 // parameters to the check against the key the agent publishes.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L337-L438
-func (e *Element) evaluateCandidate(fd core.FlowData, evidence core.Evidence, src *source,
+func (e *Element) evaluateCandidate(fd core.FlowData, resolver *evidenceResolver,
 	c *signatureCandidate, agents []signatureAgent, o *outcome, waitEnd time.Time) *outcome {
 	o.keyID, o.nonce, o.algorithm = c.keyID, c.nonce, c.algorithm
 	// A list of covered components that names one identifier twice breaks
@@ -583,8 +645,7 @@ func (e *Element) evaluateCandidate(fd core.FlowData, evidence core.Evidence, sr
 	if !coversTheRequest(c) {
 		return o.fail(StatusInvalid, ReasonUnboundSignature, noValueUnbound)
 	}
-	base, built := buildSignatureBase(c.covered, c.params, evidenceResolver{evidence: evidence, src: src,
-		dictionaries: map[string]*sfDictionary{}})
+	base, built := buildSignatureBase(c.covered, c.params, resolver)
 	switch built {
 	case baseUnavailable:
 		return o.fail(StatusUnverified, ReasonComponentUnavailable, noValueNotSent)
@@ -861,14 +922,36 @@ func fromUnixSeconds(seconds int64) (time.Time, bool) {
 type evidenceResolver struct {
 	evidence core.Evidence
 	src      *source
-	// dictionaries holds each header read as a dictionary, so a header
-	// several components name members of is parsed once.
+	settings *settings
+	// scheme is settled once, for "@scheme", the default port of "@authority",
+	// and the start of "@target-uri". It is empty where it is not known.
+	scheme        string
+	schemeSettled bool
+	// dictionaries holds what each header, by its name in lowercase, was read
+	// as, nil where it is no dictionary, so a header is read once however many
+	// signatures and components need it.
 	dictionaries map[string]*sfDictionary
+	// trimmed holds each header, by its name in lowercase, without the space
+	// around it, and authority the request's "@authority", empty where there is
+	// none. Each is worked out once.
+	trimmed          map[string]string
+	authority        string
+	authoritySettled bool
 }
 
-func (r evidenceResolver) get(key string) (string, bool) { return evidenceText(r.evidence, key) }
+// dictionary reads the header with the name, which holds text, as a dictionary.
+func (r *evidenceResolver) dictionary(name, text string) (*sfDictionary, bool) {
+	d, found := r.dictionaries[name]
+	if !found {
+		d, _ = r.settings.parse(text)
+		r.dictionaries[name] = d
+	}
+	return d, d != nil
+}
 
-func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) {
+func (r *evidenceResolver) get(key string) (string, bool) { return evidenceText(r.evidence, key) }
+
+func (r *evidenceResolver) resolve(name string, component sfItem) (string, bool) {
 	if name == "" {
 		return "", false
 	}
@@ -904,12 +987,9 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 	if label, ok := stringParameter(component.parameters, "key"); ok {
 		// RFC 9421 section 2.1.2 puts the strict serialization of the member
 		// value on the line, not the text the sender wrote.
-		d, ok := r.dictionaries[strings.ToLower(name)]
+		d, ok := r.dictionary(strings.ToLower(name), header)
 		if !ok {
-			if d, ok = parseDictionary(header); !ok {
-				return "", false
-			}
-			r.dictionaries[strings.ToLower(name)] = d
+			return "", false
 		}
 		m := d.get(label)
 		if m == nil {
@@ -917,7 +997,26 @@ func (r evidenceResolver) resolve(name string, component sfItem) (string, bool) 
 		}
 		return serializeMember(m), true
 	}
-	return trimFieldSpace(header), true
+	name = strings.ToLower(name)
+	value, found := r.trimmed[name]
+	if !found {
+		value = trimFieldSpace(header)
+		r.trimmed[name] = value
+	}
+	return value, true
+}
+
+// requestAuthority gives the authority of the request the signature describes.
+func (r *evidenceResolver) requestAuthority() (string, bool) {
+	if !r.authoritySettled {
+		r.authoritySettled = true
+		if host, ok := r.get(r.src.host); ok {
+			if authority, ok := buildAuthority(host, r.requestScheme()); ok {
+				r.authority = authority
+			}
+		}
+	}
+	return r.authority, r.authority != ""
 }
 
 // isCoveredHeader reports whether the Element reads a covered header.
@@ -930,22 +1029,27 @@ func isCoveredHeader(name string) bool {
 	return false
 }
 
-func (r evidenceResolver) scheme() (string, bool) {
-	protocol, ok := r.get(r.src.protocol)
-	return lowerASCII(trimFieldSpace(protocol)), ok
+// requestScheme gives the scheme of the request the signature describes, or the
+// empty string where it is not known.
+func (r *evidenceResolver) requestScheme() string {
+	if !r.schemeSettled {
+		r.schemeSettled = true
+		if r.src == querySource {
+			r.scheme = givenScheme(r.evidence, r.src.protocol)
+		} else {
+			r.scheme = requestScheme(r.evidence, r.settings.fixedScheme, r.settings.trustForwardedEvidence)
+		}
+	}
+	return r.scheme
 }
 
-func (r evidenceResolver) derived(name string) (string, bool) {
+func (r *evidenceResolver) derived(name string) (string, bool) {
 	switch name {
 	case "@authority":
-		host, ok := r.get(r.src.host)
-		if !ok {
-			return "", false
-		}
-		scheme, _ := r.scheme()
-		return buildAuthority(host, scheme)
+		return r.requestAuthority()
 	case "@scheme":
-		return r.scheme()
+		scheme := r.requestScheme()
+		return scheme, scheme != ""
 	case "@method":
 		// RFC 9421 section 2.2.1 takes the method as the request carried
 		// it, with no change to its case.
@@ -975,16 +1079,12 @@ func (r evidenceResolver) derived(name string) (string, bool) {
 // the query without its '?', so a request with no query and one with an
 // empty query look the same, and the common case, no query at all, is what
 // is built.
-func (r evidenceResolver) targetURI() (string, bool) {
-	scheme, okScheme := r.scheme()
-	host, okHost := r.get(r.src.host)
+func (r *evidenceResolver) targetURI() (string, bool) {
+	scheme := r.requestScheme()
+	authority, okAuthority := r.requestAuthority()
 	path, okPath := r.get(r.src.path)
 	query, okQuery := r.get(r.src.query)
-	if !okScheme || !okHost || !okPath || !okQuery {
-		return "", false
-	}
-	authority, ok := buildAuthority(host, scheme)
-	if !ok {
+	if scheme == "" || !okAuthority || !okPath || !okQuery {
 		return "", false
 	}
 	if path == "" {
@@ -1067,27 +1167,37 @@ func (o *outcome) apply(d core.ElementData) {
 	d.Set(PropertyCardURL, card(o.cardURL))
 }
 
-// The values a request with no signature headers gets, which never change.
+// noDetail is the values of a request whose signature was not looked at, which
+// never change.
+type noDetail struct {
+	status, reason, text engines.AspectPropertyValue[string]
+	time                 engines.AspectPropertyValue[time.Time]
+}
+
+func newNoDetail(status, reason, missing string) *noDetail {
+	return &noDetail{engines.NewAspectPropertyValue(status), engines.NewAspectPropertyValue(reason),
+		engines.NoValue[string](missing), engines.NoValue[time.Time](missing)}
+}
+
 var (
-	statusAbsent      = engines.NewAspectPropertyValue(StatusAbsent)
-	reasonNoSignature = engines.NewAspectPropertyValue(ReasonNoSignature)
-	absentText        = engines.NoValue[string](noValueAbsent)
-	absentTime        = engines.NoValue[time.Time](noValueAbsent)
-	purposeNotRead    = engines.NoValue[string](noValuePurposeNotRead)
-	purposeNotStated  = engines.NoValue[string](noValuePurposeNotStated)
-	noCard            = engines.NoValue[string](noValueNoCard)
+	absent              = newNoDetail(StatusAbsent, ReasonNoSignature, noValueAbsent)
+	forwardedNotTrusted = newNoDetail(StatusUnverified, ReasonForwardedNotTrusted, noValueForwarded)
+
+	purposeNotRead   = engines.NoValue[string](noValuePurposeNotRead)
+	purposeNotStated = engines.NoValue[string](noValuePurposeNotStated)
+	noCard           = engines.NoValue[string](noValueNoCard)
 )
 
-// applyAbsent writes the values of a request with no signature headers.
-func applyAbsent(d core.ElementData) {
-	d.Set(PropertyStatus, statusAbsent)
-	d.Set(PropertyReason, reasonNoSignature)
-	d.Set(PropertyAgent, absentText)
-	d.Set(PropertyKeyID, absentText)
-	d.Set(PropertyAlgorithm, absentText)
-	d.Set(PropertyCreated, absentTime)
-	d.Set(PropertyExpires, absentTime)
-	d.Set(PropertyNonce, absentText)
+// apply writes the values into the Element Data.
+func (v *noDetail) apply(d core.ElementData) {
+	d.Set(PropertyStatus, v.status)
+	d.Set(PropertyReason, v.reason)
+	d.Set(PropertyAgent, v.text)
+	d.Set(PropertyKeyID, v.text)
+	d.Set(PropertyAlgorithm, v.text)
+	d.Set(PropertyCreated, v.time)
+	d.Set(PropertyExpires, v.time)
+	d.Set(PropertyNonce, v.text)
 	d.Set(PropertyPurpose, purposeNotRead)
 	d.Set(PropertyName, noCard)
 	d.Set(PropertyProductToken, noCard)

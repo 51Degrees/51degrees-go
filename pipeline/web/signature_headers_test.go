@@ -116,11 +116,13 @@ type everyKeyFilter struct{}
 
 func (everyKeyFilter) Include(string) bool { return true }
 
-// Every line of a signature header is in its Evidence, in the order sent and
+// Every line of a signature header, and of a header a gateway gives the scheme
+// in, is in its Evidence, in the order sent and
 // joined with a comma and a space, as RFC 9110 section 5.2 combines them. An
 // empty line keeps its comma.
 func TestEveryLineOfASignatureHeaderIsJoined(t *testing.T) {
-	for _, name := range []string{"Signature", "Signature-Input", "Signature-Agent", "signature"} {
+	for _, name := range []string{"Signature", "Signature-Input", "Signature-Agent", "signature",
+		"Forwarded", "X-Origin-Proto", "X-Forwarded-Proto"} {
 		for _, c := range []struct {
 			name  string
 			lines []string
@@ -319,6 +321,7 @@ func TestAnOrdinaryRequestHasItsEvidenceAsSent(t *testing.T) {
 			requestMethodKey:          "GET",
 			requestPathKey:            "/a",
 			requestQueryKey:           "u=http://target.example/",
+			"server.request-scheme":   "http",
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("Host %q: the Evidence is %v, want %v", host, got, want)

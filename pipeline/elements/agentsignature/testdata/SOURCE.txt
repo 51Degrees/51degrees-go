@@ -19,3 +19,6 @@ and packages/jsonwebkey-thumbprint/test/fixtures/vectors.json), under the
 Apache License 2.0. The first records a key directory response signed with
 the Ed25519 test key over the request's authority and the response's
 Content-Digest, with the signature base that signature was made over.
+
+scheme_cases.tsv holds the scheme cases of the Agent Signature Element's
+specification page, one to a line, with a tab between two values.
