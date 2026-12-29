@@ -136,6 +136,9 @@ func TestAShownAddress(t *testing.T) {
 		"name:word@registry.test/list":                     "...",
 		"a@b://registry.test/list":                         "...",
 		"registry.test/list?k=v":                           "registry.test/list",
+		"registry.test/list?k=v&back=https://a@b.test":     "...",
+		"a:b@c://registry.test/list":                       "...",
+		"ftp://name:12/3@registry.test/list":               "ftp://...",
 		"//name:word@registry.test/list":                   "...",
 		"":                                                 "",
 	} {

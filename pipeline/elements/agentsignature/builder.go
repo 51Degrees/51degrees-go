@@ -337,8 +337,9 @@ func shownAddress(address string) string {
 		return u.Scheme + "://" + u.Host + u.EscapedPath()
 	}
 	if strings.Contains(address, "@") {
-		if i := strings.Index(address, "://"); i >= 0 && !strings.Contains(address[:i], "@") {
-			return address[:i] + "://..."
+		scheme, _, _ := strings.Cut(address, "://")
+		if u, err := url.Parse(scheme + "://host"); err == nil && strings.EqualFold(u.Scheme, scheme) {
+			return scheme + "://..."
 		}
 		return "..."
 	}
