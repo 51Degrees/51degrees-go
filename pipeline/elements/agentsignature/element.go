@@ -136,14 +136,8 @@ func (f *acceptedEvidence) UnlistedVaryKeys() []string { return slices.Clone(f.v
 var coveredHeaderNames = []string{EvidenceSignatureName,
 	EvidenceSignatureInputName, EvidenceSignatureAgentName, "host", "protocol"}
 
-// Element is the Agent Signature Element. Build one with NewBuilder.
-//
-// A request that carries a Web Bot Auth signature, being a tagged Inner List
-// in Signature-Input with a Byte Sequence of the same label in Signature,
-// verified or not, also has IsCrawler set to true in the device Element
-// Data, so add the Element after Device Detection and outside any parallel
-// group. The Element shares that
-// Element Data, so an Engine with a cache is refused under the device key.
+// Element is the Agent Signature Element. Build one with NewBuilder. It
+// writes only its own Element Data.
 // See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md
 type Element struct {
 	*core.BaseElement
@@ -268,87 +262,6 @@ func newElement(s settings, logger *slog.Logger) *Element {
 	return e
 }
 
-// SharedDataKeys gives the key of the device Element Data, in which the
-// Element sets IsCrawler.
-func (e *Element) SharedDataKeys() []string { return []string{DeviceDataKey} }
-
-// OnPipelineAdded writes one warning where Device Detection comes after the
-// Element in the Pipeline, because Device Detection would then replace the
-// IsCrawler the Element sets. The Pipeline gives its Flow Elements in the
-// order they run, with each parallel group at its place, so the order is read
-// with or without a group. Where the Element and Device Detection share a
-// group, the two write the device Element Data at the same time, and that
-// writes one warning too. The Pipeline is still built.
-// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L312-L319
-func (e *Element) OnPipelineAdded(p core.Pipeline) error {
-	switch placement(p.FlowElements(), e) {
-	case placedAfter:
-		e.Logger().Warn(logDeviceDetectionAfter)
-	case placedBeside:
-		e.Logger().Warn(logDeviceDetectionBeside)
-	}
-	return e.BaseElement.OnPipelineAdded(p)
-}
-
-// Where Device Detection runs, as placement finds it.
-const (
-	placedBefore = iota
-	placedAfter
-	placedBeside
-)
-
-// placement reports whether a Flow Element with the device key comes after e
-// in elements, which run in order, or shares a parallel group with it. A
-// group counts at its place in the order, whatever depth e or Device
-// Detection is at inside it.
-func placement(elements []core.FlowElement, e *Element) int {
-	seen := false
-	for _, element := range elements {
-		if holds(element, e) {
-			if writesDevice(element) {
-				return placedBeside
-			}
-			seen = true
-			continue
-		}
-		if seen && writesDevice(element) {
-			return placedAfter
-		}
-	}
-	return placedBefore
-}
-
-// holds reports whether element is e, or is a group holding e at any depth.
-func holds(element core.FlowElement, e *Element) bool {
-	if element == core.FlowElement(e) {
-		return true
-	}
-	if group, ok := element.(interface{ Children() []core.FlowElement }); ok {
-		for _, child := range group.Children() {
-			if holds(child, e) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// writesDevice reports whether element has the device key, or is a group
-// holding one at any depth.
-func writesDevice(element core.FlowElement) bool {
-	if strings.EqualFold(element.DataKey(), DeviceDataKey) {
-		return true
-	}
-	if group, ok := element.(interface{ Children() []core.FlowElement }); ok {
-		for _, child := range group.Children() {
-			if writesDevice(child) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // Close abandons the fetches still running. The Element does not close an
 // HTTP client the caller supplied.
 func (e *Element) Close() error {
@@ -418,9 +331,8 @@ func withoutPanic(call func()) {
 	call()
 }
 
-// Process adds the Element Data, and sets IsCrawler in the device Element
-// Data where the request carries a Web Bot Auth signature. It never fails,
-// whatever the headers hold.
+// Process adds the Element Data, and changes no other Flow Element's. It
+// never fails, whatever the headers hold.
 func (e *Element) Process(fd core.FlowData) error {
 	evidence := fd.Evidence()
 	src := e.findSource(evidence)
@@ -437,28 +349,8 @@ func (e *Element) Process(fd core.FlowData) error {
 		}
 		return nil
 	}
-	result, webBotAuth := e.evaluate(fd, evidence, src, signature, hasSignature, input, hasInput)
-	result.apply(data)
-	if webBotAuth {
-		setIsCrawler(fd)
-	}
+	e.evaluate(fd, evidence, src, signature, hasSignature, input, hasInput).apply(data)
 	return nil
-}
-
-// crawlerValue is the IsCrawler value the Element sets. Device Detection
-// gives IsCrawler as text, so the Element writes the same type.
-var crawlerValue = engines.NewAspectPropertyValue("true")
-
-// setIsCrawler sets IsCrawler to true in the device Element Data, and
-// changes nothing else there. Where the Pipeline has no Device Detection,
-// there is nothing to set, and that is not an error.
-// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L288-L299
-func setIsCrawler(fd core.FlowData) {
-	device, err := fd.Get(DeviceDataKey)
-	if err != nil || device == nil {
-		return
-	}
-	device.Set(PropertyIsCrawler, crawlerValue)
 }
 
 // findSource gives the source a request's signature arrived under. Evidence
@@ -521,34 +413,33 @@ func evidenceText(evidence core.Evidence, key string) (string, bool) {
 }
 
 // evaluate decides the outcome of a request that carries at least one of the
-// two signature headers, and whether it carries a Web Bot Auth signature.
+// two signature headers.
 func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source, signatureHeader string,
-	hasSignature bool, inputHeader string, hasInput bool) (*outcome, bool) {
+	hasSignature bool, inputHeader string, hasInput bool) *outcome {
 	o := &outcome{missing: noValueNotSent}
 	if !hasSignature || !hasInput {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
 	}
 	// The signatures of the request share what is read from its headers.
 	resolver := &evidenceResolver{evidence: evidence, src: src, settings: &e.settings,
 		dictionaries: map[string]*sfDictionary{}, trimmed: map[string]string{}}
 	input, ok := resolver.dictionary(EvidenceSignatureInputName, inputHeader)
 	if !ok {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
 	}
 	signature, ok := resolver.dictionary(EvidenceSignatureName, signatureHeader)
 	if !ok {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), false
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
 	}
-	webBotAuth := carriesWebBotAuth(input, signature)
 	candidates, ok := buildCandidates(input, signature)
 	if !ok {
-		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
+		return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
 	}
 	var agents []signatureAgent
 	if header, ok := signatureText(evidence, src.agent); ok {
 		if agents, ok = parseSignatureAgents(header, e.settings.allowLegacySignatureAgent,
 			func(text string) (*sfDictionary, bool) { return resolver.dictionary(EvidenceSignatureAgentName, text) }); !ok {
-			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed), webBotAuth
+			return o.fail(StatusInvalid, ReasonMalformed, noValueMalformed)
 		}
 		if len(agents) > 0 {
 			o.agent = agents[0].value
@@ -576,16 +467,16 @@ func (e *Element) evaluate(fd core.FlowData, evidence core.Evidence, src *source
 		attempt := &outcome{missing: noValueNotSent, agent: o.agent}
 		result := e.evaluateCandidate(fd, resolver, &candidates[i], agents, attempt, waitEnd)
 		if result.status == StatusVerified {
-			return e.withRegistryCard(result, waitEnd), webBotAuth
+			return e.withRegistryCard(result, waitEnd)
 		}
 		if first == nil {
 			first = result
 		}
 	}
 	if first != nil {
-		return e.withRegistryCard(first, waitEnd), webBotAuth
+		return e.withRegistryCard(first, waitEnd)
 	}
-	return o.fail(StatusInvalid, ReasonTagMismatch, noValueWrongTag), webBotAuth
+	return o.fail(StatusInvalid, ReasonTagMismatch, noValueWrongTag)
 }
 
 // evaluateCandidate takes one signature through the checks, from its

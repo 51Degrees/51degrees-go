@@ -98,39 +98,6 @@ func candidateOf(member, sig *sfMember) (signatureCandidate, bool) {
 	return c, true
 }
 
-// carriesWebBotAuth reports whether the two headers carry a Web Bot Auth
-// signature, as section 5.2 of draft-ietf-webbotauth-httpsig-protocol-01
-// has it, whether or not the signature can be checked or checks out. That is
-// a Signature-Input member whose value is an Inner List tagged web-bot-auth,
-// with a Signature member of the same label whose value is a Byte Sequence.
-// RFC 9421 section 4.1 puts the tag, as a signature parameter, on the Inner
-// List of covered components, and section 4.2 makes the signature value a
-// Byte Sequence, so a member of any other form in either header is no
-// signature for its label. Section 2.3 makes the tag a String, so a tag
-// written as a Token is not web-bot-auth. One such pair counts whatever other
-// members the two headers hold.
-// See https://github.com/51Degrees/specifications/blob/7597e33/pipeline-specification/pipeline-elements/agent-signature-element.md?plain=1#L229-L286
-// and https://www.rfc-editor.org/rfc/rfc9421#section-2.3
-// and https://www.rfc-editor.org/rfc/rfc9421#section-4.1
-// and https://www.rfc-editor.org/rfc/rfc9421#section-4.2
-func carriesWebBotAuth(input, signature *sfDictionary) bool {
-	for _, label := range input.keys {
-		m := input.get(label)
-		if !m.isList {
-			continue
-		}
-		if tag, _ := parameter(m.parameters, "tag"); tag != TagWebBotAuth {
-			continue
-		}
-		if s := signature.get(label); s != nil && !s.isList {
-			if _, ok := s.item.value.([]byte); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // signatureAgent is one Signature-Agent member.
 type signatureAgent struct {
 	// label is the dictionary key, empty for the older bare string form.
