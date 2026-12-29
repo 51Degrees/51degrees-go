@@ -124,6 +124,27 @@ func TestAConfigurationIsChecked(t *testing.T) {
 	}
 }
 
+// An address is shown without its user information, query, and fragment. One
+// that is no address, and has an '@', is shown with no more than its scheme.
+func TestAShownAddress(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://name:word@registry.test:8443/a%20b?k=v#p": "https://registry.test:8443/a%20b",
+		"https://registry.test/@list?mail=a@b":             "https://registry.test/@list",
+		"https://a@corp.test:wo?rd@registry.test/list":     "https://...",
+		"https://name:wo/rd?s@registry.test/list":          "https://...",
+		"https://name:wo#rd@registry.test/list":            "https://...",
+		"name:word@registry.test/list":                     "...",
+		"a@b://registry.test/list":                         "...",
+		"registry.test/list?k=v":                           "registry.test/list",
+		"//name:word@registry.test/list":                   "...",
+		"":                                                 "",
+	} {
+		if got := shownAddress(address); got != want {
+			t.Errorf("%q is shown as %q, want %q", address, got, want)
+		}
+	}
+}
+
 // A registry the Element would not fetch is left out with a warning.
 func TestAnUnsafeRegistryIsIgnored(t *testing.T) {
 	log := &strings.Builder{}

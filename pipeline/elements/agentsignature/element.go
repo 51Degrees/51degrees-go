@@ -248,6 +248,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		f.firstFailure = func(key string) bool {
 			return e.rememberOnce(&e.cardFailuresLogged, key)
 		}
+		f.readsRegistries = true
 		e.registries.all = append(e.registries.all, &registryCards{url: address, fetcher: &f})
 	}
 	var props []core.PropertyMetadata
