@@ -256,7 +256,7 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 
 // A web request through the Pipeline a server assembles gives the cloud only
 // what the specification lets the request carry.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func TestAWebRequestGivesTheCloudOnlyWhatTheRulesLetThrough(t *testing.T) {
 	cloud := &recordingCloud{}
 	srv := passThroughServer(t, cloud)
@@ -288,7 +288,7 @@ func TestAWebRequestGivesTheCloudOnlyWhatTheRulesLetThrough(t *testing.T) {
 
 // Where a Flow Element accepts the request line, the Evidence holds it and the
 // cloud isn't sent it.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func TestTheRequestLineIsNotSentWhereAnElementAcceptsIt(t *testing.T) {
 	cloud := &recordingCloud{}
 	cloudSrv := httptest.NewServer(cloud.handler(t))

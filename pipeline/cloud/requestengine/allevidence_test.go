@@ -26,7 +26,7 @@ package requestengine
 // web request view and the keys the specification lists as left out, and the
 // keys the cloud service lists still bound the engine's Evidence key filter,
 // which is what a cache key is built from.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 
 import (
 	"net/http/httptest"
