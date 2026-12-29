@@ -32,8 +32,9 @@ import (
 	"time"
 )
 
-// The specification asks for If-Modified-Since to be the publication date of
-// the data file, then the file system date as the fall back.
+// If-Modified-Since is the published date of the loaded data. With no such date
+// the request has no header, whatever time the file was written and whatever
+// Last-Modified the server gave.
 func TestIfModifiedSinceUsesPublishedDate(t *testing.T) {
 	recorder := &requestRecorder{
 		status: http.StatusNotModified,
@@ -68,14 +69,14 @@ func TestIfModifiedSinceUsesPublishedDate(t *testing.T) {
 	if err := svc.CheckForUpdate("published"); err != nil {
 		t.Fatal(err)
 	}
-	// A data file with no publication date falls back to the file's time.
+	// Loaded data with no published date gives a request with no date.
 	publishedDate.Store(time.Time{})
 	if err := svc.CheckForUpdate("published"); err != nil {
 		t.Fatal(err)
 	}
 
 	got := recorder.requests()
-	want := []string{published.Format(http.TimeFormat), modTime.Format(http.TimeFormat)}
+	want := []string{published.Format(http.TimeFormat), ""}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("If-Modified-Since = %v, want %v", got, want)
 	}

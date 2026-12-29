@@ -131,7 +131,8 @@ func WithCustomLogger(logger common_go.LogWriter) EngineOptions {
 }
 
 // WithFileWatch enables or disables file watching in case 3rd party updates the data file
-// engine will automatically reload the data file.  Default is true
+// engine will automatically reload the data file when its published date is later than that of the data loaded,
+// and an older file is loaded by RefreshData or a restart.  Default is true
 func WithFileWatch(enabled bool) EngineOptions {
 	return func(cfg *Engine) error {
 		cfg.SetIsFileWatcherEnabled(enabled)
@@ -169,7 +170,7 @@ func WithUpdateCallback(fn func(common_go.UpdateComplete)) EngineOptions {
 // WithAutoUpdate enables or disables auto update
 // default is true
 // if enabled, engine will automatically pull the data file from the distributor or custom URL
-// if disabled options like WithDataUpdateUrl, WithLicenseKey will be ignored
+// if disabled, the data file URL and the license key are used only by WithUpdateOnStart and CheckForUpdate
 func WithAutoUpdate(enabled bool) EngineOptions {
 	return func(cfg *Engine) error {
 		cfg.SetIsAutoUpdateEnabled(enabled)
