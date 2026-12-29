@@ -773,17 +773,77 @@ func lowerKeys(raw []byte) (map[string]json.RawMessage, bool) {
 var engineFields = map[string]bool{
 	"resource": true, "license": true, "licence": true, "values": true}
 
+// neverSent lists the keys the request leaves out, matched as the whole key
+// or after a ".".
+var neverSent = []string{"header.cookie", "request-query", "request-path"}
+
+// sentIfAccepted lists the keys the request leaves out unless a Flow Element
+// in the Pipeline accepts that exact key, matched in the same way. The cloud
+// service needs them to create a 51Did from a hashed email.
+var sentIfAccepted = []string{"id.email", "id.salt"}
+
+// prefix51D is how the name of a cookie or parameter that 51Degrees sets
+// starts, in lower case.
+const prefix51D = "51d_"
+
+// isNamed reports whether key, in lower case, is one of names, as the whole
+// key or after a ".".
+func isNamed(key string, names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		return key == name || strings.HasSuffix(key, "."+name)
+	})
+}
+
+// isAccepted reports whether a Flow Element in the Pipeline processing fd
+// accepts key, this engine included. A Pipeline with no filter accepts
+// nothing.
+func isAccepted(fd core.FlowData, key string) bool {
+	p := fd.Pipeline()
+	if p == nil {
+		return false
+	}
+	filter := p.EvidenceKeyFilter()
+	return filter != nil && filter.Include(key)
+}
+
+// isSent reports whether the request carries the Evidence key of fd, by the
+// rules the specification gives for the request, compared without regard to
+// case. They leave out the web request, the neverSent keys, the
+// sentIfAccepted keys no Flow Element accepts, the cookies whose names don't
+// start 51D_, and the parameters whose names don't start 51D_ and that no
+// Flow Element accepts. Every other key is sent, whether or not the cloud
+// service lists it. They're the rules usage sharing applies whatever its
+// configuration, apart from the sentIfAccepted keys.
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func isSent(fd core.FlowData, key string) bool {
+	lower := strings.ToLower(key)
+	if lower == core.EvidenceHTTPRequest || isNamed(lower, neverSent) {
+		return false
+	}
+	if isNamed(lower, sentIfAccepted) && !isAccepted(fd, key) {
+		return false
+	}
+	switch prefix, field := core.SplitEvidenceKey(lower); prefix {
+	case core.PrefixCookie:
+		return strings.HasPrefix(field, prefix51D)
+	case core.PrefixQuery:
+		return strings.HasPrefix(field, prefix51D) || isAccepted(fd, key)
+	}
+	return true
+}
+
 // buildForm constructs the URL-encoded form, being the credentials, the
 // Requested Properties as values, comma separated, and the Evidence, as
 // resolveEvidence gives it, with the Human Confidence fields that
 // humanConfidenceFields sets. It gives why a sealed Human Confidence result
 // the Flow Data carries isn't redeemed, or "" where it's sent or there's
 // none.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func (e *CloudRequestEngine) buildForm(fd core.FlowData) (url.Values, string) {
 	form := e.credentials()
-	evidence := e.resolveEvidence(fd)
-	transaction, notRedeemed := e.humanConfidenceFields(fd, evidence)
+	all := fd.Evidence().AsMap()
+	evidence := e.resolveEvidence(fd, all)
+	transaction, notRedeemed := e.humanConfidenceFields(fd, all, evidence)
 	// A sealed request always names both Human Confidence Properties, with
 	// or without a configured list, so the answer carries
 	// HumanConfidenceSource where the Resource Key alone doesn't include it.
@@ -817,22 +877,23 @@ func withProperties(names, more []string) []string {
 	return out
 }
 
-// resolveEvidence returns every Evidence value with its prefix removed,
-// leaving out the web request, which is not a value to send, and any that
-// strips to a field the engine writes itself. The keys the cloud service
-// accepts do not limit it, as what the service uses changes and the other
-// Evidence helps it improve. Conflicts between prefixes are resolved using
+// resolveEvidence returns the values of all, the Evidence of fd, that isSent
+// lets through, each with its prefix removed, leaving out any that strips to
+// a field the engine writes itself. The keys the cloud service accepts do not
+// limit it, as what the service uses changes and the other Evidence helps it
+// improve.
+// Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
 // prefix is the whole key, giving query the precedence of query Evidence
 // and anything else the lowest precedence.
-func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData) map[string]string {
+func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, all map[string]any) map[string]string {
 	type choice struct {
 		prefix string
 		value  string
 	}
 	best := map[string]choice{}
-	for key, raw := range fd.Evidence().AsMap() {
-		if strings.EqualFold(key, core.EvidenceHTTPRequest) {
+	for key, raw := range all {
+		if !isSent(fd, key) {
 			continue
 		}
 		prefix, field := core.SplitEvidenceKey(key)

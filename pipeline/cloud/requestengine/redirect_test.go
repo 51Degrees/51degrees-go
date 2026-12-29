@@ -49,7 +49,8 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 					reached.Add(1)
 					io.WriteString(w, `{"derived":{"humanconfidence":"High"}}`)
 				}))
-			cs := &cloudServer{}
+			cs := &cloudServer{
+				evidenceKeys: `["query.humanconfidence"]`}
 			mux := http.NewServeMux()
 			mux.Handle("/", cs.handler())
 			mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {

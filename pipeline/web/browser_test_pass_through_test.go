@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
 // The server route of the browser tests. A server runs the web integration
@@ -251,4 +252,85 @@ func TestEveryIterationReachesTheCloudWithTheSessionSequenceAndAnswers(t *testin
 	expect(t, second, "client-ip", visitorIP)
 	expect(t, second, "ja4", visitorJA4)
 	expect(t, second, "h2", visitorH2)
+}
+
+// A web request through the Pipeline a server assembles gives the cloud only
+// what the specification lets the request carry.
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func TestAWebRequestGivesTheCloudOnlyWhatTheRulesLetThrough(t *testing.T) {
+	cloud := &recordingCloud{}
+	srv := passThroughServer(t, cloud)
+	req, _ := http.NewRequest(http.MethodPost,
+		srv.URL+DefaultJSONURL+"?field=query-left-out&51D_field=query-kept",
+		strings.NewReader("posted=posted-left-out&51D_posted=posted-kept"+
+			"&session-id=a-session&sequence=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Field", "header-kept")
+	req.Header.Set("Cookie", "name=cookie-left-out; 51D_name=cookie-kept")
+	send(t, srv, req)
+	sent := cloud.sentAtLeast(1)
+	if len(sent) != 1 {
+		t.Fatalf("the cloud got %d requests, want 1", len(sent))
+	}
+	expect(t, sent[0], "x-field", "header-kept")
+	expect(t, sent[0], "51D_field", "query-kept")
+	expect(t, sent[0], "51D_posted", "posted-kept")
+	expect(t, sent[0], "51D_name", "cookie-kept")
+	expect(t, sent[0], "session-id", "a-session")
+	for name, values := range sent[0] {
+		for _, value := range values {
+			if strings.Contains(value, "left-out") {
+				t.Errorf("the cloud was sent %s=%q", name, value)
+			}
+		}
+	}
+}
+
+// Where a Flow Element accepts the request line, the Evidence holds it and the
+// cloud isn't sent it.
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func TestTheRequestLineIsNotSentWhereAnElementAcceptsIt(t *testing.T) {
+	cloud := &recordingCloud{}
+	cloudSrv := httptest.NewServer(cloud.handler(t))
+	defer cloudSrv.Close()
+	cre, err := requestengine.NewBuilder().
+		SetResourceKey("test-resource-key").
+		SetEndpoint(cloudSrv.URL + "/").
+		SetHTTPClient(cloudSrv.Client()).
+		Build()
+	if err != nil {
+		t.Fatalf("build the Cloud Request Engine: %v", err)
+	}
+	p, err := AssemblePipeline(PipelineConfig{}, &acceptingEngine{
+		core.NewBaseElement("accepting",
+			core.NewWhitelistFilter(requestPathKey), nil)}, cre)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	defer p.Close()
+	var evidence map[string]any
+	srv := httptest.NewServer(NewMiddleware(p).Handler(http.HandlerFunc(
+		func(_ http.ResponseWriter, r *http.Request) {
+			if fd, ok := FromContext(r.Context()); ok {
+				evidence = fd.Evidence().AsMap()
+			}
+		})))
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/a-page?field=a-value", nil)
+	req.Header.Set("X-Field", "header-kept")
+	req.Header.Set("Cookie", "name=cookie-left-out")
+	send(t, srv, req)
+
+	wantRequestLine(t, evidence, http.MethodGet, "/a-page", "field=a-value")
+	sent := cloud.sentAtLeast(1)
+	if len(sent) != 1 {
+		t.Fatalf("the cloud got %d requests, want 1", len(sent))
+	}
+	expect(t, sent[0], "x-field", "header-kept")
+	for _, name := range []string{"cookie", "request-path", "request-query"} {
+		if sent[0].Has(name) {
+			t.Errorf("the cloud was sent %s=%q", name, sent[0].Get(name))
+		}
+	}
 }
