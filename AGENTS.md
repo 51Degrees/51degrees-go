@@ -372,6 +372,16 @@ by hand. The JavaScript templates check (`ci/check-javascript-templates.ps1`)
 fails when the copy differs from the submodule, and the nightly package update
 moves the submodule and the copy together.
 
+The update moves `javascript-templates` and `derived-properties` to the head
+of their branch with the same name as the branch the update goes into, so
+`rc` here follows their `rc`. A release from `rc` therefore carries commits
+those repositories haven't released yet. A submodule only moves forward. When
+the head of its branch doesn't hold the commit recorded here, the submodule
+stays and the update writes a warning, until the submodule's `main` is merged
+back into its `rc`. The nightly update reads the branch from its own
+`update-packages/rc`. To run `ci/update-packages.ps1` on any other branch, name
+the branch with `-Branch rc`.
+
 ## The derived property scripts
 
 The Derived Property Element (`pipeline/elements/derivedproperty`) runs the
