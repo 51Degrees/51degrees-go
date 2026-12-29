@@ -515,8 +515,8 @@ func TestTheLevelOfAFailureFollowsWhetherAFetchWasTried(t *testing.T) {
 			s.agent = c.agent
 			wantOutcome(t, h.process(t, s.signRequest().evidence("header")),
 				StatusUnverified, ReasonDirectoryUnavailable)
-			if !strings.Contains(h.log.String(), c.line) {
-				t.Errorf("the log has no %q. The log is:\n%s", c.line, h.log)
+			if got := strings.Count(h.log.String(), c.line); got != 1 {
+				t.Errorf("the log has %d lines with %q, want 1. The log is:\n%s", got, c.line, h.log)
 			}
 			if got := strings.Count(h.log.String(), "level=WARN"); got != c.warnings {
 				t.Errorf("the log has %d warnings, want %d. The log is:\n%s", got, c.warnings, h.log)

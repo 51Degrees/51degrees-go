@@ -262,9 +262,10 @@ type slot struct {
 // resolve gives the directory to answer with, or nil where the fetch had not
 // finished by waitEnd. data is the Flow Data of the request that asks.
 func (s *slot) resolve(c *directoryCache, waitEnd time.Time, data core.FlowData) *directoryEntry {
-	current := s.currentOrStart(c, data)
+	current, started := s.currentOrStart(c, data)
 	entry := current.get()
-	if entry == nil {
+	// The request that starts a fetch answers from it, whatever its age.
+	if entry == nil || started {
 		return s.wait(c, current, waitEnd)
 	}
 	s.remember(entry)
@@ -284,7 +285,8 @@ func (s *slot) resolve(c *directoryCache, waitEnd time.Time, data core.FlowData)
 	if known := s.usableKnown(c); known != nil {
 		return known
 	}
-	return s.wait(c, s.currentOrStart(c, data), waitEnd)
+	current, _ = s.currentOrStart(c, data)
+	return s.wait(c, current, waitEnd)
 }
 
 func (s *slot) wait(c *directoryCache, p *pending, waitEnd time.Time) *directoryEntry {
@@ -332,8 +334,9 @@ func (s *slot) remember(entry *directoryEntry) {
 }
 
 // currentOrStart gives the current fetch, starting the first one where there
-// is none. The fetch is started after the lock is let go.
-func (s *slot) currentOrStart(c *directoryCache, data core.FlowData) *pending {
+// is none, and says whether it did. The fetch is started after the lock is let
+// go.
+func (s *slot) currentOrStart(c *directoryCache, data core.FlowData) (*pending, bool) {
 	s.mu.Lock()
 	p := s.current
 	fresh := p == nil
@@ -345,7 +348,7 @@ func (s *slot) currentOrStart(c *directoryCache, data core.FlowData) *pending {
 	if fresh {
 		c.start(s, p, data)
 	}
-	return p
+	return p, fresh
 }
 
 // startRefresh starts a fresh fetch in place of observed, unless another
