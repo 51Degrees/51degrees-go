@@ -153,12 +153,12 @@ func testDataFilePath(t *testing.T) string {
 	if path != "" {
 		return path
 	}
-	const message = "put %s in device-detection or in " +
+	const message = "put %s, or %s, in device-detection or in " +
 		"cxx/data/device-detection to run this test"
 	if os.Getenv("CI") != "" {
-		t.Fatalf(message, testLiteDataFile)
+		t.Fatalf(message, testLiteDataFile, testEnterpriseDataFile)
 	}
-	t.Skipf(message, testLiteDataFile)
+	t.Skipf(message, testLiteDataFile, testEnterpriseDataFile)
 	return ""
 }
 
@@ -183,7 +183,8 @@ func TestAMissingDataFileSkipsTheTestOrFailsItInCI(t *testing.T) {
 		if failed := err != nil; failed != (ci != "") {
 			t.Errorf("with CI=%q the run ended with %v", ci, err)
 		}
-		for _, text := range []string{want + t.Name(), "put " + testLiteDataFile + " in device-detection or in cxx/data/device-detection"} {
+		for _, text := range []string{want + t.Name(), "put " + testLiteDataFile + ", or " +
+			testEnterpriseDataFile + ", in device-detection or in cxx/data/device-detection"} {
 			if !strings.Contains(string(output), text) {
 				t.Errorf("with CI=%q the run doesn't say %q:\n%s", ci, text, output)
 			}

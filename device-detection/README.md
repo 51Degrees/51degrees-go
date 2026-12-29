@@ -117,7 +117,7 @@ The amalgamation is produced automatically and regularly by the [Nightly Package
 
 Unit tests can be run with `go test ./...` from the root dir.
 
-Without the Lite data file in `device-detection` or `cxx/data/device-detection`, the tests that read it are skipped, which `go test -v` shows, or fail where the environment variable `CI` is set.
+The tests that read the Lite data file look for it in `device-detection` and `cxx/data/device-detection`. Without it they are skipped, which `go test -v` shows. Where the environment variable `CI` is set they fail instead.
 
 ## APIs
 
