@@ -55,9 +55,42 @@ type Engine struct {
 // Data is the Element Data the engine adds to the Flow Data. Each Property is
 // held under its name in lower case. A weighted Property holds an
 // engines.AspectPropertyValue[[]core.WeightedValue[string]], and any other
-// Property an engines.AspectPropertyValue[string].
+// Property an engines.AspectPropertyValue[string]. WeightedValues gives any of
+// them as weighted values.
 type Data struct {
 	*engines.BaseAspectData
+}
+
+// WeightedValues returns the values of a Property by its name, in any case,
+// as weighted values, whether or not Get gives it as such. A value the cloud
+// gives a weighting has that raw weighting. A value it gives none is the
+// Property's only one, so it has all of the weighting, core.MaxRawWeighting.
+// Each value is the one Get gives. There is no value, with a message, where
+// the address has none, and a name Get gives an error for gives that error.
+// See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/ip-intelligence-specification/data-model.md?plain=1#L37
+func (d *Data) WeightedValues(
+	property string) (engines.AspectPropertyValue[[]core.WeightedValue[any]], error) {
+	var none engines.AspectPropertyValue[[]core.WeightedValue[any]]
+	value, err := d.Get(property)
+	if err != nil {
+		return none, err
+	}
+	if held, ok := value.(engines.PropertyValueAccessor); ok {
+		if !held.HasValue() {
+			return engines.NoValue[[]core.WeightedValue[any]](held.NoValueMessage()), nil
+		}
+		value = held.AsInterface()
+	}
+	values, ok := value.([]core.WeightedValue[string])
+	if !ok {
+		return engines.NewAspectPropertyValue([]core.WeightedValue[any]{
+			core.NewWeightedValue(value, core.MaxRawWeighting)}), nil
+	}
+	weighted := make([]core.WeightedValue[any], len(values))
+	for i, v := range values {
+		weighted[i] = core.NewWeightedValue[any](v.Value(), v.RawWeighting())
+	}
+	return engines.NewAspectPropertyValue(weighted), nil
 }
 
 // New creates the engine. A nil logger leaves the base engine's default.
