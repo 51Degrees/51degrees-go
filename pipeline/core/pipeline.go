@@ -25,7 +25,6 @@ package core
 import (
 	"fmt"
 	"log/slog"
-	"reflect"
 	"sync"
 	"sync/atomic"
 )
@@ -64,12 +63,8 @@ type Pipeline interface {
 type pipeline struct {
 	elements []FlowElement
 	// writes gives, for each element, the keys in lower case of the Element
-	// Data it writes, being its own, those of other elements it shares as an
-	// ElementDataSharer, and those of a group's members.
-	writes [][]string
-	// recorded gives the keys each Flow Element writes itself, at any depth
-	// of parallel groups, as Build found them.
-	recorded                  []recordedWrites
+	// Data it writes, being its own and those of a group's members.
+	writes                    [][]string
 	logger                    *slog.Logger
 	concurrent                bool
 	suppressProcessExceptions bool
@@ -261,23 +256,4 @@ func (p *pipeline) Close() error {
 		}
 	})
 	return p.closeErr
-}
-
-// recordedWrites is the keys one Flow Element writes itself.
-type recordedWrites struct {
-	element FlowElement
-	keys    []string
-}
-
-// WrittenKeysOf gives the keys e writes itself as Build recorded them.
-func (p *pipeline) WrittenKeysOf(e FlowElement) ([]string, bool) {
-	if e == nil || !reflect.TypeOf(e).Comparable() {
-		return nil, false
-	}
-	for _, r := range p.recorded {
-		if reflect.TypeOf(r.element) == reflect.TypeOf(e) && r.element == e {
-			return r.keys, true
-		}
-	}
-	return nil, false
 }
