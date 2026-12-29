@@ -79,7 +79,8 @@ const NotRedeemed = requestengine.NotRedeemed
 
 // Engine is the Human Confidence Engine. Add it after the Cloud Request
 // Engine, and after any Derived Property Element, whose Element Data it
-// shares.
+// shares. It accepts no Evidence, as no Cloud Aspect Engine does, because the
+// Cloud Request Engine accepts the sealed result and its page id.
 type Engine struct {
 	*core.BaseElement
 }
@@ -87,8 +88,7 @@ type Engine struct {
 // New creates the engine. A nil logger leaves the default.
 func New(logger *slog.Logger) *Engine {
 	e := &Engine{BaseElement: core.NewBaseElement(derivedproperty.DataKey,
-		core.NewWhitelistFilter(requestengine.HumanConfidenceEvidence,
-			requestengine.PageEvidence), logger)}
+		core.NewWhitelistFilter(), logger)}
 	text := reflect.TypeOf(engines.AspectPropertyValue[string]{})
 	e.SetProperties([]core.PropertyMetadata{
 		{Name: HumanConfidence, Element: e, Type: text, Available: true,
