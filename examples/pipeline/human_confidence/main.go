@@ -236,7 +236,7 @@ type session struct {
 }
 
 // pruneLocked drops sessions older than sessionLifetime, and when the store
-// is still full, drops sessions until there is room for one more. Call it
+// is still full, drops the oldest until there is room for one more. Call it
 // with mu held.
 func (e *example) pruneLocked(now time.Time) {
 	for id, s := range e.sessions {
@@ -244,11 +244,14 @@ func (e *example) pruneLocked(now time.Time) {
 			delete(e.sessions, id)
 		}
 	}
-	for id := range e.sessions {
-		if len(e.sessions) < maxSessions {
-			break
+	for len(e.sessions) >= maxSessions {
+		oldest := ""
+		for id, s := range e.sessions {
+			if oldest == "" || s.created.Before(e.sessions[oldest].created) {
+				oldest = id
+			}
 		}
-		delete(e.sessions, id)
+		delete(e.sessions, oldest)
 	}
 }
 

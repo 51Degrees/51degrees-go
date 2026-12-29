@@ -570,6 +570,52 @@ func TestGateSendsNothingToGA4(t *testing.T) {
 	}
 }
 
+// keepsSessionsUpToTheLimit checks that a new session takes the place of the
+// oldest one once 10,000 are kept, and that every session is kept until then.
+func keepsSessionsUpToTheLimit(t *testing.T, g *gate) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	// visit returns the session id the gate set, or empty when it knew the
+	// one sent.
+	visit := func(id string) string {
+		request, _ := http.NewRequest(http.MethodGet, g.base+"/not-a-page", nil)
+		if id != "" {
+			request.AddCookie(&http.Cookie{Name: "sid", Value: id})
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		io.Copy(io.Discard, response.Body)
+		for _, cookie := range response.Cookies() {
+			return cookie.Value
+		}
+		return ""
+	}
+	oldest := visit("")
+	for i := 1; i < 10000; i++ {
+		visit("")
+	}
+	if visit(oldest) != "" {
+		t.Error("the oldest session was dropped before the limit")
+	}
+	newest := visit("")
+	if visit(newest) != "" {
+		t.Error("the newest session was dropped")
+	}
+	if visit(oldest) == "" {
+		t.Error("the oldest session was kept past the limit")
+	}
+}
+
+func TestGateKeepsSessionsUpToTheLimit(t *testing.T) {
+	keepsSessionsUpToTheLimit(t, startStepOne(t, closedEndpoint(t)))
+}
+
+func TestJA4GateKeepsSessionsUpToTheLimit(t *testing.T) {
+	keepsSessionsUpToTheLimit(t, startJA4(t, closedEndpoint(t)))
+}
+
 func startJA4(t *testing.T, endpoint string) *gate {
 	return startGate(t, "human_confidence_ja4_gate",
 		"_51DEGREES_CLOUD_ENDPOINT="+endpoint,
