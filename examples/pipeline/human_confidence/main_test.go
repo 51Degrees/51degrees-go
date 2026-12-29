@@ -285,11 +285,18 @@ func TestSessionsExpireAndAreCapped(t *testing.T) {
 		t.Error("a current session was dropped")
 	}
 	for i := 0; i < maxSessions+5; i++ {
-		e.sessions[strconv.Itoa(i)] = session{created: now}
+		e.sessions[strconv.Itoa(i)] = session{
+			created: now.Add(time.Duration(i+1) * time.Millisecond)}
 	}
 	e.pruneLocked(now)
-	if len(e.sessions) >= maxSessions {
+	if len(e.sessions) != maxSessions-1 {
 		t.Errorf("the store holds %d sessions after pruning", len(e.sessions))
+	}
+	// The one named new and the first six of the loop are the oldest.
+	for i := 0; i < maxSessions+5; i++ {
+		if _, ok := e.sessions[strconv.Itoa(i)]; ok != (i > 5) {
+			t.Fatalf("session %d kept is %t", i, ok)
+		}
 	}
 }
 

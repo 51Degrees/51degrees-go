@@ -249,7 +249,12 @@ type human struct {
 var (
 	mu       sync.Mutex
 	sessions = map[string]*session{}
+	// The ids of the sessions, the oldest first.
+	sessionIDs []string
 )
+
+// maxSessions is the most sessions kept at once. The oldest goes first.
+const maxSessions = 10000
 
 // randomHex returns 32 random bytes as hex.
 func randomHex() string {
@@ -270,7 +275,12 @@ func sessionOf(w http.ResponseWriter, r *http.Request) *session {
 	}
 	fresh := randomHex()
 	s := &session{}
+	if len(sessionIDs) >= maxSessions {
+		delete(sessions, sessionIDs[0])
+		sessionIDs = sessionIDs[1:]
+	}
 	sessions[fresh] = s
+	sessionIDs = append(sessionIDs, fresh)
 	http.SetCookie(w, &http.Cookie{Name: "sid", Value: fresh, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	return s
