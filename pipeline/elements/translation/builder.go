@@ -73,6 +73,7 @@ func (b *Builder) AddTranslation(source, destination string) *Builder {
 }
 
 // SetFixedLanguage sets a fixed target language, bypassing Evidence selection.
+// The Engine then accepts no Evidence, as none can change its results.
 func (b *Builder) SetFixedLanguage(lang string) *Builder { b.fixedLanguage = lang; return b }
 
 // SetMissingTranslationBehavior sets the behavior when a translation is missing.
@@ -106,14 +107,16 @@ func (b *Builder) Build() (*Engine, error) {
 		sources[name] = content
 	}
 
+	// An Element accepts only the Evidence that can change its results.
+	// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/advertize-accepted-evidence.md?plain=1#L25-L28
+	var accepted []string
+	if b.fixedLanguage == "" {
+		accepted = languageEvidence
+	}
+
 	e := &Engine{
 		BaseElement: core.NewBaseElement(
-			DataKey,
-			core.NewWhitelistFilter(
-				EvidenceTranslation,
-				EvidenceQueryAcceptLanguage,
-				EvidenceAcceptLanguage),
-			b.logger),
+			DataKey, core.NewWhitelistFilter(accepted...), b.logger),
 		sourceKey:       b.sourceKey,
 		translations:    b.translations,
 		fixedLanguage:   b.fixedLanguage,

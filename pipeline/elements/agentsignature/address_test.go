@@ -59,6 +59,8 @@ var refusedOrigins = map[string]string{
 	"100.64.0.0/10":             "https://100.64.0.1",
 	"169.254.0.0/16":            "https://169.254.169.254",
 	"fe80::/10":                 "https://[fe80::1]",
+	"fec0::/10":                 "https://[fec0::1]",
+	"fec0::/10 at its top":      "https://[feff::1]",
 	"fc00::/7":                  "https://[fd00::1]",
 	"192.0.0.0/24":              "https://192.0.0.1",
 	"192.0.2.0/24":              "https://192.0.2.1",
@@ -95,9 +97,9 @@ func processSignedBy(t *testing.T, origin string) (*Data, *harness) {
 
 // A key directory whose address is written as an IP address in a block the
 // IANA special-purpose registries mark as not globally reachable, or in a
-// multicast block, is not fetched. The request reports Unverified with the
-// reason DirectoryUnavailable, and the log says the address may not be
-// fetched.
+// multicast or site-local block, is not fetched. The request reports
+// Unverified with the reason DirectoryUnavailable, and the log says the
+// address may not be fetched.
 func TestADirectoryWrittenAsARefusedAddressIsNotFetched(t *testing.T) {
 	for block, origin := range refusedOrigins {
 		t.Run(block, func(t *testing.T) {
@@ -213,6 +215,7 @@ func TestADirectoryAtANameResolvingToARefusedAddressIsNotFetched(t *testing.T) {
 		"benchmarking":          addrs("198.18.0.1"),
 		"this network":          addrs("0.0.0.1"),
 		"multicast":             addrs("239.1.2.3", "ff05::2"),
+		"site-local":            addrs("fec0::1", "feff::1"),
 		"IPv4-compatible":       addrs("::a00:1"),
 		"documentation in both": addrs("192.0.2.10", "2001:db8::10"),
 	} {

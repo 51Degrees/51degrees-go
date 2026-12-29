@@ -150,6 +150,7 @@ func TestIfModifiedSince304(t *testing.T) {
 		DataFilePath:       path,
 		DataUpdateURL:      srv.URL,
 		UseIfModifiedSince: true,
+		PublishedDate:      func() time.Time { return loadedDate },
 		UpdateOnStartup:    true,
 	}); err != nil {
 		t.Fatalf("register: %v", err)

@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // productTestKey is the made-up license key the product tests put in the
@@ -157,6 +158,9 @@ func TestPull_FollowsTheProductOfTheDataFile(t *testing.T) {
 			d := newFakeDistributor("IPIV4Enterprise", "V4TAC")
 			defer d.server.Close()
 			updater, log := productUpdater(t, d, product)
+			updater.SetPublishedDateFunc(func() time.Time {
+				return time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
+			})
 
 			_, downloaded, err := updater.pull(make(chan struct{}, 1))
 

@@ -25,6 +25,7 @@ package ipi_cloud
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
@@ -156,5 +157,46 @@ func TestAWktValueWrittenAsAnObjectIsReadAsItsText(t *testing.T) {
 	}
 	if got := areas[0].Value(); got != areasWkt {
 		t.Errorf("areas is %q, want %q", got, areasWkt)
+	}
+}
+
+// Every Property is also given as weighted values, one the cloud gives no
+// weighting as the only value, with all of it.
+// See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/ip-intelligence-specification/data-model.md?plain=1#L37
+func TestAnyPropertyIsGivenAsWeightedValues(t *testing.T) {
+	data := process(t)
+	data.Set("added", 12)
+	for name, want := range map[string][]core.WeightedValue[any]{
+		"RegisteredCountry": {
+			core.NewWeightedValue[any]("GB", 49151), core.NewWeightedValue[any]("IE", 16384)},
+		"AccuracyRadiusMin": {core.NewWeightedValue[any]("250", core.MaxRawWeighting)},
+		"Areas":             {core.NewWeightedValue[any](areasWkt, core.MaxRawWeighting)},
+		"added":             {core.NewWeightedValue[any](12, core.MaxRawWeighting)},
+	} {
+		value, err := data.WeightedValues(name)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if got, err := value.Value(); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s is %v, %v, want %v", name, got, err, want)
+		}
+	}
+}
+
+// A Property with no value gives its reason, and one that is missing gives
+// the error Get gives.
+func TestWeightedValuesOfAPropertyWithNoValue(t *testing.T) {
+	data := process(t)
+	town, err := data.WeightedValues("Town")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if town.HasValue() || town.NoValueMessage() != noTownReason {
+		t.Errorf("town is %v, with the reason %q", town.HasValue(), town.NoValueMessage())
+	}
+	_, want := data.Get("NotAProperty")
+	_, err = data.WeightedValues("NotAProperty")
+	if err == nil || want == nil || err.Error() != want.Error() {
+		t.Errorf("the error is %v, want %v", err, want)
 	}
 }
