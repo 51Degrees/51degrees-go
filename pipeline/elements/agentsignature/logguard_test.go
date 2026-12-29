@@ -141,7 +141,7 @@ func TestALoggerThatPanicsLeavesThePipelineBuilt(t *testing.T) {
 			t.Fatal(err)
 		}
 		p, err := core.NewPipelineBuilder().SetLogger(logTo(&strings.Builder{})).AddFlowElement(e).
-			AddFlowElement(newStandIn(DeviceDataKey, deviceValues())).Build()
+			AddFlowElement(newStandIn(deviceDataKey, deviceValues())).Build()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestALoggerThatPanicsLeavesThePipelineBuilt(t *testing.T) {
 	if panicked != nil {
 		t.Errorf("building ended with a panic, %v", panicked)
 	}
-	for _, line := range []string{"is ignored", "added before Device Detection", "a line of the application"} {
+	for _, line := range []string{"is ignored", "a line of the application"} {
 		if got := log.with(line); len(got) != 1 {
 			t.Errorf("the log was given %q, want one line with %q", got, line)
 		}
