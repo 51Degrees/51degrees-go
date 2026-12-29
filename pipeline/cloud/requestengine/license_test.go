@@ -228,7 +228,7 @@ func TestCredentialCombinations(t *testing.T) {
 // license and the Requested Properties as values, comma separated, with no
 // resource, all in the body and nothing in the URL. Evidence that strips to
 // values or license is still left out.
-// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 func TestLicenseKeyAloneSendsLicenseAndValues(t *testing.T) {
 	cloud := newCredentialCloud()
 	e, err := credentialBuilder(cloud.serve(t), &logRecorder{}).

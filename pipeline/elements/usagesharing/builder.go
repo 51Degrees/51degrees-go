@@ -317,8 +317,15 @@ var neverShared = []string{"id.email", "id.salt", "request-query",
 	"request-path", "header.cookie", "humanconfidence",
 	"humanconfidencepage"}
 
-// isNeverShared reports whether key is one of the neverShared keys.
+// isNeverShared reports whether key is one of the neverShared keys, one
+// core.IsNeverPassedOn gives, or one core.PassedOnValue leaves out.
 func isNeverShared(key string) bool {
+	if core.IsNeverPassedOn(key) {
+		return true
+	}
+	if _, ok := core.PassedOnValue(key, ""); !ok {
+		return true
+	}
 	key = strings.ToLower(key)
 	for _, n := range neverShared {
 		if key == n || strings.HasSuffix(key, "."+n) {

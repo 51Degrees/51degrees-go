@@ -89,6 +89,38 @@ func TestParametersAreTheQueryValuesThePipelineAccepts(t *testing.T) {
 	}
 }
 
+// The eight keys that are never passed on aren't parameters, though a Flow
+// Element accepts every key.
+func TestTheKeysNeverPassedOnAreNotParameters(t *testing.T) {
+	p, err := core.NewPipelineBuilder().AddFlowElement(acceptsEveryKey()).
+		AddFlowElement(sequence.New(nil)).
+		AddFlowElement(jsonbuilder.New(nil, nil)).
+		AddFlowElement(builderWithoutMinify()).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	fd.AddEvidence("header.host", "example.com")
+	fd.AddEvidence("query.hostname", "kept")
+	for _, name := range []string{"signature", "signature-input",
+		"signature-agent", "host", "protocol", "request-method",
+		"request-path", "request-query"} {
+		fd.AddEvidence("Query."+name, "left-out")
+	}
+	if err := fd.Process(); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	data, err := fd.Get(DataKey)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	line := grepLine(data.(*Data).JavaScript(), "var renderedParameters =")
+	if want := `return {"hostname":"kept"};`; !strings.Contains(line, want) {
+		t.Errorf("the parameters are %q, want %q", line, want)
+	}
+}
+
 // parametersOf gives the line of the script that holds its parameters, for a
 // request to p with query.field.
 func parametersOf(t *testing.T, p core.Pipeline) string {
