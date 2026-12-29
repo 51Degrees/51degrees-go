@@ -42,6 +42,13 @@ var examples = []string{
 	"7_derived_property",
 }
 
+// gates are the Human Confidence gate examples, each a folder here. They
+// serve until stopped, so each is started, checked and stopped.
+var gates = []string{
+	"human_confidence_gate",
+	"human_confidence_ja4_gate",
+}
+
 func TestExamplesEndWithFindOutMore(t *testing.T) {
 	for _, name := range examples {
 		t.Run(name, func(t *testing.T) {
@@ -55,6 +62,31 @@ func TestExamplesEndWithFindOutMore(t *testing.T) {
 				"https://github.com/51Degrees/51degrees-go") {
 				t.Errorf("%s does not end with a Find out more section "+
 					"naming this repository", name)
+			}
+		})
+	}
+}
+
+// Each gate prints where to open it and ends its start with a Find out more
+// section of tagged links, each naming the gate.
+func TestGatesPrintFindOutMore(t *testing.T) {
+	for _, folder := range gates {
+		t.Run(folder, func(t *testing.T) {
+			g := startGate(t, folder, "_51DEGREES_CLOUD_ENDPOINT="+closedEndpoint(t))
+			g.waitFor("find-out-more-contact")
+			// The links of the first gate, named for this one.
+			text := strings.ReplaceAll(g.written(),
+				strings.ReplaceAll(folder, "_", "-")+"&", "human-confidence-gate&")
+			for _, want := range []string{
+				"Find out more:",
+				"https://github.com/51Degrees/51degrees-go/tree/main/pipeline",
+				"https://51degrees.com/documentation/_services__cloud__human_confidence.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=find-out-more-guide",
+				"https://51degrees.com/documentation/_human_confidence__quickstart.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=find-out-more-quickstart",
+				"https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=find-out-more-contact",
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s does not print %q", folder, want)
+				}
 			}
 		})
 	}
