@@ -32,6 +32,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
 func TestMustacheVariables(t *testing.T) {
@@ -281,6 +282,71 @@ func TestFetchDefaultsToXHR(t *testing.T) {
 	js := renderWith(t, map[string]string{"header.host": "example.com"})
 	if !strings.Contains(js, "createCORSRequest") {
 		t.Fatalf("expected the XHR/CORS fallback path when fetch support is unknown")
+	}
+}
+
+// deviceElement stands in for a Device Detection engine, with the values given.
+type deviceElement struct {
+	*core.BaseElement
+	values map[string]any
+}
+
+func (d *deviceElement) Process(fd core.FlowData) error {
+	data := fd.GetOrAdd("device",
+		func(core.FlowData) core.ElementData { return core.NewBaseElementData() })
+	for name, value := range d.values {
+		data.Set(name, value)
+	}
+	return nil
+}
+
+// The script makes a promise where the promise Property is Full, and uses
+// fetch where the fetch Property is true. An engine holds each value in an
+// AspectPropertyValue, which can have no value.
+func TestPromiseAndFetchFromTheDeviceProperties(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		values         map[string]any
+		promise, fetch bool
+	}{
+		{"an engine's values", map[string]any{"promise": engines.NewAspectPropertyValue("Full"),
+			"fetch": engines.NewAspectPropertyValue(true)}, true, true},
+		{"an engine's other values", map[string]any{"promise": engines.NewAspectPropertyValue("None"),
+			"fetch": engines.NewAspectPropertyValue(false)}, false, false},
+		{"no value", map[string]any{"promise": engines.NoValue[string]("none"),
+			"fetch": engines.NoValue[bool]("none")}, false, false},
+		{"plain values", map[string]any{"promise": "full", "fetch": true}, true, true},
+		{"no Property", nil, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := core.NewPipelineBuilder().
+				AddFlowElement(acceptsEveryKey()).
+				AddFlowElement(sequence.New(nil)).
+				AddFlowElement(&deviceElement{core.NewBaseElement("device", nil, nil), c.values}).
+				AddFlowElement(jsonbuilder.New(nil, nil)).
+				AddFlowElement(NewBuilder().SetEndpoint("/51dpipeline/json").Build()).
+				Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			fd := p.CreateFlowData()
+			fd.AddEvidence("header.host", "example.com")
+			if err := fd.Process(); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := fd.Get(DataKey)
+			js := data.(*Data).JavaScript()
+			if got := strings.Contains(js, "this.promise = new Promise("); got != c.promise {
+				t.Errorf("the script makes a promise: %v, want %v", got, c.promise)
+			}
+			if got := strings.Contains(js, "fetch('https://example.com/51dpipeline/json"); got != c.fetch {
+				t.Errorf("the script uses fetch: %v, want %v", got, c.fetch)
+			}
+			if got := strings.Contains(js, "createCORSRequest"); got == c.fetch {
+				t.Errorf("the script uses XMLHttpRequest: %v, want %v", got, !c.fetch)
+			}
+		})
 	}
 }
 
