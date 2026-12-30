@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx 4918ab925ec88046c85d396664c56e416b67c2c7 by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 3c07c4ff289165fd6440a440609114ecaac29b82 by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -141,6 +141,7 @@
 #define fiftyoneDegreesDataSetRelease ipi_fiftyoneDegreesDataSetRelease
 #define fiftyoneDegreesDataSetReloadManagerFromFile ipi_fiftyoneDegreesDataSetReloadManagerFromFile
 #define fiftyoneDegreesDataSetReloadManagerFromMemory ipi_fiftyoneDegreesDataSetReloadManagerFromMemory
+#define fiftyoneDegreesDataSetCopyTempDirs ipi_fiftyoneDegreesDataSetCopyTempDirs
 #define fiftyoneDegreesDataSetReset ipi_fiftyoneDegreesDataSetReset
 #define fiftyoneDegreesDateIsValid ipi_fiftyoneDegreesDateIsValid
 #define fiftyoneDegreesEvidenceAddPair ipi_fiftyoneDegreesEvidenceAddPair
@@ -151,6 +152,8 @@
 #define fiftyoneDegreesEvidenceIterateForHeaders ipi_fiftyoneDegreesEvidenceIterateForHeaders
 #define fiftyoneDegreesEvidenceMapPrefix ipi_fiftyoneDegreesEvidenceMapPrefix
 #define fiftyoneDegreesEvidencePrefixString ipi_fiftyoneDegreesEvidencePrefixString
+#define fiftyoneDegreesEvidenceTextLength ipi_fiftyoneDegreesEvidenceTextLength
+#define fiftyoneDegreesEvidenceTextToInteger ipi_fiftyoneDegreesEvidenceTextToInteger
 #define fiftyoneDegreesExceptionCheckAndExit ipi_fiftyoneDegreesExceptionCheckAndExit
 #define fiftyoneDegreesExceptionGetMessage ipi_fiftyoneDegreesExceptionGetMessage
 #define fiftyoneDegreesFileAddTempFileName ipi_fiftyoneDegreesFileAddTempFileName
@@ -217,6 +220,7 @@
 #define fiftyoneDegreesMemoryTrackingGetMax ipi_fiftyoneDegreesMemoryTrackingGetMax
 #define fiftyoneDegreesMemoryTrackingMalloc ipi_fiftyoneDegreesMemoryTrackingMalloc
 #define fiftyoneDegreesMemoryTrackingMallocAligned ipi_fiftyoneDegreesMemoryTrackingMallocAligned
+#define fiftyoneDegreesMemoryTrackingMeasuringStarted ipi_fiftyoneDegreesMemoryTrackingMeasuringStarted
 #define fiftyoneDegreesMemoryTrackingReset ipi_fiftyoneDegreesMemoryTrackingReset
 #define fiftyoneDegreesMemoryTrackingStartMeasuring ipi_fiftyoneDegreesMemoryTrackingStartMeasuring
 #define fiftyoneDegreesMemoryTrackingStopMeasuring ipi_fiftyoneDegreesMemoryTrackingStopMeasuring
@@ -352,13 +356,15 @@
 #define fiftyoneDegreesWeightedItemListInit ipi_fiftyoneDegreesWeightedItemListInit
 #define fiftyoneDegreesWeightedItemListRelease ipi_fiftyoneDegreesWeightedItemListRelease
 #define fiftyoneDegreesWriteWkbAsWktToStringBuilder ipi_fiftyoneDegreesWriteWkbAsWktToStringBuilder
+#define fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder ipi_fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder
 #define fiftyoneDegreesYamlFileIterate ipi_fiftyoneDegreesYamlFileIterate
 #define fiftyoneDegreesYamlFileIterateWithLimit ipi_fiftyoneDegreesYamlFileIterateWithLimit
 
-/* Memory only builds define these three names as NULL. */
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 #define fiftyoneDegreesProfileGetFinalSize ipi_fiftyoneDegreesProfileGetFinalSize
 #define fiftyoneDegreesStringGetFinalSize ipi_fiftyoneDegreesStringGetFinalSize
+
+/* Memory only builds define this name as NULL. */
+#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 #define fiftyoneDegreesThrowUnsupportedStoredValueType ipi_fiftyoneDegreesThrowUnsupportedStoredValueType
 #endif
 
@@ -992,7 +998,8 @@ typedef enum e_fiftyone_degrees_status_code {
  * @param status code to get the message for
  * @param fileName the source file used for initialisation, or NULL if not
  * applicable to the status code
- * @return pointer to the newly allocated message string
+ * @return pointer to the newly allocated message string, or NULL if there was
+ * not enough memory for it
  */
 EXTERNAL const char* fiftyoneDegreesStatusGetMessage(
 	fiftyoneDegreesStatusCode status,
@@ -1121,7 +1128,8 @@ FIFTYONE_DEGREES_EXCEPTION_CLEAR
  * the status and the file name gets a message naming the file from
  * #fiftyoneDegreesStatusGetMessage.
  * @param exception to get a string message from
- * @return pointer to the newly allocated message string
+ * @return pointer to the newly allocated message string, or NULL if there was
+ * not enough memory for it
  */
 EXTERNAL const char* fiftyoneDegreesExceptionGetMessage(
 	fiftyoneDegreesException *exception);
@@ -1777,7 +1785,8 @@ typedef struct fiftyone_degrees_cache_shard_t {
 } fiftyoneDegreesCacheShard;
 
 /**
- * Method used to load data into the cache.
+ * Method used to load data into the cache. An item that is given no used bytes
+ * is one that couldn't be loaded, and the cache doesn't keep it.
  * @param state information used for the load operation.
  * @param data structure to be used to store the data loaded.
  * @param key for the item in the collection to be loaded.
@@ -1823,7 +1832,8 @@ typedef struct fiftyone_degrees_cache_t {
  * every shard holds at least one node for each operation that can use the
  * cache at the same time. The cache has as many shards as the concurrency,
  * or fewer where that is needed, and a capacity below the concurrency is
- * raised to it.
+ * raised to it. The most a cache can hold is INT32_MAX items, or fewer where
+ * their size does not fit in a size_t.
  * @param capacity number of items that the cache should store
  * @param concurrency the expected number of parallel operations, where 0 is
  * taken as 1
@@ -1831,7 +1841,7 @@ typedef struct fiftyone_degrees_cache_t {
  * @param hash pointer to a method used to hash the key into a int64_t
  * @param state pointer to state information to pass to the load method
  * @return a pointer to the cache created, or NULL if the memory could not be
- * allocated.
+ * allocated or the capacity is more than a cache can hold.
  */
 EXTERNAL fiftyoneDegreesCache *fiftyoneDegreesCacheCreate(
 	uint32_t capacity,
@@ -2711,7 +2721,8 @@ typedef struct fiftyone_degrees_memory_reader_t {
  * Used to read continuous memory checking for buffer over or under runs.
  * @param reader structure used to check for last byte
  * @param advanceBy number of bytes to advance current by
- * @return true if the advance succeeded, otherwise false
+ * @return true if the advance succeeded, otherwise false and the reader stays
+ * where it was
  */
 bool fiftyoneDegreesMemoryAdvance(
 	fiftyoneDegreesMemoryReader *reader,
@@ -2827,14 +2838,35 @@ EXTERNAL size_t fiftyoneDegreesUnsetMemoryTracking();
  * functions do. Resets the counts and points the allocation and free functions
  * at the tracking ones. Until #fiftyoneDegreesMemoryTrackingStopMeasuring is
  * called, memory that any other thread allocates is neither counted nor
- * recorded, and memory another thread frees is not taken from the count.
+ * recorded, and memory another thread frees is not taken from the count. More
+ * than one thread can measure at the same time, each with its own count, which
+ * #fiftyoneDegreesMemoryTrackingGetMax and
+ * #fiftyoneDegreesMemoryTrackingGetAllocated give to that thread. While only
+ * one thread measures, any thread can read, reset, and stop its count. With
+ * more than one, each thread has to do so for its own. A thread whose
+ * measurement another thread stopped ends no other with its next stop. With no
+ * memory for its own count, nothing starts, and the counts and the allocation
+ * functions are left as they were. Setting tracking up, or unsetting it, also
+ * resets the count while only one thread measures. A thread that ends without
+ * stopping leaves its measurement running, so stop it first.
+ * @return true if the measurement started, or false if there was no memory
+ * for the calling thread's count
  */
-EXTERNAL void fiftyoneDegreesMemoryTrackingStartMeasuring();
+EXTERNAL bool fiftyoneDegreesMemoryTrackingStartMeasuring();
+
+/**
+ * Called by the measuring thread as soon as each measurement has started, or
+ * NULL, the default, to call nothing. For the tests, which have another thread
+ * allocate while a size function measures. Set it only while no thread
+ * measures.
+ */
+EXTERNAL_VAR void (FIFTYONE_DEGREES_CALL_CONV
+	*fiftyoneDegreesMemoryTrackingMeasuringStarted)(void);
 
 /**
  * Stops the measurement #fiftyoneDegreesMemoryTrackingStartMeasuring started.
- * Points the allocation and free functions at the standard ones and resets
- * the counts, so read them first.
+ * Points the allocation and free functions at the standard ones, unless another
+ * thread still measures, and resets the counts, so read them first.
  */
 EXTERNAL void fiftyoneDegreesMemoryTrackingStopMeasuring();
 
@@ -3335,6 +3367,7 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesFileOpen(
 
 /**
  * Writes binary data to the file path provided, closing the file once finished.
+ * A new file has the permissions the process gives the files it creates.
  * @param fileName full path to the file to write to
  * @param data binary data to write
  * @param length the number of bytes in the data to be written
@@ -3350,6 +3383,9 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesFileWrite(
  * creating or copying the file, then the appropriate status code will be
  * returned. If the status code is anything other than
  * #FIFTYONE_DEGREES_STATUS_SUCCESS then the new file will not exist.
+ *
+ * Except on Windows, only the owner of the new file can write to it. Others
+ * can read it if the umask of the process lets them.
  * @param source path to the file to copy
  * @param destination path to the file to create
  * @return the result of the copy operation
@@ -3567,8 +3603,9 @@ EXTERNAL void fiftyoneDegreesFilePoolReset(fiftyoneDegreesFilePool *filePool);
 
 /**
  * Gets the last, file name, segment of the full file path.
- * @param filePath full path to the file.
- * @return the file name from the file path.
+ * @param filePath path to the file.
+ * @return the file name from the file path, which is the whole path if it has
+ * no separator.
  */
 EXTERNAL const char* fiftyoneDegreesFileGetFileName(const char *filePath);
 
@@ -4026,7 +4063,8 @@ fiftyoneDegreesCollectionHeaderFromMemory(
  * and the comparer are used to compare the current index with the value
  * being sought. If an item is found in the collection the item parameter
  * will contain that item when the method completes. The caller will therefore
- * need to release the item when it's finished with it.
+ * need to release the item when it's finished with it. If the comparer sets the
+ * exception, the item has already been released.
  * @param collection to be searched
  * @param item memory to be used to store the current value being compared. 
  * Will have a lock on the item at the index returned if an item is found.
@@ -4232,7 +4270,8 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesCollectionHeldApply(
  * @param buffer of at least the scan buffer size
  * @param position in the data file of the first record
  * @param count number of records
- * @param recordBytes size of each record
+ * @param recordBytes size of each record. Corrupt data is returned when there
+ * are records and the size is zero or larger than the scan buffer.
  * @param method called for each record
  * @param state provided to the method
  * @return the status of reading the records
@@ -4906,7 +4945,7 @@ EXTERNAL int fiftyoneDegreesIpAddressesCompare(
  * String structure containing its value and size which maps to the string 
  * byte format used in data files.
  *
- * @example
+ * @par Example
  * String:
  * 			Unsigned short – length – 10
  * 			Byte value – first character of string – '5'
@@ -4923,13 +4962,9 @@ typedef struct fiftyone_degrees_string_t {
  * @param initial pointer to string "head"
  * @return full (with tail) struct size
  */
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 EXTERNAL uint32_t fiftyoneDegreesStringGetFinalSize(
 	const void *initial,
 	fiftyoneDegreesException *exception);
-#else
-#define fiftyoneDegreesStringGetFinalSize NULL
-#endif
 
 
 #ifndef FIFTYONE_DEGREES_MEMORY_ONLY
@@ -6111,6 +6146,7 @@ FIFTYONE_DEGREES_CONFIG_ALL_IN_MEMORY_DEFAULT
 #endif
 
 #include <stdlib.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <assert.h>
 
@@ -6243,13 +6279,18 @@ EXTERNAL int32_t fiftyoneDegreesResourceHandleGetUse(
  * the replaced handle itself, a few tens of bytes, is kept until the manager
  * is freed, because a thread can still be reading it. If there is not enough
  * memory for the new handle, it is set to NULL and the manager is unchanged.
+ *
+ * The value returned, and not the handle, shows whether the resource was
+ * replaced.
  * @param manager the resource manager to initialise with the resource
  * @param newResource pointer to the resource which the manager should manage
  * access to
  * @param newResourceHandle points to the location the new handle should be
  * stored
+ * @return true if the resource was replaced, or false if there is not enough
+ * memory and the new resource stays with the caller
  */
-EXTERNAL void fiftyoneDegreesResourceReplace(
+EXTERNAL bool fiftyoneDegreesResourceReplace(
 	fiftyoneDegreesResourceManager *manager,
 	void *newResource,
 	fiftyoneDegreesResourceHandle **newResourceHandle);
@@ -7082,7 +7123,8 @@ EXTERNAL void fiftyoneDegreesEvidenceFree(
  * @param prefix enum indicating the category the entry belongs to
  * @param key string with null terminator
  * @param value string with null terminator
- * @returns the new evidence key value pair instance
+ * @returns the new evidence key value pair instance, or NULL if there was not
+ * enough memory for another array
  */
 EXTERNAL fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddString(
 	fiftyoneDegreesEvidenceKeyValuePairArray *evidence,
@@ -7099,13 +7141,38 @@ EXTERNAL fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddString(
  * array passed.
  * @param evidence pointer to the evidence array to add the entry to
  * @param prefix enum indicating the category the entry belongs to
- * @param pair used as the key and value for the new entry
- * @returns the new evidence key value pair instance
+ * @param pair used as the key and value for the new entry. Each is read up to
+ * its length.
+ * @returns the new evidence key value pair instance, or NULL if there was not
+ * enough memory for another array
  */
 EXTERNAL fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddPair(
 	fiftyoneDegreesEvidenceKeyValuePairArray* evidence,
 	fiftyoneDegreesEvidencePrefix prefix,
 	fiftyoneDegreesKeyValuePair pair);
+
+/**
+ * Gets the number of characters in the text of a key or value.
+ * @param text to measure, or NULL
+ * @param length number of characters that can be read
+ * @return the number of characters before the first null, or the length if
+ * there is no null
+ */
+EXTERNAL size_t fiftyoneDegreesEvidenceTextLength(
+	const char *text,
+	size_t length);
+
+/**
+ * Reads the integer at the start of the text as atoi does, up to
+ * the length. A number outside the range of an int is read as INT_MAX, or as
+ * INT_MIN if it's negative.
+ * @param text to read, or NULL
+ * @param length number of characters that can be read
+ * @return the integer, or 0 if the text doesn't start with one
+ */
+EXTERNAL int fiftyoneDegreesEvidenceTextToInteger(
+	const char *text,
+	size_t length);
 
 /**
  * Determines the evidence map prefix from the key. Evidence keys are
@@ -7221,7 +7288,8 @@ FIFTYONE_DEGREES_ARRAY_TYPE(
 	fiftyoneDegreesOverrideValue,
 	fiftyoneDegreesStatusCode status; /**< Success until a value cannot be
 									  stored, then insufficient capacity
-									  where the array was full, or
+									  where the array was full or the
+									  value was too long for a string, or
 									  insufficient memory where the value
 									  could not be copied */
 );
@@ -7337,7 +7405,9 @@ uint32_t fiftyoneDegreesOverrideValuesAdd(
  * free item and therefore works whether or not the array is full. Where the
  * property is new to the array and the array is full nothing is stored, the
  * values already held are left as they are, and the status of the array is
- * set to insufficient capacity for the caller to read.
+ * set to insufficient capacity for the caller to read. The same happens with
+ * a value that doesn't fit in a string, whether or not the array already holds
+ * a value for the property.
  * @param values the override values array to add the value to
  * @param requiredPropertyIndex the index in the dataset's required properties
  * of the property to override the value of
@@ -8127,15 +8197,32 @@ EXTERNAL void fiftyoneDegreesDataSetRelease(fiftyoneDegreesDataSetBase *dataSet)
 
 /**
  * Closes the data set by freeing anything which has been initialised at
- * creation. This does not free the data set structure itself.
+ * creation. This does not free the data set structure itself. It frees the temp
+ * directories in the configuration, so an engine that sets them must first
+ * call #fiftyoneDegreesDataSetCopyTempDirs.
  * @param dataSet pointer to the data set to complete
  */
 void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet);
 
 /**
+ * Replaces the temp directories in the configuration of the data set with a
+ * copy that belongs to the data set. An engine calls this as soon as it has
+ * copied the configuration, and #fiftyoneDegreesDataSetFree frees them.
+ * @param dataSet pointer to the data set with its config member set
+ * @return #FIFTYONE_DEGREES_STATUS_SUCCESS, or
+ * #FIFTYONE_DEGREES_STATUS_INSUFFICIENT_MEMORY with no temp directories
+ */
+fiftyoneDegreesStatusCode fiftyoneDegreesDataSetCopyTempDirs(
+	fiftyoneDegreesDataSetBase *dataSet);
+
+/**
  * Reload the data set being used by the resource manager using a data file
  * loaded into contiguous memory. When initialising the data, the configuration
  * that manager was first created with is used.
+ *
+ * If the configuration has freeData set, the memory is freed with the new data
+ * set, or before this returns if the reload fails. Otherwise it stays with the
+ * caller.
  *
  * If the data passed in is successfully initialised, the current data set is
  * replaced The old data will remain in memory until the last reference to it
@@ -8214,6 +8301,10 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromFile(
  * Reload the data set being used by the resource manager using a data file \
  * loaded into contiguous memory. When initialising the data, the configuration \
  * that manager was first created with is used. \
+ * \
+ * If the configuration has freeData set, the memory is freed with the new data \
+ * set, or before this returns if the reload fails. Otherwise it stays with the \
+ * caller. \
  * \
  * If the data passed in is successfully initialised, the current data set is \
  * replaced The old data will remain in memory until the last reference to it \
@@ -8726,19 +8817,19 @@ EXTERNAL uint32_t fiftyoneDegreesResultsGetOverrideValues(
 /**
  * Structure containing raw bytes and size from data files.
  *
- * @example
+ * @par Example
  * String:
  * 			Short – length – 10
  * 			Byte value – first character of string – '5'
- * @example
+ * @par Example
  * Byte array:
  * 			Short – length – 3
  * 			Byte[] – bytes – [ 1, 2 ]
- * @example
+ * @par Example
  * IP (v4) address:
  * 			Short – length – 5
  * 			Byte[] – IP – [ 1, 2, 3, 4 ]
- * @example
+ * @par Example
  * WKB (value of  POINT(2.0 4.0)):
  * 			Unsigned short – length - 21
  * 			Byte[] – value – [
@@ -9150,15 +9241,12 @@ typedef bool(*fiftyoneDegreesProfileIterateValueIndexesMethod)(
 /**
  * Gets size of Profile with trailing values.
  * @param initial pointer to profile "head"
- * @return full (with tail) struct size
+ * @return full (with tail) struct size, or the largest uint32_t when the size
+ * is more
  */
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 EXTERNAL uint32_t fiftyoneDegreesProfileGetFinalSize(
 	const void *initial,
 	fiftyoneDegreesException * const exception);
-#else
-#define fiftyoneDegreesProfileGetFinalSize NULL
-#endif
 
 /**
  * Gets the profile associated with the profileId or NULL if there is no
@@ -9306,7 +9394,11 @@ EXTERNAL uint32_t fiftyoneDegreesProfileIterateProfilesForPropertyWithTypeAndVal
  * @param profiles collection containing the profiles referenced by the profile
  * offsets
  * @param profileOffsets collection containing all profile offsets (any form)
- * @param offsetValueExtractor converts `profileOffsets` value to "pure" offset
+ * @param offsetValueExtractor converts `profileOffsets` value to "pure" offset.
+ * #fiftyoneDegreesProfileOffsetToPureOffset needs values that are at least the
+ * size of a #fiftyoneDegreesProfileOffset, and smaller ones are corrupt data.
+ * Any other extractor needs at least 4 bytes, and must read only the first 4 of
+ * a value that is smaller than a #fiftyoneDegreesProfileOffset
  * @param propertyName name of the property the value relates to
  * @param valueName name of the value to iterate the profiles for
  * @param state pointer to data needed by the callback method
@@ -10162,6 +10254,10 @@ typedef enum {
 
 /**
  * Converts WKB geometry bytes to WKT string and writes it to string builder.
+ * The bytes must hold the whole geometry, as its size isn't given. Where the
+ * size is known, use
+ * #fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder instead. Geometries more
+ * than 32 deep inside each other set the exception to corrupt data.
  * @param wellKnownBinary bytes of WKB geometry.
  * @param reductionMode type/value reduction applied to decrease WKB size.
  * @param decimalPlaces precision for numbers (places after the decimal dot).
@@ -10178,7 +10274,31 @@ fiftyoneDegreesWriteWkbAsWktToStringBuilder
  fiftyoneDegreesException *exception);
 
 /**
+ * Converts WKB geometry bytes to WKT string and writes it to string builder,
+ * reading no more than the size given. Writing stops at the first part of the
+ * geometry that can't be read. A geometry that needs more bytes than the size,
+ * or that has geometries more than 32 deep inside each other, sets the
+ * exception to corrupt data.
+ * @param wellKnownBinary bytes of WKB geometry.
+ * @param size number of bytes in the geometry.
+ * @param reductionMode type/value reduction applied to decrease WKB size.
+ * @param decimalPlaces precision for numbers (places after the decimal dot).
+ * @param builder string builder to write WKT into.
+ * @param exception pointer to the exception struct.
+ */
+EXTERNAL void
+fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder
+(const unsigned char *wellKnownBinary,
+ size_t size,
+ fiftyoneDegreesWkbtotReductionMode reductionMode,
+ uint8_t decimalPlaces,
+ fiftyoneDegreesStringBuilder *builder,
+ fiftyoneDegreesException *exception);
+
+/**
  * Converts WKB geometry bytes to WKT string written into provided buffer.
+ * The bytes must hold the whole geometry, as its size isn't given. Geometries
+ * more than 32 deep inside each other set the exception to corrupt data.
  * @param wellKnownBinary bytes of WKB geometry.
  * @param reductionMode type/value reduction applied to decrease WKB size.
  * @param buffer buffer to write WKT geometry into.
@@ -10691,6 +10811,8 @@ MAP_TYPE(WeightedItemList)
 #define StringCompare fiftyoneDegreesStringCompare /**< Synonym for #fiftyoneDegreesStringCompare function. */
 #define StringSubString fiftyoneDegreesStringSubString /**< Synonym for #fiftyoneDegreesSubString function. */
 #define OverridesExtractFromEvidence fiftyoneDegreesOverridesExtractFromEvidence /**< Synonym for #fiftyoneDegreesOverridesExtractFromEvidence function. */
+#define EvidenceTextLength fiftyoneDegreesEvidenceTextLength /**< Synonym for #fiftyoneDegreesEvidenceTextLength function. */
+#define EvidenceTextToInteger fiftyoneDegreesEvidenceTextToInteger /**< Synonym for #fiftyoneDegreesEvidenceTextToInteger function. */
 #define EvidenceIterate fiftyoneDegreesEvidenceIterate /**< Synonym for #fiftyoneDegreesEvidenceIterate function. */
 #define EvidenceIterateForHeaders fiftyoneDegreesEvidenceIterateForHeaders /**< Synonym for #fiftyoneDegreesEvidenceIterateForHeaders function. */
 #define CacheRelease fiftyoneDegreesCacheRelease /**< Synonym for #fiftyoneDegreesCacheRelease function. */
@@ -10826,6 +10948,7 @@ MAP_TYPE(WeightedItemList)
 #define ResultsGetOverrideValues fiftyoneDegreesResultsGetOverrideValues /**< Synonym for #fiftyoneDegreesResultsGetOverrideValues function. */
 #define PropertiesGetPropertyIndexFromRequiredIndex fiftyoneDegreesPropertiesGetPropertyIndexFromRequiredIndex /**< Synonym for #fiftyoneDegreesPropertiesGetPropertyIndexFromRequiredIndex function. */
 #define DataSetRelease fiftyoneDegreesDataSetRelease /**< Synonym for #fiftyoneDegreesDataSetRelease function. */
+#define DataSetCopyTempDirs fiftyoneDegreesDataSetCopyTempDirs /**< Synonym for #fiftyoneDegreesDataSetCopyTempDirs function. */
 #define DataSetReset fiftyoneDegreesDataSetReset /**< Synonym for #fiftyoneDegreesDataSetReset function. */
 #define DataSetInitProperties fiftyoneDegreesDataSetInitProperties /**< Synonym for #fiftyoneDegreesDataSetInitProperties function. */
 #define DataSetInitHeaders fiftyoneDegreesDataSetInitHeaders /**< Synonym for #fiftyoneDegreesDataSetInitHeaders function. */
@@ -10896,6 +11019,7 @@ MAP_TYPE(WeightedItemList)
 #define IpAddressesCompare fiftyoneDegreesIpAddressesCompare /**< Synonym for fiftyoneDegreesIpAddressesCompare */
 #define ConvertWkbToWkt fiftyoneDegreesConvertWkbToWkt /**< Synonym for fiftyoneDegreesConvertWkbToWkt */
 #define WriteWkbAsWktToStringBuilder fiftyoneDegreesWriteWkbAsWktToStringBuilder /**< Synonym for fiftyoneDegreesWriteWkbAsWktToStringBuilder */
+#define WriteWkbOfSizeAsWktToStringBuilder fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder /**< Synonym for fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder */
 #define WeightedItemListInit fiftyoneDegreesWeightedItemListInit /**< Synonym for fiftyoneDegreesWeightedItemListInit */
 #define WeightedItemListRelease fiftyoneDegreesWeightedItemListRelease /**< Synonym for fiftyoneDegreesWeightedItemListRelease */
 #define WeightedItemListFree fiftyoneDegreesWeightedItemListFree /**< Synonym for fiftyoneDegreesWeightedItemListFree */
@@ -11281,18 +11405,20 @@ static CacheNode* cacheLoad(
 	if (node != NULL) {
 		node->activeCount = 1;
 
-		// Load the data into then node setting the valid flag to indicate if
-		// the item was loaded correctly.
+		// Load the data into the node, which holds none until it is loaded.
+		node->data.used = 0;
 		shard->cache->load(
 			shard->cache->loaderState,
 			&node->data,
 			key,
 			exception);
 
-		// If not exception then add the node to the head of the tree. The key
-		// hash was already computed by the caller, so reuse it rather than
-		// invoking the (potentially expensive) hash function a second time.
-		if (EXCEPTION_OKAY) {
+		// If the load gave some data then add the node to the head of the
+		// tree. With exceptions disabled, or no exception to set, having no
+		// data is the only sign that the load failed. The key hash was
+		// already computed by the caller, so reuse it rather than invoking the
+		// (potentially expensive) hash function a second time.
+		if (EXCEPTION_OKAY && node->data.used > 0) {
 			node->tree.key = keyHash;
 			TreeInsert(&node->tree);
 		}
@@ -11338,6 +11464,7 @@ fiftyoneDegreesCache* fiftyoneDegreesCacheCreate(
 	fiftyoneDegreesCacheHashCodeMethod hash,
 	const void *state) {
 	size_t cacheSize, nodesSize, shardsSize;
+	uint32_t shardCapacity;
 	uint16_t shardCount;
 	Cache *cache;
 
@@ -11360,8 +11487,16 @@ fiftyoneDegreesCache* fiftyoneDegreesCacheCreate(
 	// of nodes and header together so they're in the same continuous memory
 	// space and can be allocated and freed in a single operation.
 	shardsSize = sizeof(CacheShard) * shardCount;
-	nodesSize = sizeof(CacheNode) *
-		cacheShardCapacity(capacity, shardCount) * shardCount;
+	shardCapacity = cacheShardCapacity(capacity, shardCount);
+
+	// There must be room for the capacity in the member of the cache that
+	// holds it, and for the size of the nodes in the size to allocate.
+	if (shardCapacity > (uint32_t)INT32_MAX / shardCount ||
+		(size_t)shardCapacity * shardCount >
+		(SIZE_MAX - sizeof(Cache) - shardsSize) / sizeof(CacheNode)) {
+		return NULL;
+	}
+	nodesSize = sizeof(CacheNode) * shardCapacity * shardCount;
 	cacheSize = sizeof(Cache) + shardsSize + nodesSize;
 	cache = (Cache*)Malloc(cacheSize);
 	if (cache != NULL) {
@@ -11379,8 +11514,7 @@ fiftyoneDegreesCache* fiftyoneDegreesCacheCreate(
 		cache->hits = 0;
 		cache->misses = 0;
 		cache->shardCount = shardCount;
-		cache->capacity =
-			cacheShardCapacity(capacity, shardCount) * shardCount;
+		cache->capacity = shardCapacity * shardCount;
 
 		// Initialise the linked lists and binary tree.
 		cacheInit(cache);
@@ -11535,7 +11669,6 @@ int64_t fiftyoneDegreesCacheHash64(const void *key) {
  */
 
 
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 static uint32_t fiftyoneDegreesGetFinalByteArraySize(
     const void *initial,
     fiftyoneDegreesException * const exception) {
@@ -11543,9 +11676,6 @@ static uint32_t fiftyoneDegreesGetFinalByteArraySize(
     return (uint32_t)(sizeof(uint16_t) +
         fiftyoneDegreesUnalignedReadUint16(initial));
 }
-#else
-#define fiftyoneDegreesGetFinalByteArraySize NULL
-#endif
 
 #ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 EXTERNAL uint32_t fiftyoneDegreesThrowUnsupportedStoredValueType(
@@ -11880,23 +12010,149 @@ static void freeCacheCollection(Collection *collection) {
 
 #endif
 
+/**
+ * Keeps a function that only runs when a read fails out of the functions that
+ * call it, and has the compiler lay out the calls to it as the unlikely ones.
+ */
+#if defined(__GNUC__)
+#define COLLECTION_COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define COLLECTION_COLD __declspec(noinline)
+#else
+#define COLLECTION_COLD
+#endif
+
+/**
+ * True if the item isn't a string, or is one that ends with the null that its
+ * size counts.
+ */
+static inline bool isStringEnded(
+	const CollectionKeyType * const keyType,
+	const byte * const ptr,
+	const uint32_t size) {
+	return keyType->valueType != FIFTYONE_DEGREES_PROPERTY_VALUE_TYPE_STRING ||
+		keyType->getFinalSizeMethod == NULL ||
+		(size > keyType->initialBytesCount && ptr[size - 1] == '\0');
+}
+
+/**
+ * True if the bytes available from the pointer hold the whole item, whose
+ * size is in its first bytes when it isn't the same for every item of its
+ * type, and a string ends as it should. A stored value of a type that isn't
+ * supported has no size to check.
+ */
+static inline bool isWholeItem(
+	const CollectionKeyType * const keyType,
+	const byte * const ptr,
+	const uint64_t available,
+	Exception *exception) {
+	const uint32_t initial = keyType->initialBytesCount;
+	if (initial > available) {
+		return false;
+	}
+	if (keyType->getFinalSizeMethod == NULL ||
+		keyType->getFinalSizeMethod ==
+			fiftyoneDegreesThrowUnsupportedStoredValueType) {
+		return true;
+	}
+	const uint32_t size = keyType->getFinalSizeMethod(ptr, exception);
+	if (size < keyType->initialBytesCount || size > available) {
+		return false;
+	}
+	return isStringEnded(keyType, ptr, size);
+}
+
+/**
+ * True if an item of the type can be read at an index below the count of a
+ * collection whose items all have the same size. Every such item is inside the
+ * collection, so the type only has to be no larger than the items are. A
+ * collection of single bytes can also be read in runs, which must end inside
+ * it.
+ */
+static inline bool isFixedItem(
+	const Collection * const collection,
+	const CollectionKeyType * const keyType,
+	const uint32_t index) {
+	return keyType == NULL ||
+		keyType->initialBytesCount <= collection->elementSize ||
+		(collection->elementSize == 1 &&
+		keyType->initialBytesCount <= collection->size &&
+		index <= collection->size - keyType->initialBytesCount);
+}
+
+/**
+ * Sets the exception and leaves the item holding nothing, including when
+ * exceptions are disabled.
+ * @return NULL for the caller to return
+ */
+COLLECTION_COLD static void* getMemoryFailed(
+	Item *item,
+	const StatusCode status,
+	Exception *exception) {
+	(void)status; // Not used when exceptions are disabled.
+	(void)exception;
+	GET_EXCEPTION_SET(status);
+	DataReset(&item->data);
+	item->handle = NULL;
+	item->collection = NULL;
+	return NULL;
+}
+
 static void* getMemoryVariable(
 	const Collection *collection,
 	const CollectionKey * const key,
 	Item *item,
 	Exception *exception) {
 	CollectionMemory *memory = (CollectionMemory*)collection->state;
-	(void)exception; // Not used when exceptions are disabled.
-	if (key->indexOrOffset.offset < collection->size) {
-		item->data.ptr = memory->firstByte + (size_t)COLLECTION_UNITS_TO_BYTES(
-			COLLECTION_OFFSET_SHIFT(collection),
-			key->indexOrOffset.offset);
-		assert(item->data.ptr < memory->lastByte);
-		item->collection = collection;
+	if (key->indexOrOffset.offset >= collection->size) {
+		return getMemoryFailed(
+			item,
+			COLLECTION_OFFSET_OUT_OF_RANGE,
+			exception);
 	}
-	else {
-		GET_EXCEPTION_SET(COLLECTION_OFFSET_OUT_OF_RANGE);
+	byte * const ptr = memory->firstByte + (size_t)COLLECTION_UNITS_TO_BYTES(
+		COLLECTION_OFFSET_SHIFT(collection),
+		key->indexOrOffset.offset);
+	assert(ptr < memory->lastByte);
+
+	if (key->keyType != NULL &&
+		isWholeItem(
+			key->keyType,
+			ptr,
+			(uint64_t)(memory->lastByte - ptr),
+			exception) == false) {
+		return getMemoryFailed(item, CORRUPT_DATA, exception);
 	}
+	item->data.ptr = ptr;
+	item->collection = collection;
+	return ptr;
+}
+
+/**
+ * Gets an item whose type is larger than the items of the collection, which
+ * only a run of single bytes can be, or sets the exception if there is no
+ * such item. It has the same parameters as the get method, which then has
+ * nothing to keep in case it is called.
+ */
+COLLECTION_COLD static void* getMemoryFixedOther(
+	const Collection *collection,
+	const CollectionKey * const key,
+	Item *item,
+	Exception *exception) {
+	CollectionMemory *memory = (CollectionMemory*)collection->state;
+	const uint32_t index = key->indexOrOffset.index;
+	if (index >= collection->count) {
+		return getMemoryFailed(
+			item,
+			COLLECTION_INDEX_OUT_OF_RANGE,
+			exception);
+	}
+	if (isFixedItem(collection, key->keyType, index) == false) {
+		return getMemoryFailed(item, CORRUPT_DATA, exception);
+	}
+	item->data.ptr = memory->firstByte +
+		(uint64_t)index * collection->elementSize;
+	item->collection = collection;
 	return item->data.ptr;
 }
 
@@ -11906,15 +12162,18 @@ static void* getMemoryFixed(
 	Item *item,
 	Exception *exception) {
 	CollectionMemory *memory = (CollectionMemory*)collection->state;
-	(void)exception; // Not used when exceptions are disabled.
-	if (key->indexOrOffset.index < collection->count) {
-		item->data.ptr = memory->firstByte + ((uint64_t)key->indexOrOffset.index * collection->elementSize);
-		assert(item->data.ptr < memory->lastByte);
-		item->collection = collection;
+	const uint32_t index = key->indexOrOffset.index;
+	const uint32_t elementSize = collection->elementSize;
+	if (index >= collection->count || (
+		key->keyType != NULL &&
+		key->keyType->initialBytesCount > elementSize)) {
+		return getMemoryFixedOther(collection, key, item, exception);
 	}
-	else {
-		GET_EXCEPTION_SET(COLLECTION_INDEX_OUT_OF_RANGE);
-	}
+
+	// Every item below the count is inside the collection.
+	item->data.ptr = memory->firstByte + (uint64_t)index * elementSize;
+	assert(item->data.ptr < memory->lastByte);
+	item->collection = collection;
 	return item->data.ptr;
 }
 
@@ -11995,6 +12254,32 @@ static void* getFromCache(
 	return ptr;
 }
 
+/** The bits of the hash of a key that hold its offset or index. */
+#define CACHE_KEY_OFFSET_BITS 32
+
+/** The bits that hold the number of bytes at the start of the type. */
+#define CACHE_KEY_INITIAL_BYTES_BITS 15
+
+/**
+ * Used by the cache to tell its items apart. An item is loaded with the size
+ * of its type, so the same offset read as another type is another item.
+ * @param key pointer to a collection key
+ * @return the offset or index of the key with the type above it
+ */
+static int64_t hashCollectionKey(const void *key) {
+	const CollectionKey * const collectionKey = (const CollectionKey*)key;
+	const CollectionKeyType * const keyType = collectionKey->keyType;
+	uint64_t type = 0;
+	if (keyType != NULL) {
+		type = (((uint64_t)keyType->valueType << 1) |
+			(keyType->getFinalSizeMethod != NULL ? 1 : 0)) <<
+			CACHE_KEY_INITIAL_BYTES_BITS;
+		type ^= keyType->initialBytesCount;
+	}
+	return (int64_t)(type << CACHE_KEY_OFFSET_BITS |
+		collectionKey->indexOrOffset.offset);
+}
+
 /**
  * Loads the data for the key into the data structure passed to the method.
  * @param state information used for the load operation.
@@ -12049,11 +12334,25 @@ static void loaderCache(
 
 #endif
 
+/**
+ * True if the count and the length of the header agree. A count is only given
+ * for items that all have the same size, so the length must be that many
+ * whole items of at least one byte.
+ */
+static bool isCountInLength(const CollectionHeader *header) {
+	return header->count == 0 ||
+		(header->length >= header->count &&
+		header->length % header->count == 0);
+}
+
 static Collection* createCollection(
 	size_t sizeOfState,
 	CollectionHeader *header,
 	const char * const typeName
 	COLLECTION_SHIFT_PARAM) {
+	if (isCountInLength(header) == false) {
+		return NULL;
+	}
 	Collection *collection = (Collection*)Malloc(sizeof(Collection));
 	if (collection != NULL) {
 		collection->state = Malloc(sizeOfState);
@@ -12230,7 +12529,7 @@ static Collection* createFromFileCached(
 		capacity,
 		concurrency,
 		loaderCache,
-		fiftyoneDegreesCacheHash32,
+		hashCollectionKey,
 		cache->source);
 
 	if (cache->cache == NULL) {
@@ -12299,6 +12598,17 @@ static Collection* createFromFileMaybeCached(
 
 #endif
 
+/**
+ * Gets the length in bytes of the items. More than the header can store
+ * becomes the most it can store, so that the length is never too short.
+ */
+static uint32_t getLengthOfItems(
+	const uint32_t count,
+	const uint32_t elementSize) {
+	const uint64_t length = (uint64_t)count * elementSize;
+	return length > UINT32_MAX ? UINT32_MAX : (uint32_t)length;
+}
+
 fiftyoneDegreesCollectionHeader fiftyoneDegreesCollectionHeaderFromMemory(
 	fiftyoneDegreesMemoryReader *reader,
 	uint32_t elementSize,
@@ -12313,7 +12623,7 @@ fiftyoneDegreesCollectionHeader fiftyoneDegreesCollectionHeaderFromMemory(
 	if (isCount) {
 		// The next integer is the count of items in the data structure.
 		header.count = UnalignedReadUint32(reader->current);
-		header.length = header.count * elementSize;
+		header.length = getLengthOfItems(header.count, elementSize);
 	}
 	else {
 		// The next integer is the size of the data structure.
@@ -12340,6 +12650,14 @@ static fiftyoneDegreesCollection* collectionCreateFromMemory(
 	// Validate the header and the reader are in sync at the correct position.
 	if ((FileOffsetUnsigned)(reader->current - reader->startByte) !=
 		header.startPosition) {
+		return NULL;
+	}
+
+	// The memory must hold every byte of the collection. Checked before the
+	// reader moves, as a position past the end can't always be a pointer.
+	if (reader->current > reader->lastByte ||
+		(uint64_t)COLLECTION_UNITS_TO_BYTES(offsetShift, header.length) >
+			(uint64_t)(reader->lastByte - reader->current)) {
 		return NULL;
 	}
 
@@ -12431,7 +12749,7 @@ fiftyoneDegreesCollectionHeader fiftyoneDegreesCollectionHeaderFromFile(
 		if (isCount) {
 			// The integer is the count of items in the data structure.
 			header.count = sizeOrCount;
-			header.length = header.count * elementSize;
+			header.length = getLengthOfItems(header.count, elementSize);
 		}
 		else {
 			// The integer is the size of the data structure.
@@ -12661,11 +12979,17 @@ void* fiftyoneDegreesCollectionReadFileFixed(
 
 		// Get a handle to read the item with, checking the offset as
 		// CollectionReadFilePosition does.
-		if (offset < file->collection->size) {
-			handle = FileHandleGet(file->reader, exception);
+		if (offset >= file->collection->size) {
+			EXCEPTION_SET(COLLECTION_OFFSET_OUT_OF_RANGE);
+		}
+		else if (isFixedItem(
+			file->collection,
+			key->keyType,
+			key->indexOrOffset.index) == false) {
+			EXCEPTION_SET(CORRUPT_DATA);
 		}
 		else {
-			EXCEPTION_SET(COLLECTION_OFFSET_OUT_OF_RANGE);
+			handle = FileHandleGet(file->reader, exception);
 		}
 		if (handle != NULL && EXCEPTION_OKAY) {
 
@@ -12722,11 +13046,20 @@ static void* readFileVariable(
 	fiftyoneDegreesData *data,
 	uint32_t offset,
 	void *initial,
-	size_t initialSize,
-	fiftyoneDegreesCollectionGetVariableSizeMethod getFinalSize,
+	const CollectionKeyType * const keyType,
 	Exception *exception) {
 	uint32_t bytesNeeded, leftToRead;
 	void *ptr = NULL;
+	const size_t initialSize = keyType->initialBytesCount;
+
+	// The bytes from the start of the item to the end of the collection.
+	const uint64_t available = (uint64_t)COLLECTION_UNITS_TO_BYTES(
+		COLLECTION_OFFSET_SHIFT(fileCollection->collection),
+		fileCollection->collection->size - offset);
+	if (initialSize > available) {
+		EXCEPTION_SET(CORRUPT_DATA);
+		return NULL;
+	}
 
 	// Set the file position to the start of the item being read. The offset
 	// is converted from the collection's offset units to bytes.
@@ -12742,8 +13075,14 @@ static void* readFileVariable(
 		if ((!initialSize) || (fread(initial, initialSize, 1, handle->file) == 1)) {
 
 			// Calculate the number of bytes needed to store the item.
-			bytesNeeded = getFinalSize ? getFinalSize(initial, exception) : (uint32_t)initialSize;
+			bytesNeeded = keyType->getFinalSizeMethod ?
+				keyType->getFinalSizeMethod(initial, exception) :
+				(uint32_t)initialSize;
 			if (EXCEPTION_FAILED) {
+				return NULL;
+			}
+			if (bytesNeeded < initialSize || bytesNeeded > available) {
+				EXCEPTION_SET(CORRUPT_DATA);
 				return NULL;
 			}
 
@@ -12760,14 +13099,7 @@ static void* readFileVariable(
 					if (fread(data->ptr + initialSize,
 						leftToRead,
 						1,
-						handle->file) == 1) {
-
-						// The whole item is in the data structure. Set the
-						// bytes used and the pointer to be returned.
-						data->used = bytesNeeded;
-						ptr = data->ptr;
-					}
-					else {
+						handle->file) != 1) {
 
 						// The read failed so free the memory allocated and set
 						// the status code. The data is reset so that nothing
@@ -12776,6 +13108,29 @@ static void* readFileVariable(
 						DataReset(data);
 						EXCEPTION_SET(COLLECTION_FILE_READ_FAIL);
 					}
+					else if (isStringEnded(
+						keyType,
+						data->ptr,
+						bytesNeeded) == false) {
+						Free(data->ptr);
+						DataReset(data);
+						EXCEPTION_SET(CORRUPT_DATA);
+					}
+					else {
+
+						// The whole item is in the data structure. Set the
+						// bytes used and the pointer to be returned.
+						data->used = bytesNeeded;
+						ptr = data->ptr;
+					}
+				}
+				else if (isStringEnded(
+					keyType,
+					data->ptr,
+					bytesNeeded) == false) {
+					Free(data->ptr);
+					DataReset(data);
+					EXCEPTION_SET(CORRUPT_DATA);
 				}
 				else {
 
@@ -12833,8 +13188,7 @@ void* fiftyoneDegreesCollectionReadFileVariable(
 				data, 
 				key->indexOrOffset.offset,
 				initial,
-				key->keyType->initialBytesCount,
-				key->keyType->getFinalSizeMethod,
+				key->keyType,
 				exception);
 			FileHandleRelease(handle);
 		}
@@ -12898,7 +13252,11 @@ long fiftyoneDegreesCollectionBinarySearch(
 		lower = lowerKey.index,
 		middle;
 	int comparisonResult;
+	// The caller can release the item whatever is found, so one that no get
+	// sets must hold nothing.
 	DataReset(&item->data);
+	item->handle = NULL;
+	item->collection = NULL;
 	while (lower <= upper) {
 
 		// Get the middle index for the next item to be compared.
@@ -12919,6 +13277,7 @@ long fiftyoneDegreesCollectionBinarySearch(
 		// just returned.
 		comparisonResult = comparer(state, item, middleKey, exception);
 		if (EXCEPTION_FAILED) {
+			COLLECTION_RELEASE(collection, item);
 			return 0;
 		}
 
@@ -12970,8 +13329,9 @@ typedef struct collection_held_t {
 
 /**
  * Gets an item from the range that holds it, or from the source when no range
- * does. The key's block gives the first range that could hold it. Each range
- * holds whole records, so an item that starts in a range ends in it.
+ * does. The key's block gives the first range that could hold it. An item that
+ * starts in a range and doesn't end in it is got from the source, which has
+ * the bytes after the range or sets the exception.
  */
 static void* collectionHeldGet(
 	const Collection *collection,
@@ -12992,6 +13352,19 @@ static void* collectionHeldGet(
 			if (position < range->end) {
 				byte * const ptr = range->memory + (size_t)(
 					(uint64_t)(position - range->first) * state->unitBytes);
+				if (key->keyType != NULL && (
+					(collection->elementSize > 0 &&
+					isFixedItem(
+						collection,
+						key->keyType,
+						position) == false) ||
+					isWholeItem(
+						key->keyType,
+						ptr,
+						(uint64_t)(range->end - position) * state->unitBytes,
+						exception) == false)) {
+					break;
+				}
 				item->data.ptr = ptr;
 				item->handle = NULL;
 				item->collection = collection;
@@ -13229,6 +13602,11 @@ StatusCode fiftyoneDegreesCollectionHeldScan(
 	void *state) {
 	if (count == 0) {
 		return SUCCESS;
+	}
+	// The buffer must hold at least one record of at least one byte.
+	if (recordBytes == 0 ||
+		recordBytes > FIFTYONE_DEGREES_COLLECTION_HELD_SCAN_BUFFER_BYTES) {
+		return CORRUPT_DATA;
 	}
 	if (FileSeek(file, (FileOffset)position, SEEK_SET) != 0) {
 		return COLLECTION_FILE_SEEK_FAIL;
@@ -13717,9 +14095,12 @@ static StatusCode replace(
 
 	// Switch the active data set for the new one. If there is not enough
 	// memory to do so, the data set in use stays, and the replacement is
-	// freed with the engine's free method, which frees all it holds.
-	ResourceReplace(manager, replacement, &replacement->handle);
-	if (replacement->handle == NULL) {
+	// freed with the engine's free method, which frees all it holds. The
+	// value returned says which of them is in use.
+	if (ResourceReplace(
+		manager,
+		replacement,
+		&replacement->handle) == false) {
 		freeDataSet(replacement);
 		return INSUFFICIENT_MEMORY;
 	}
@@ -13776,6 +14157,38 @@ static StatusCode initWithTempFile(
 	return SUCCESS;
 }
 
+fiftyoneDegreesStatusCode fiftyoneDegreesDataSetCopyTempDirs(
+	fiftyoneDegreesDataSetBase *dataSet) {
+	ConfigBase *config = (ConfigBase*)CONFIG(dataSet);
+	const char **source = config->tempDirs;
+	const int count = source == NULL ? 0 : config->tempDirCount;
+	size_t size = count * sizeof(const char*);
+	config->tempDirs = NULL;
+	config->tempDirCount = 0;
+	if (count <= 0) {
+		return SUCCESS;
+	}
+
+	// The names follow the array in the same memory.
+	for (int i = 0; i < count; i++) {
+		size += strlen(source[i]) + 1;
+	}
+	const char **copy = (const char**)Malloc(size);
+	if (copy == NULL) {
+		return INSUFFICIENT_MEMORY;
+	}
+	char *name = (char*)(copy + count);
+	for (int i = 0; i < count; i++) {
+		const size_t length = strlen(source[i]) + 1;
+		memcpy(name, source[i], length);
+		copy[i] = name;
+		name += length;
+	}
+	config->tempDirs = copy;
+	config->tempDirCount = count;
+	return SUCCESS;
+}
+
 void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet) {
 
 	// Free the memory used for the index of property and profile values.
@@ -13811,6 +14224,14 @@ void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet) {
 	// Delete the temp file if one was used.
 	if (CONFIG(dataSet)->useTempFile == true) {
 		FileDelete(dataSet->fileName);
+	}
+
+	// Free the data set's copy of the temp directories.
+	if (CONFIG(dataSet)->tempDirs != NULL) {
+		ConfigBase *config = (ConfigBase*)CONFIG(dataSet);
+		Free((void*)config->tempDirs);
+		config->tempDirs = NULL;
+		config->tempDirCount = 0;
 	}
 }
 
@@ -13992,13 +14413,16 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromMemory(
 	// Allocate memory for the replacement dataset.
 	StatusCode status = allocate(&replacement, dataSetSize);
 	if (status != SUCCESS) {
+		// There is no data set to free the memory with, so free it here.
+		if (config != NULL && ((const ConfigBase*)config)->freeData) {
+			Free(source);
+		}
 		DataSetRelease(existing);
 		return status;
 	}
 
-	// Set the memory to free pointer to NULL to indicate that when this
-	// new data set is released the memory shouldn't be freed by 51Degrees but
-	// by the consumer of the service.
+	// There is no memory to free with the data set until initDataSet sets it,
+	// which it does where the configuration has freeData set.
 	replacement->memoryToFree = NULL;
 
 	// Initialise the new data set with the data pointed to by source.
@@ -14160,6 +14584,7 @@ bool fiftyoneDegreesDateIsValid(const fiftyoneDegreesDate *date) {
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
+#include <limits.h>
 
 typedef struct evidence_iterate_state_t {
 	EvidenceKeyValuePairArray *evidence;
@@ -14256,7 +14681,7 @@ static bool findHeaderEvidenceCallback(
 
 /**
  * Finds the evidence pair that matches the header. Returns null if a pair does
- * not exist.
+ * not exist, or if it has a length but no value.
  */
 static EvidenceKeyValuePair* findHeaderEvidence(
 	EvidenceKeyValuePairArray* evidence,
@@ -14264,6 +14689,11 @@ static EvidenceKeyValuePair* findHeaderEvidence(
 	Header* header) {
 	evidenceFindState state = { header, NULL };
 	evidenceIterate(evidence, prefixes, &state, findHeaderEvidenceCallback);
+	if (state.pair != NULL &&
+		state.pair->parsedValue == NULL &&
+		state.pair->parsedLength > 0) {
+		return NULL;
+	}
 	return state.pair;
 }
 
@@ -14462,6 +14892,9 @@ fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddPair(
 			if (evidence->next == NULL) {
 				evidence->next = EvidenceCreate(
 					evidence->capacity == 0 ? 1 : evidence->capacity);
+				if (evidence->next == NULL) {
+					return NULL;
+				}
 				evidence->next->prev = evidence;
 			}
 			// Move to the next evidence array.
@@ -14478,6 +14911,41 @@ fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddString(
 	const char* value) {
 	KeyValuePair pair = { key, strlen(key), value, strlen(value) };
 	return EvidenceAddPair(evidence, prefix, pair);
+}
+
+size_t fiftyoneDegreesEvidenceTextLength(
+	const char* text,
+	size_t length) {
+	if (text == NULL) {
+		return 0;
+	}
+	const char* const end = (const char*)memchr(text, '\0', length);
+	return end == NULL ? length : (size_t)(end - text);
+}
+
+int fiftyoneDegreesEvidenceTextToInteger(const char* text, size_t length) {
+	int64_t value = 0;
+	bool negative = false;
+	size_t i = 0;
+	length = EvidenceTextLength(text, length);
+	while (i < length &&
+		(text[i] == ' ' || (text[i] >= '\t' && text[i] <= '\r'))) {
+		i++;
+	}
+	if (i < length && (text[i] == '-' || text[i] == '+')) {
+		negative = text[i] == '-';
+		i++;
+	}
+	// Stops at the end of the range of an int, which more digits can't change.
+	const int64_t limit = negative ? -(int64_t)INT_MIN : (int64_t)INT_MAX;
+	for (; i < length && text[i] >= '0' && text[i] <= '9'; i++) {
+		value = value * 10 + (text[i] - '0');
+		if (value >= limit) {
+			value = limit;
+			break;
+		}
+	}
+	return (int)(negative ? -value : value);
 }
 
 uint32_t fiftyoneDegreesEvidenceIterate(
@@ -14624,14 +15092,16 @@ const char* fiftyoneDegreesExceptionGetMessage(
 		length += exception->func != NULL ? strlen(exception->func) : 0;
 		length += 10; // add 10 for line number
 		exceptionMessage = (char*)Malloc(length);
-		Snprintf(
-			exceptionMessage,
-			length,
-			format,
-			statusMessage,
-			exception->file,
-			exception->func,
-			exception->line);
+		if (exceptionMessage != NULL) {
+			Snprintf(
+				exceptionMessage,
+				length,
+				format,
+				statusMessage,
+				exception->file,
+				exception->func,
+				exception->line);
+		}
 		Free((void*)statusMessage);
 	}
 	return exceptionMessage;
@@ -14692,6 +15162,7 @@ void fiftyoneDegreesExceptionCheckAndExit(
 #include <windows.h>
 #include <share.h>
 #else
+#include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
 #endif
@@ -14699,6 +15170,12 @@ void fiftyoneDegreesExceptionCheckAndExit(
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/proc_info.h>
+#endif
+
+#ifndef _WIN32
+/* Permissions of a copied file before the umask is taken off. Only the owner
+   can write to it, and other processes can read it. */
+#define COPY_PERMISSIONS (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
 #endif
 
  /* Compare method passed to the iterate method. */
@@ -14800,17 +15277,7 @@ static StatusCode fileOpen(
 	const char *mode) {
 	// Open the file and hold on to the data.ptr.
 #ifndef _MSC_FULL_VER
-	unsigned int originalMask = 0;
-	if (strcmp(mode, "wb") == 0) {
-		originalMask = umask(0);
-	}
-
 	*handle = fopen(fileName, mode);
-
-	if (strcmp(mode, "wb") == 0) {
-		umask(originalMask);
-	}
-	
 	if (*handle == NULL) {
 		if (strcmp(mode, "rb") == 0) {
 			return FILE_NOT_FOUND;
@@ -14848,6 +15315,29 @@ static StatusCode fileOpen(
 	}
 #endif
 	return SUCCESS;
+}
+
+/**
+ * Opens a file to write a copy of another file to. The file is created with
+ * COPY_PERMISSIONS less the umask of the process.
+ */
+static StatusCode fileOpenCopy(const char *fileName, FILE **handle) {
+#ifdef _WIN32
+	return fileOpen(fileName, handle, "wb");
+#else
+	int descriptor = open(
+		fileName,
+		O_WRONLY | O_CREAT | O_TRUNC,
+		COPY_PERMISSIONS);
+	*handle = descriptor < 0 ? NULL : fdopen(descriptor, "wb");
+	if (*handle == NULL) {
+		if (descriptor >= 0) {
+			close(descriptor);
+		}
+		return FILE_WRITE_ERROR;
+	}
+	return SUCCESS;
+#endif
 }
 
 static StatusCode fileCopy(FILE *source, FILE *destination) {
@@ -15227,7 +15717,7 @@ static bool isFileInUse(const char *pathName) {
 							fdPath,
 							ent2->d_name) >= 0) {
 							ssize_t written =
-								readlink(linkFile, linkPath, FILE_MAX_PATH);
+								readlink(linkFile, linkPath, FILE_MAX_PATH - 1);
 							if (written >= 0) {
 								linkPath[written] = '\0';
 								size_t linkPathLen = strlen(linkPath);
@@ -15752,7 +16242,7 @@ fiftyoneDegreesStatusCode fiftyoneDegreesFileCopy(
 		source,
 		&sourceFile);
 	if (status == SUCCESS) {
-		status = fileOpen(destination, &destinationFile, "wb");
+		status = fileOpenCopy(destination, &destinationFile);
 		if (status != SUCCESS) {
 			fclose(sourceFile);
 			return status;
@@ -15799,7 +16289,7 @@ fiftyoneDegreesStatusCode fiftyoneDegreesFileReadToByteArray(
 					// The file could not be loaded into memory. Release the
 					// memory allocated earlier and set the status to file
 					// failure.
-					free(reader->current);
+					Free(reader->current);
 					reader->startByte = NULL;
 					reader->current = NULL;
 					reader->length = 0;
@@ -15829,11 +16319,7 @@ void fiftyoneDegreesFilePoolReset(fiftyoneDegreesFilePool *filePool) {
 }
 
 const char* fiftyoneDegreesFileGetFileName(const char *filePath) {
-	char *c = (char*)filePath + strlen(filePath);
-	while (*c != '\\' && *c != '/' && c != filePath) {
-		c--;
-	}
-	return c + 1;
+	return getNameFromPath(filePath);
 }
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
@@ -16758,6 +17244,14 @@ static void addProfileValuesMethod(
 	Value* value; // The current value pointer
 	DataReset(&valueItem.data);
 	
+	// The index only has room for the profile ids from the first offset to the
+	// last, so any other means the offsets and the profiles don't match.
+	if (profile->profileId < index->minProfileId ||
+		profile->profileId > index->maxProfileId) {
+		EXCEPTION_SET(CORRUPT_DATA);
+		return;
+	}
+
 	// First value for the profile
 	const byte* first = (const byte*)(profile + 1);
 	uint32_t base = getProfileIdIndex(index, profile->profileId) * 
@@ -17345,7 +17839,17 @@ static void addTwo(fiftyoneDegreesJson* s, char a, char b) {
 	StringBuilderAddChar(&s->builder, b);
 }
 
-// Adds a string of characters escaping special characters.
+// Adds a control character as the six characters JSON writes it with.
+static void addControl(fiftyoneDegreesJson* s, unsigned char value) {
+	static const char hex[] = "0123456789abcdef";
+	const char text[] = {
+		'\\', 'u', '0', '0', hex[value >> 4], hex[value & 0x0F] };
+	StringBuilderAddChars(&s->builder, text, sizeof(text));
+}
+
+// Adds a string of characters escaping the characters RFC 8259 says must be,
+// which are the quotation mark, the backslash, and the control characters
+// below a space.
 static void addStringEscape(
 	fiftyoneDegreesJson* s,
 	const char* value,
@@ -17354,6 +17858,9 @@ static void addStringEscape(
 		switch (value[i]) {
 		case '\"':
 			addTwo(s, '\\', '\"');
+			break;
+		case '\\':
+			addTwo(s, '\\', '\\');
 			break;
 		case '\b':
 			addTwo(s, '\\', 'b');
@@ -17371,7 +17878,12 @@ static void addStringEscape(
 			addTwo(s, '\\', 't');
 			break;
 		default:
-			StringBuilderAddChar(&s->builder, value[i]);
+			if ((unsigned char)value[i] < ' ') {
+				addControl(s, (unsigned char)value[i]);
+			}
+			else {
+				StringBuilderAddChar(&s->builder, value[i]);
+			}
 			break;
 		}
 	}
@@ -17392,10 +17904,13 @@ static void addValueContents(
 	Exception * const exception = s->exception;
 	StringBuilderAddChar(&s->builder, '\"');
 	if (storedValueType == FIFTYONE_DEGREES_PROPERTY_VALUE_TYPE_STRING) {
-		addStringEscape(
-			s,
-			&binaryValue->stringValue.value,
-			binaryValue->stringValue.size - 1);
+		// Only a string with characters has something to add.
+		if (binaryValue->stringValue.size > 0) {
+			addStringEscape(
+				s,
+				&binaryValue->stringValue.value,
+				(size_t)binaryValue->stringValue.size - 1);
+		}
 	} else {
 		StringBuilderAddStringValue(
 			&s->builder,
@@ -17661,6 +18176,13 @@ static long setUp = SETUP_NONE;
 #define SHARD_LOCK(s) FIFTYONE_DEGREES_MUTEX_LOCK(&state.locks[s])
 #define SHARD_UNLOCK(s) FIFTYONE_DEGREES_MUTEX_UNLOCK(&state.locks[s])
 
+/* A static variable each thread has its own copy of. */
+#ifdef _MSC_VER
+#define THREAD_LOCAL static __declspec(thread)
+#else
+#define THREAD_LOCAL static __thread
+#endif
+
 #else
 
 static long setUp = SETUP_NONE;
@@ -17672,6 +18194,7 @@ static long setUp = SETUP_NONE;
 #define STATE_UNLOCK()
 #define SHARD_LOCK(s)
 #define SHARD_UNLOCK(s)
+#define THREAD_LOCAL static
 
 #endif
 
@@ -17714,21 +18237,45 @@ static long setUp = SETUP_NONE;
 typedef struct memory_allocation_t {
 	fiftyoneDegreesTreeNode tree; /* Tree node data structure */
 	size_t size; /* The amount of memory allocated at pointer */
+	uint64_t count; /* The id of the count the memory was added to */
 } allocation;
+
+/**
+ * A count of the memory allocated. One is shared by every thread, and a thread
+ * that measures has its own. The id is new each time the count starts again,
+ * so memory is only ever taken from the count it was added to.
+ */
+typedef struct memory_count_t {
+	uint64_t id; /* 0 until the count starts */
+	size_t allocated;
+	size_t max;
+} memoryCount;
+
+/**
+ * The measurement of one thread. They are in a list and not in the threads, so
+ * any thread can read a count that's left, or stop it.
+ */
+typedef struct memory_measurement_t {
+	uint64_t id; /* The same until the measurement stops */
+	memoryCount count; /* What the thread has counted */
+	struct memory_measurement_t *next; /* The next in the list, or NULL */
+} measurement;
 
 typedef struct memory_allocation_tree_t {
 	fiftyoneDegreesTreeRoot roots[FIFTYONE_DEGREES_MEMORY_TRACKER_SHARDS];
 #ifndef FIFTYONE_DEGREES_NO_THREADING
 	fiftyoneDegreesMutex locks[FIFTYONE_DEGREES_MEMORY_TRACKER_SHARDS];
 	fiftyoneDegreesMutex lock;
-	bool measuring; /* True while one thread measures what it allocates */
-	FIFTYONE_DEGREES_THREAD_ID measurer; /* The thread that measures */
 #endif
-	size_t allocated;
-	size_t max;
+	measurement *measurements; /* One for each thread that measures */
+	uint64_t lastId; /* The last id given to a count or a measurement */
+	memoryCount shared; /* The count for every thread, while none measures */
 } allocationTree;
 
 static allocationTree state;
+
+/* The id of the measurement this thread started and hasn't stopped, or 0. */
+THREAD_LOCAL uint64_t threadMeasurement = 0;
 
 bool fiftyoneDegreesMemoryAdvance(
 	fiftyoneDegreesMemoryReader *reader,
@@ -17736,10 +18283,11 @@ bool fiftyoneDegreesMemoryAdvance(
 	if (reader == NULL || reader->current == NULL) {
 		return false;
 	}
-	reader->current += advanceBy;
-	if (reader->current > reader->lastByte) {
+	if (reader->current > reader->lastByte ||
+		advanceBy > (size_t)(reader->lastByte - reader->current)) {
 		return false;
 	}
+	reader->current += advanceBy;
 	return true;
 }
 
@@ -17783,6 +18331,16 @@ static int64_t getKeyFromPointer(void *pointer) {
 }
 
 /**
+ * Starts the count again from nothing, with a new id. The caller holds the
+ * state lock, or is setting up.
+ */
+static void startCount(memoryCount *count) {
+	count->id = ++state.lastId;
+	count->allocated = 0;
+	count->max = 0;
+}
+
+/**
  * Creates the tracker's locks and trees the first time any thread needs
  * them. A thread that finds another setting up waits for it, which takes
  * only as long as creating the locks.
@@ -17802,6 +18360,7 @@ static void ensureSetUp() {
 #ifndef FIFTYONE_DEGREES_NO_THREADING
 		FIFTYONE_DEGREES_MUTEX_CREATE(state.lock);
 #endif
+		startCount(&state.shared);
 		SETUP_FINISH();
 		return;
 	}
@@ -17810,51 +18369,110 @@ static void ensureSetUp() {
 }
 
 /**
- * True while a thread other than the calling one measures, so that the
- * calling thread's memory is left out of the measurement. The caller holds
- * the state lock.
+ * Gets the pointer in the list to the calling thread's measurement, or to the
+ * end of the list if the thread doesn't measure, or another thread has stopped
+ * its measurement. The caller holds the state lock.
  */
-static bool isOtherThreadMeasuring() {
-#ifndef FIFTYONE_DEGREES_NO_THREADING
-	return state.measuring &&
-		FIFTYONE_DEGREES_THREAD_ID_EQUAL(
-			state.measurer,
-			FIFTYONE_DEGREES_THREAD_ID_CURRENT()) == false;
-#else
-	return false;
-#endif
+static measurement** findMeasurement() {
+	measurement **found = &state.measurements;
+	while (*found != NULL && (*found)->id != threadMeasurement) {
+		found = &(*found)->next;
+	}
+	return found;
 }
 
-static void trackAllocation(void* pointer, size_t size) {
+/**
+ * True if exactly one thread measures. The caller holds the state lock.
+ */
+static bool isOneMeasuring() {
+	return state.measurements != NULL && state.measurements->next == NULL;
+}
+
+/**
+ * Gets the count to read or reset, which is the calling thread's own if it
+ * measures, or that of the thread that does if there is only one, or the
+ * shared one. The caller holds the state lock.
+ */
+static memoryCount* getCountToRead() {
+	measurement *own = *findMeasurement();
+	if (own != NULL) {
+		return &own->count;
+	}
+	return isOneMeasuring() ? &state.measurements->count : &state.shared;
+}
+
+/**
+ * Gets the count the calling thread's memory belongs to, or NULL while only
+ * other threads measure, as their measurements leave it out. The caller holds
+ * the state lock.
+ */
+static memoryCount* getCount() {
+	measurement *own = *findMeasurement();
+	if (own != NULL) {
+		return &own->count;
+	}
+	return state.measurements != NULL ? NULL : &state.shared;
+}
+
+/**
+ * Gets the id of the count the calling thread's memory belongs to, or 0 if it
+ * isn't counted. Read before the memory is allocated, so that an allocation
+ * that is still running when a count starts is left out of it.
+ */
+static uint64_t getCountId() {
+	memoryCount *count;
+	uint64_t id;
+	ensureSetUp();
+	STATE_LOCK();
+	count = getCount();
+	id = count == NULL ? 0 : count->id;
+	STATE_UNLOCK();
+	return id;
+}
+
+/**
+ * Adds the memory at pointer to the count with the id, and records it. Does
+ * neither if that count has ended or the id is 0. Returns false if there is no
+ * memory for the record, and then counts nothing, so the caller frees the
+ * memory and returns none, as an allocation with no memory does.
+ */
+static bool trackAllocation(void* pointer, size_t size, uint64_t id) {
 	allocation *record, *stale;
+	memoryCount *count;
 	int shard;
 
-	if (pointer == NULL) {
-		return;
+	if (pointer == NULL || id == 0) {
+		return true;
 	}
 
-	// Check and count under one lock, so a measurement can't start or stop
-	// between them. Memory allocated while another thread measures is not
-	// recorded, so its free is not counted either.
-	STATE_LOCK();
-	if (isOtherThreadMeasuring()) {
-		STATE_UNLOCK();
-		return;
+	// Create a new tree node to record the allocation. It is made before the
+	// lock, so it's freed again if the count turns out to have ended.
+	record = (allocation*)malloc(sizeof(allocation));
+	if (record == NULL) {
+		return false;
 	}
-	state.allocated += size;
-	if (state.allocated > state.max) {
-		state.max = state.allocated;
+
+	// Check and count under one lock, so a count can't end between them.
+	// Memory that isn't counted is not recorded, so its free is not either.
+	STATE_LOCK();
+	count = getCount();
+	if (count == NULL || count->id != id) {
+		STATE_UNLOCK();
+		free(record);
+		return true;
+	}
+	count->allocated += size;
+	if (count->allocated > count->max) {
+		count->max = count->allocated;
 	}
 	STATE_UNLOCK();
 
-	// Create a new tree node to record the allocation.
-	record = (allocation*)malloc(sizeof(allocation));
 	shard = getShardFromPointer(pointer);
-	assert(record != NULL);
 	assert(shard < FIFTYONE_DEGREES_MEMORY_TRACKER_SHARDS);
 	fiftyoneDegreesTreeNodeInit(&record->tree, &state.roots[shard]);
 	record->tree.key = getKeyFromPointer(pointer);
 	record->size = size;
+	record->count = id;
 
 	// A record for the same address is left from memory the standard free
 	// released after tracking ended, as the address is live again. It is
@@ -17869,12 +18487,15 @@ static void trackAllocation(void* pointer, size_t size) {
 	fiftyoneDegreesTreeInsert(&record->tree);
 	SHARD_UNLOCK(shard);
 	free(stale);
+	return true;
 }
 
 static void untrackAllocation(void *pointer) {
 	size_t size;
+	uint64_t id;
 	int shard;
 	allocation* record;
+	memoryCount* count;
 
 	// The standard free accepts a null pointer, and the API relies on that
 	// throughout its clean up paths, so the tracking free must accept one
@@ -17898,15 +18519,17 @@ static void untrackAllocation(void *pointer) {
 		return;
 	}
 	size = record->size;
+	id = record->count;
 	fiftyoneDegreesTreeDelete(&record->tree);
 	SHARD_UNLOCK(shard);
 	free(record);
 
-	// Memory another thread frees while one thread measures was allocated
-	// before the measurement started, so it is not taken from the count.
+	// Only taken from the count it was added to, which may have ended, or
+	// belong to another thread that measures.
 	STATE_LOCK();
-	if (isOtherThreadMeasuring() == false) {
-		state.allocated -= size;
+	count = getCount();
+	if (count != NULL && count->id == id) {
+		count->allocated -= size;
 	}
 	STATE_UNLOCK();
 }
@@ -17914,18 +18537,22 @@ static void untrackAllocation(void *pointer) {
 void* fiftyoneDegreesMemoryTrackingMallocAligned(
 	int alignment,
 	size_t size) {
-	void* pointer;
-	ensureSetUp();
-	pointer = MemoryStandardMallocAligned(alignment, size);
-	trackAllocation(pointer, size + size % alignment);
+	uint64_t id = getCountId();
+	void* pointer = MemoryStandardMallocAligned(alignment, size);
+	if (trackAllocation(pointer, size + size % alignment, id) == false) {
+		MemoryStandardFreeAligned(pointer);
+		return NULL;
+	}
 	return pointer;
 }
 
 void* fiftyoneDegreesMemoryTrackingMalloc(size_t size) {
-	void* pointer;
-	ensureSetUp();
-	pointer = MemoryStandardMalloc(size);
-	trackAllocation(pointer, size);
+	uint64_t id = getCountId();
+	void* pointer = MemoryStandardMalloc(size);
+	if (trackAllocation(pointer, size, id) == false) {
+		MemoryStandardFree(pointer);
+		return NULL;
+	}
 	return pointer;
 }
 
@@ -17957,7 +18584,7 @@ size_t fiftyoneDegreesMemoryTrackingGetMax() {
 	size_t max;
 	ensureSetUp();
 	STATE_LOCK();
-	max = state.max;
+	max = getCountToRead()->max;
 	STATE_UNLOCK();
 	return max;
 }
@@ -17966,7 +18593,7 @@ size_t fiftyoneDegreesMemoryTrackingGetAllocated() {
 	size_t allocated;
 	ensureSetUp();
 	STATE_LOCK();
-	allocated = state.allocated;
+	allocated = getCountToRead()->allocated;
 	STATE_UNLOCK();
 	return allocated;
 }
@@ -17974,48 +18601,87 @@ size_t fiftyoneDegreesMemoryTrackingGetAllocated() {
 void fiftyoneDegreesMemoryTrackingReset() {
 	ensureSetUp();
 	STATE_LOCK();
-	state.allocated = 0;
-	state.max = 0;
+	startCount(getCountToRead());
 	STATE_UNLOCK();
 }
 
 void fiftyoneDegreesSetUpMemoryTracking() {
 	fiftyoneDegreesMemoryTrackingReset();
+	STATE_LOCK();
 	WRITE_TRACKING_FUNCTIONS();
+	STATE_UNLOCK();
 }
 
 size_t fiftyoneDegreesUnsetMemoryTracking() {
 	size_t memAlloced = MemoryTrackingGetAllocated();
-	WRITE_STANDARD_FUNCTIONS();
+	STATE_LOCK();
+	// A thread that measures still needs the tracking functions, and points
+	// them back when it stops.
+	if (state.measurements == NULL) {
+		WRITE_STANDARD_FUNCTIONS();
+	}
+	STATE_UNLOCK();
 	fiftyoneDegreesMemoryTrackingReset();
 	return memAlloced;
 }
 
-void fiftyoneDegreesMemoryTrackingStartMeasuring() {
+void (FIFTYONE_DEGREES_CALL_CONV
+	*fiftyoneDegreesMemoryTrackingMeasuringStarted)(void) = NULL;
+
+bool fiftyoneDegreesMemoryTrackingStartMeasuring() {
+	measurement *own;
 	ensureSetUp();
-	// The counts are reset in the same section that starts the measurement,
-	// so no other thread's allocation is counted in between.
 	STATE_LOCK();
-	state.allocated = 0;
-	state.max = 0;
-#ifndef FIFTYONE_DEGREES_NO_THREADING
-	state.measurer = FIFTYONE_DEGREES_THREAD_ID_CURRENT();
-	state.measuring = true;
-#endif
-	STATE_UNLOCK();
+	own = *findMeasurement();
+	if (own == NULL) {
+		// The thread takes a new id even with no memory for its own count, so
+		// that a stop it calls next finds no measurement and ends no other
+		// thread's.
+		threadMeasurement = ++state.lastId;
+		own = (measurement*)malloc(sizeof(measurement));
+		if (own == NULL) {
+			// Nothing starts. The counts and the allocation functions are as
+			// they were, so any other thread's measurement goes on.
+			STATE_UNLOCK();
+			return false;
+		}
+		own->id = threadMeasurement;
+		own->next = state.measurements;
+		state.measurements = own;
+	}
+	startCount(&own->count);
+	startCount(&state.shared);
 	WRITE_TRACKING_FUNCTIONS();
+	STATE_UNLOCK();
+	if (fiftyoneDegreesMemoryTrackingMeasuringStarted != NULL) {
+		fiftyoneDegreesMemoryTrackingMeasuringStarted();
+	}
+	return true;
 }
 
 void fiftyoneDegreesMemoryTrackingStopMeasuring() {
-	WRITE_STANDARD_FUNCTIONS();
+	measurement **found, *ended;
 	ensureSetUp();
 	STATE_LOCK();
-#ifndef FIFTYONE_DEGREES_NO_THREADING
-	state.measuring = false;
-#endif
-	state.allocated = 0;
-	state.max = 0;
+	found = findMeasurement();
+	if (threadMeasurement == 0 && isOneMeasuring()) {
+		// The only measurement ends, whichever thread stops it. A thread whose
+		// own was stopped already ends no other.
+		found = &state.measurements;
+	}
+	threadMeasurement = 0;
+	ended = *found;
+	if (ended != NULL) {
+		*found = ended->next;
+	}
+	startCount(&state.shared);
+	// Any other thread that measures still needs the tracking functions, so
+	// the last one to stop points them back.
+	if (state.measurements == NULL) {
+		WRITE_STANDARD_FUNCTIONS();
+	}
 	STATE_UNLOCK();
+	free(ended);
 }
 
 #ifdef FIFTYONE_DEGREES_MEMORY_TRACK_ENABLED
@@ -18103,14 +18769,8 @@ static void collectionRelease(Item *item) {
 /* Prefix to use when comparing property names. */
 #define OVERRIDE_PREFIX "51D_"
 
-/**
- * Checks if the pair (p) have a field name that matches the target (t).
- * The last byte of t is null where as fieldLength is the length of printable
- * characters. Take 1 from the t to compare length.
- */
-#define IS_HEADER_MATCH(t,p) \
-	(StringCompareLength(\
-	skipPrefix(true, (char*)pair->item.key), t, sizeof(t)) == 0)
+/* Most characters an override value can have, without the null. */
+#define OVERRIDE_MAX_LENGTH (UINT16_MAX - 1)
 
 static const Collection dummyCollection = { 
 	NULL, 
@@ -18155,51 +18815,72 @@ static bool startsWith(String *string, String *prefix) {
  * property name and skip those characters if present.
  * @param prefix true if there is a prefix to be skipped
  * @param field the name of the field provided
+ * @param length of the name, which is reduced if the prefix is skipped
  * @return a pointer to the start of the field name for checking.
  */
-static const char* skipPrefix(bool prefixed, const char *field) {
-	char *result = (char*)field;
-	if (result && prefixed == true && strlen(result) > sizeof(OVERRIDE_PREFIX) &&
+static const char* skipPrefix(
+	bool prefixed,
+	const char *field,
+	size_t *length) {
+	const char *result = field;
+	if (result && prefixed == true && *length > sizeof(OVERRIDE_PREFIX) &&
 		StringCompareLength(
 			field,
 			OVERRIDE_PREFIX,
 			sizeof(OVERRIDE_PREFIX) - 1) == 0) {
 		result += sizeof(OVERRIDE_PREFIX) - 1;
+		*length -= sizeof(OVERRIDE_PREFIX) - 1;
 	}
 	return result;
 }
 
+/**
+ * Checks if the field name is the same as the null terminated name.
+ */
+static bool isName(const char *name, const char *field, size_t length) {
+	return field != NULL &&
+		strlen(name) == length &&
+		StringCompareLength(name, field, length) == 0;
+}
+
 static int getRequiredPropertyIndexFromName(
 	OverridePropertyArray *properties,
-	const char *name) {
+	const char *name,
+	size_t length) {
 	uint32_t i;
 	const char *current;
 	OverrideProperty *property;
 
 	// Skip the field name prefix.
-	name = (const char*)skipPrefix(properties->prefix, name);
+	name = skipPrefix(properties->prefix, name, &length);
 
 	// Search for the property name in the array of properties that can support
 	// being overridden.
 	for (i = 0; i < properties->count; i++) {
 		property = &properties->items[i];
 		current = STRING(property->available->name.data.ptr); // name is string
-		if (StringCompare((char*)current, (char*)name) == 0) {
+		if (isName(current, name, length)) {
 			return property->requiredPropertyIndex;
 		}
 	}
 	return -1;
 }
 
-bool fiftyoneDegreesOverridesAdd(
-	fiftyoneDegreesOverrideValueArray *values,
+static bool addOverride(
+	OverrideValueArray *values,
 	int requiredPropertyIndex,
-	const char *value) {
+	const char *value,
+	size_t length) {
 	uint32_t currentOverrideIndex = 0;
-	size_t length;
 	String *copy;
 	OverrideValue *override;
 	if (values == NULL || requiredPropertyIndex < 0 || value == NULL) {
+		return false;
+	}
+
+	// A value that doesn't fit in a string leaves the array as it is.
+	if (length > OVERRIDE_MAX_LENGTH) {
+		values->status = FIFTYONE_DEGREES_STATUS_INSUFFICIENT_CAPACITY;
 		return false;
 	}
 
@@ -18231,7 +18912,6 @@ bool fiftyoneDegreesOverridesAdd(
 	override = &values->items[currentOverrideIndex];
 
 	// Ensure there is sufficient memory for the string being copied.
-	length = strlen(value);
 	copy = (String*)fiftyoneDegreesDataMalloc(
 		&override->string,
 		sizeof(String) + length);
@@ -18255,12 +18935,23 @@ bool fiftyoneDegreesOverridesAdd(
 
 	// Copy the string from the evidence pair to the override data
 	// item.
-	memcpy(&copy->value, value, length + 1);
+	memcpy(&copy->value, value, length);
+	(&copy->value)[length] = '\0';
 	copy->size = (uint16_t)(length + 1);
 
 	return true;
 }
 
+bool fiftyoneDegreesOverridesAdd(
+	fiftyoneDegreesOverrideValueArray *values,
+	int requiredPropertyIndex,
+	const char *value) {
+	return addOverride(
+		values,
+		requiredPropertyIndex,
+		value,
+		value == NULL ? 0 : strlen(value));
+}
 
 static bool addOverrideToResults(void *state, EvidenceKeyValuePair *pair) {
 	addState *add = (addState*)state;
@@ -18268,12 +18959,18 @@ static bool addOverrideToResults(void *state, EvidenceKeyValuePair *pair) {
 	// Find the required property index, if any for the field.
 	int requiredPropertyIndex = getRequiredPropertyIndexFromName(
 		add->properties,
-		pair->item.key);
+		pair->item.key,
+		EvidenceTextLength(pair->item.key, pair->item.keyLength));
 
-	fiftyoneDegreesOverridesAdd(
-		add->values,
-		requiredPropertyIndex,
-		(const char*)pair->parsedValue);
+	if (requiredPropertyIndex >= 0) {
+		addOverride(
+			add->values,
+			requiredPropertyIndex,
+			(const char*)pair->parsedValue,
+			EvidenceTextLength(
+				(const char*)pair->parsedValue,
+				pair->parsedLength));
+	}
 
 	// Keep reading the evidence whatever the add did. A value that could not
 	// be stored is recorded in the status of the values array, and an item
@@ -18503,32 +19200,44 @@ void fiftyoneDegreesOverrideValuesReset(
 	}
 }
 
-static void extractProfileId(char *value, overrideProfileIdsState *state) {
-	if (*value >= '0' && *value <= '9') {
-		int profileId = atoi(value);
+static void extractProfileId(
+	const char *value,
+	size_t length,
+	overrideProfileIdsState *state) {
+	if (length > 0 && *value >= '0' && *value <= '9') {
+		int profileId = EvidenceTextToInteger(value, length);
 		if (profileId >= 0) {
 			state->callback(state->state, profileId);
 		}
 	}
 }
 
-static void extractProfileIds(overrideProfileIdsState *state, char *value) {
-	char *current = value, *previous = value;
-	while (*current != '\0') {
+static void extractProfileIds(
+	overrideProfileIdsState *state,
+	const char *value,
+	size_t length) {
+	const char *current = value, *previous = value;
+	const char *const end = value + length;
+	while (current < end) {
 		if (*current < '0' || *current > '9') {
-			extractProfileId(previous, state);
+			extractProfileId(previous, (size_t)(current - previous), state);
 			previous = current + 1;
 		}
 		current++;
 	}
-	extractProfileId(previous, state);
+	extractProfileId(previous, (size_t)(current - previous), state);
 }
 
 static bool iteratorProfileId(void *state, EvidenceKeyValuePair *pair) {
-	if (IS_HEADER_MATCH("ProfileIds", pair)) {
+	size_t length = EvidenceTextLength(pair->item.key, pair->item.keyLength);
+	const char *name = skipPrefix(true, pair->item.key, &length);
+	if (pair->parsedValue != NULL && isName("ProfileIds", name, length)) {
 		extractProfileIds(
-			(overrideProfileIdsState*)state, 
-			(char*)pair->parsedValue);
+			(overrideProfileIdsState*)state,
+			(const char*)pair->parsedValue,
+			EvidenceTextLength(
+				(const char*)pair->parsedValue,
+				pair->parsedLength));
 	}
 	return true;
 }
@@ -18910,16 +19619,15 @@ static uint32_t valueIndexAt(const ProfileValueIndex * const valueIndex) {
 	return UnalignedReadUint32(valueIndex);
 }
 
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 uint32_t fiftyoneDegreesProfileGetFinalSize(
 	const void *initial,
     fiftyoneDegreesException * const exception) {
 	(void)exception;
 	Profile *profile = (Profile*)initial;
-	return sizeof(Profile) +
-		(profile->valueCount * sizeof(uint32_t));
+	const uint64_t size = sizeof(Profile) +
+		((uint64_t)profile->valueCount * sizeof(uint32_t));
+	return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
 }
-#endif
 
 static Profile* getProfileByOffset(
 	Collection *profilesCollection,
@@ -19197,7 +19905,7 @@ Profile * fiftyoneDegreesProfileGetByProfileIdIndirect(
 			&profileOffsetItem,
 			(CollectionIndexOrOffset){0},
 			(CollectionIndexOrOffset){CollectionGetCount(profileOffsets) - 1},
-			CollectionKeyType_ProfileOffset,
+			CollectionKeyType_Integer,
 			(void*)&search,
 			compareProfileIdIndirect,
 			exception);
@@ -19462,7 +20170,7 @@ uint32_t fiftyoneDegreesProfileIterateProfilesForPropertyWithTypeAndValueAndOffs
 		exception);
 	fiftyoneDegreesPropertyValueType storedValueType
 		= FIFTYONE_DEGREES_PROPERTY_VALUE_TYPE_STRING; // overwritten later
-	if (propertyTypes) {
+	if (propertyTypes && property != NULL && EXCEPTION_OKAY) {
 		const PropertyValueType foundStoredType = PropertyGetStoredType(
 			propertyTypes,
 			property,
@@ -19483,10 +20191,17 @@ uint32_t fiftyoneDegreesProfileIterateProfilesForPropertyWithTypeAndValueAndOffs
 			DataReset(&offsetItem.data);
 			DataReset(&profileItem.data);
 			uint32_t profileOffsetsCount = CollectionGetCount(profileOffsets);
+			// ProfileOffsetToPureOffset reads a whole profile offset. Another
+			// extractor can be given records that only hold a pure offset.
+			const CollectionKeyType * const rawOffsetKeyType =
+				offsetValueExtractor != ProfileOffsetToPureOffset &&
+				profileOffsets->elementSize < sizeof(ProfileOffset) ?
+					CollectionKeyType_Integer :
+					CollectionKeyType_ProfileOffset;
 			for (i = 0; i < profileOffsetsCount; i++) {
 				const CollectionKey rawOffsetKey = {
 					{ i },
-					CollectionKeyType_ProfileOffset,
+					rawOffsetKeyType,
 				};
 				const void * const rawProfileOffset = profileOffsets->get(
 					profileOffsets,
@@ -20412,7 +21127,7 @@ PropertyValueType fiftyoneDegreesPropertyGetStoredTypeByIndex(
 		&recordKey,
 		&item,
 		exception);
-	if (EXCEPTION_OKAY) {
+	if (record != NULL && EXCEPTION_OKAY) {
 		result = record->storedValueType;
 		COLLECTION_RELEASE(propertyTypesCollection, &item);
 	}
@@ -21143,7 +21858,7 @@ int32_t fiftyoneDegreesResourceHandleGetUse(
 	}
 }
 
-void fiftyoneDegreesResourceReplace(
+bool fiftyoneDegreesResourceReplace(
 	fiftyoneDegreesResourceManager *manager,
 	void *newResource,
 	fiftyoneDegreesResourceHandle **newResourceHandle) {
@@ -21159,7 +21874,7 @@ void fiftyoneDegreesResourceReplace(
 		newResourceHandle,
 		ACTIVE_READ(manager)->freeResource);
 	if (*newResourceHandle == NULL) {
-		return;
+		return false;
 	}
 #ifndef FIFTYONE_DEGREES_NO_THREADING
 	// Switch the active handle for the manager to the newly created one. If
@@ -21196,6 +21911,7 @@ void fiftyoneDegreesResourceReplace(
 	if (counter == ACTIVE) {
 		freeHandle(oldHandle);
 	}
+	return true;
 }
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
@@ -21382,7 +22098,7 @@ static StatusMessage messages[] = {
 		"give it more handles. Another way to avoid this is by using an "
 		"in-memory configuration, which avoids using file handles completely. "
 		"For info see "
-		"https://51degrees.com/documentation/4.5/_device_detection__features__concurrent_processing.html?utm_source=code&utm_medium=comment&utm_campaign=51degrees-cxx&utm_content=status.c&utm_term=insufficient_handles"},
+		"https://51degrees.com/documentation/_device_detection__features__concurrent_processing.html?utm_source=code&utm_medium=comment&utm_campaign=51degrees-cxx&utm_content=status.c&utm_term=insufficient_handles"},
 	{ COLLECTION_INDEX_OUT_OF_RANGE,
 		"Index used to retrieve an item from a collection was out of range." },
 	{ COLLECTION_OFFSET_OUT_OF_RANGE,
@@ -21439,7 +22155,9 @@ const char* fiftyoneDegreesStatusGetMessage(
 	if( message == NULL) {
 		messageSize = sizeof(defaultMessage) + 5;
 		message = (char*)Malloc(messageSize);
-		Snprintf(message, messageSize, defaultMessage, (int)status);
+		if (message != NULL) {
+			Snprintf(message, messageSize, defaultMessage, (int)status);
+		}
 	}
 	return message;
 }
@@ -21870,14 +22588,12 @@ bool fiftyoneDegreesStoredBinaryValueToBoolOrDefault(
 #include <inttypes.h>
 
 
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 uint32_t fiftyoneDegreesStringGetFinalSize(
 	const void *initial,
     Exception * const exception) {
 	(void)exception;
 	return (uint32_t)(sizeof(uint16_t) + UnalignedReadUint16(initial));
 }
-#endif
 
 #ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 
@@ -21999,6 +22715,7 @@ const char *fiftyoneDegreesStringSubString(const char *a, const char *b) {
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
+#include <math.h>
 
 /**
  * Add IPv4 address (raw bytes) to string builder (as text)
@@ -22140,6 +22857,39 @@ static const uint32_t doublePlacesScale[] = {
 	1, 10, 100, 1000, 10000, 100000, 1000000 };
 
 /**
+ * Values must be inside this for their integer part to be an int64_t, being
+ * two to the power 63.
+ */
+#define STRING_BUILDER_DOUBLE_INT64_LIMIT 9223372036854775808.0
+
+/**
+ * The most characters in a double with no decimal places, being a sign, the
+ * 309 digits of the largest double, and the terminating null.
+ */
+#define STRING_BUILDER_DOUBLE_MAX_CHARS 311
+
+/**
+ * Adds a value whose integer part is not an int64_t. Such a value has no
+ * decimal places. Those that are not numbers have the same text whatever the
+ * platform.
+ */
+static StringBuilder* addDoubleOutsideInt64(
+	fiftyoneDegreesStringBuilder * const builder,
+	const double value) {
+	char text[STRING_BUILDER_DOUBLE_MAX_CHARS];
+	if (isnan(value)) {
+		return StringBuilderAddChars(builder, "NaN", strlen("NaN"));
+	}
+	if (isinf(value)) {
+		const char * const infinity = value < 0 ? "-Infinity" : "Infinity";
+		return StringBuilderAddChars(builder, infinity, strlen(infinity));
+	}
+	const int length = snprintf(text, sizeof(text), "%.0f", value);
+	return length > 0 && (size_t)length < sizeof(text) ?
+		StringBuilderAddChars(builder, text, (size_t)length) : builder;
+}
+
+/**
  * Adds the value one decimal place at a time, rounding the last place half
  * away from zero and leaving out trailing zeros.
  */
@@ -22152,8 +22902,14 @@ static StringBuilder* addDoubleByPlace(
 		? MAX_DOUBLE_DECIMAL_PLACES : decimalPlaces;
 	int remDigits = digitPlaces;
 
-	int intPart = (int)value;
-	double fracPart = value - intPart;
+	// Written so that a value that is not a number is also outside.
+	if (!(value > -STRING_BUILDER_DOUBLE_INT64_LIMIT &&
+		value < STRING_BUILDER_DOUBLE_INT64_LIMIT)) {
+		return addDoubleOutsideInt64(builder, value);
+	}
+
+	int64_t intPart = (int64_t)value;
+	double fracPart = value - (double)intPart;
 
 	if (fracPart < 0) {
 		if (intPart == 0) {
@@ -22348,8 +23104,9 @@ StringBuilder* fiftyoneDegreesStringBuilderAddStringValue(
 			break;
 		}
 		case FIFTYONE_DEGREES_PROPERTY_VALUE_TYPE_WKB: {
-			fiftyoneDegreesWriteWkbAsWktToStringBuilder(
+			WriteWkbOfSizeAsWktToStringBuilder(
 				&value->byteArrayValue.firstByte,
+				value->byteArrayValue.size,
 				FIFTYONE_DEGREES_WKBToT_REDUCTION_NONE,
 				decimalPlaces,
 				builder,
@@ -22357,8 +23114,9 @@ StringBuilder* fiftyoneDegreesStringBuilderAddStringValue(
 			break;
 		}
 		case FIFTYONE_DEGREES_PROPERTY_VALUE_TYPE_WKB_R: {
-			fiftyoneDegreesWriteWkbAsWktToStringBuilder(
+			WriteWkbOfSizeAsWktToStringBuilder(
 				&value->byteArrayValue.firstByte,
+				value->byteArrayValue.size,
 				FIFTYONE_DEGREES_WKBToT_REDUCTION_SHORT,
 				decimalPlaces,
 				builder,
@@ -22584,7 +23342,9 @@ void fiftyoneDegreesTextFileIterateWithLimit(
 		}
 		// Update end to the last line read
 		end = current + bufferRead;
-		if ((limit < 0 || counter < limit) && 
+		// A file with nothing left to return has no last line to end.
+		if (end > buffer &&
+			(limit < 0 || counter < limit) && 
 			(*(end - 1) != '\r' && *(end - 1) != '\n')) {
 			// If there isn't a new line or carriage return at the end
 			// we won't be able to determine the end of last line, so
@@ -22596,7 +23356,9 @@ void fiftyoneDegreesTextFileIterateWithLimit(
 		}
 		fclose(handle);
 
-		// Return any final lines held in the buffer.
+		// Return any final lines held in the buffer, including those that
+		// were already in it when the last read had nothing to add.
+		current = buffer;
 		while (current < end && 
 			(limit < 0 || counter < limit)) {
 			current = returnNextLine(buffer, end, buffer, state, callback);
@@ -24028,7 +24790,9 @@ typedef double (*DoubleReader)(const RawValueReader *rawReader, const byte **wkb
 typedef struct num_reader_t {
     const char *name;
     IntReader readInt[2]; // by IntPurpose
+    size_t intBytes[2]; // bytes each of readInt reads
     DoubleReader readDouble[4]; // by coord index
+    size_t doubleBytes; // bytes each of readDouble reads
 } NumReader;
 
 static uint32_t readFullInteger(
@@ -24047,12 +24811,14 @@ static const NumReader NUM_READER_STANDARD = {
         readFullInteger,
         readFullInteger,
     },
+    { 4, 4 },
     {
         readFullDouble,
         readFullDouble,
         readFullDouble,
         readFullDouble,
     },
+    8,
 };
 
 static uint32_t readSingleUByte(
@@ -24082,12 +24848,14 @@ static const NumReader NUM_READER_REDUCED_SHORT = {
         readSingleUByte,
         readUShort,
     },
+    { 1, 2 },
     {
         readShortAzimuth,
         readShortDeclination,
         readShortAzimuth,
         readShortDeclination,
     },
+    2,
 };
 
 static const NumReader *selectNumReader(const WkbtotReductionMode reductionMode) {
@@ -24105,8 +24873,19 @@ typedef struct {
     bool isSeparated;
 } OutputState;
 
+/**
+ * The most geometries that can be inside each other, counting the outermost.
+ */
+#define MAX_GEOMETRY_DEPTH 32
+
+/**
+ * The size of a geometry whose caller doesn't know it, which every read fits.
+ */
+#define UNKNOWN_GEOMETRY_SIZE SIZE_MAX
+
 typedef struct {
-    const byte *binaryBuffer;
+    const byte *binaryBuffer; // next byte to read
+    size_t remaining; // bytes left to read, or UNKNOWN_GEOMETRY_SIZE
     OutputState output;
 
     CoordMode coordMode;
@@ -24116,18 +24895,60 @@ typedef struct {
     const NumReader * const numReader;
 
     DecimalPlacesType const decimalPlaces;
+    int depth; // geometries being read, each inside the one before
+    bool failed; // true once the geometry can't be read any further
     Exception * const exception;
 } ProcessingContext;
+
+/**
+ * Stops the reading of the geometry. The flag stops it whether or not there is
+ * an exception to show the failure.
+ */
+static void fail(
+    ProcessingContext * const context,
+    const StatusCode status) {
+
+    Exception * const exception = context->exception;
+    (void)exception; // Not used when exceptions are disabled.
+    (void)status;
+    context->failed = true;
+    EXCEPTION_SET(status);
+}
+
+/**
+ * True if the geometry holds the bytes about to be read, which are then
+ * counted as read. Fails the geometry otherwise.
+ */
+static bool takeBytes(
+    ProcessingContext * const context,
+    const size_t bytes) {
+
+    if (context->remaining == UNKNOWN_GEOMETRY_SIZE) {
+        return true;
+    }
+    if (bytes > context->remaining) {
+        fail(context, CORRUPT_DATA);
+        return false;
+    }
+    context->remaining -= bytes;
+    return true;
+}
 
 static uint32_t readInt(
     ProcessingContext * const context,
     const IntPurpose purpose) {
 
+    if (takeBytes(context, context->numReader->intBytes[purpose]) == false) {
+        return 0;
+    }
     return context->numReader->readInt[purpose](
         context->rawValueReader,
         &context->binaryBuffer);
 }
 
+/**
+ * Reads a coordinate, whose bytes the caller has taken.
+ */
 static double readDouble(
     ProcessingContext * const context,
     const CoordIndexType coordIndex) {
@@ -24176,9 +24997,6 @@ static void withParenthesesIterate(
     const LoopVisitor visitor,
     const uint32_t count) {
 
-    Exception * const exception = context->exception;
-    (void)exception; // Not used when exceptions are disabled.
-
     StringBuilderAddChar(context->output.stringBuilder, '(');
     context->output.isSeparated = true;
     for (uint32_t i = 0; i < count; i++) {
@@ -24187,7 +25005,7 @@ static void withParenthesesIterate(
             context->output.isSeparated = true;
         }
         visitor(context);
-        if (EXCEPTION_FAILED) {
+        if (context->failed) {
             return;
         }
     }
@@ -24198,6 +25016,12 @@ static void withParenthesesIterate(
 static void handlePointSegment(
     ProcessingContext * const context) {
 
+    if (takeBytes(
+        context,
+        context->coordMode.dimensionsCount *
+            context->numReader->doubleBytes) == false) {
+        return;
+    }
     for (CoordIndexType i = 0; i < context->coordMode.dimensionsCount; i++) {
         if (i) {
             StringBuilderAddChar(context->output.stringBuilder, ' ');
@@ -24214,6 +25038,9 @@ static void handleLoop(
     const LoopVisitor visitor) {
 
     const uint32_t count = readInt(context, IntPurpose_LoopCount);
+    if (context->failed) {
+        return;
+    }
     if (count) {
         withParenthesesIterate(context, visitor, count);
     } else {
@@ -24384,10 +25211,15 @@ static const GeometryParser * const GEOMETRIES[] = {
 static void updateWkbByteOrder(
     ProcessingContext * const context) {
 
+    if (takeBytes(context, 1) == false) {
+        return;
+    }
     const ByteOrder newByteOrder = *context->binaryBuffer;
     context->binaryBuffer++;
 
-    if (newByteOrder == context->wkbByteOrder) {
+    // There is no reader until the first byte order is known.
+    if (context->rawValueReader != NULL &&
+        newByteOrder == context->wkbByteOrder) {
         return;
     }
     context->wkbByteOrder = newByteOrder;
@@ -24404,9 +25236,20 @@ static void handleGeometry(
     ProcessingContext * const context,
     const bool typeIsKnown) {
 
+    if (context->depth >= MAX_GEOMETRY_DEPTH) {
+        fail(context, CORRUPT_DATA);
+        return;
+    }
+
     updateWkbByteOrder(context);
+    if (context->failed) {
+        return;
+    }
 
     const uint32_t geometryTypeFull = readInt(context, IntPurpose_WkbType);
+    if (context->failed) {
+        return;
+    }
     const uint32_t coordType = geometryTypeFull / 1000;
     const uint32_t geometryCode = geometryTypeFull % 1000;
 
@@ -24415,9 +25258,7 @@ static void handleGeometry(
     static size_t const GeometriesCount =
         sizeof(GEOMETRIES) / sizeof(GEOMETRIES[0]);
     if (coordType >= CoordModesCount || geometryCode >= GeometriesCount) {
-        Exception * const exception = context->exception;
-        (void)exception; // Not used when exceptions are disabled.
-        EXCEPTION_SET(UNKNOWN_GEOMETRY);
+        fail(context, UNKNOWN_GEOMETRY);
         return;
     }
 
@@ -24433,17 +25274,17 @@ static void handleGeometry(
         ? handleKnownGeometry
         : parser->childParser);
     if (!visitor) {
-        Exception * const exception = context->exception;
-        (void)exception; // Not used when exceptions are disabled.
-        EXCEPTION_SET(RESERVED_GEOMETRY);
+        fail(context, RESERVED_GEOMETRY);
         return;
     }
 
+    context->depth++;
     if (parser->hasChildCount) {
         handleLoop(context, visitor);
     } else {
         withParenthesesIterate(context, visitor, 1);
     }
+    context->depth--;
 }
 
 static void handleUnknownGeometry(
@@ -24460,6 +25301,7 @@ static void handleKnownGeometry(
 
 static void handleWKBRoot(
     const byte *binaryBuffer,
+    const size_t size,
     const WkbtotReductionMode reductionMode,
     StringBuilder * const stringBuilder,
     DecimalPlacesType const decimalPlaces,
@@ -24467,18 +25309,21 @@ static void handleWKBRoot(
 
     ProcessingContext context = {
         binaryBuffer,
+        size,
         {
             stringBuilder,
             true,
         },
 
         CoordModes[0],
-        ~*binaryBuffer,
+        ByteOrder_XDR, // set with the reader below by the first byte
         getMachineByteOrder(),
         NULL,
         selectNumReader(reductionMode),
 
         decimalPlaces,
+        0,
+        false,
         exception,
     };
 
@@ -24495,6 +25340,24 @@ void fiftyoneDegreesWriteWkbAsWktToStringBuilder(
 
     handleWKBRoot(
         wellKnownBinary,
+        UNKNOWN_GEOMETRY_SIZE,
+        reductionMode,
+        builder,
+        decimalPlaces,
+        exception);
+}
+
+void fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder(
+    unsigned const char * const wellKnownBinary,
+    const size_t size,
+    const WkbtotReductionMode reductionMode,
+    const DecimalPlacesType decimalPlaces,
+    fiftyoneDegreesStringBuilder * const builder,
+    fiftyoneDegreesException * const exception) {
+
+    handleWKBRoot(
+        wellKnownBinary,
+        size,
         reductionMode,
         builder,
         decimalPlaces,
@@ -24513,6 +25376,7 @@ fiftyoneDegreesWkbtotResult fiftyoneDegreesConvertWkbToWkt(
 
     handleWKBRoot(
         wellKnownBinary,
+        UNKNOWN_GEOMETRY_SIZE,
         reductionMode,
         &stringBuilder,
         decimalPlaces,
@@ -24793,8 +25657,11 @@ StatusCode fiftyoneDegreesYamlFileIterateWithLimit(
 					// If the value opened with a single quote and the last
 					// character is also a single quote then remove the
 					// trailing quote (the opening one was skipped while
-					// reading).
+					// reading). A value that is only the opening quote is
+					// empty, and has no last character.
 					if (fileState.quote > 0 &&
+						pairState.current >
+							(char*)getCurrentPair(&pairState)->value &&
 						*(pairState.current - 1) == '\'') {
 						pairState.current--;
 					}
@@ -25236,6 +26103,7 @@ EXTERNAL fiftyoneDegreesIpiCgResult fiftyoneDegreesIpiGraphEvaluateTrace(
 
 #endif
 
+#include <stddef.h>
 
 MAP_TYPE(IpiCg)
 MAP_TYPE(IpiCgArray)
@@ -25303,8 +26171,9 @@ typedef struct cursor_t {
 	IpAddress const ip; // The IP address source
 	CollectionKeyType nodeBytesKeyType; // keyType for extracting node bytes
 	byte ipValue[VAR_SIZE]; // The value that should be compared to the span
-	byte bitIndex; // Current bit index from high to low in the IP address 
-				   // value array
+	uint32_t bitIndex; // Current bit index from high to low in the IP address
+					   // value array
+	uint32_t moves; // Number of times the cursor has moved
 	uint64_t nodeBits; // The value of the current item in the graph
 	uint32_t index; // The current index in the graph values collection
 	uint32_t previousHighIndex; // The index of the last high index, or
@@ -25323,7 +26192,17 @@ typedef struct cursor_t {
 								 // span value
 	StringBuilder* sb; // String builder used for trace information
 	Exception* ex; // Current exception instance
+	bool failed; // True once the graph can't be followed any further. Also set
+				 // when there is no exception instance to set.
 } Cursor;
+
+// The most moves an evaluation makes. Every span is at least one bit long, so
+// no path has more nodes than an address has bits. A node takes up to two
+// moves, and the path is followed again when the cursor moves back.
+#define MAX_MOVES (4 * VAR_SIZE * 8 + 4)
+
+// Bytes of a cluster before its span indexes.
+#define CLUSTER_START_BYTES offsetof(Cluster, spanIndexes)
 
 #ifdef FIFTYONE_DEGREES_IPI_GRAPH_TRACE
 #define TRACE_BOOL(c,m,v) traceBool(c,m,v);
@@ -25372,6 +26251,15 @@ static void bytesToBinary(
 }
 #endif
 
+// Records that the graph can't be followed any further.
+static void cursorFail(Cursor* const cursor, const StatusCode status) {
+	Exception* const exception = cursor->ex;
+	(void)exception; // Not used when exceptions are disabled.
+	(void)status;
+	EXCEPTION_SET(status);
+	cursor->failed = true;
+}
+
 // Manipulates the source using the mask and shift parameters of the member.
 static uint32_t getMemberValue(IpiCgMember member, uint64_t source) {
 	return (uint32_t)((source & member.mask) >> member.shift);
@@ -25393,11 +26281,20 @@ static uint32_t getSpanIndexCluster(const Cursor* const cursor) {
 	return result;
 }
 
-// Returns the real span index from the cluster span index.
-static uint32_t getSpanIndex(
+// Gets the real span index from the cluster span index. The clusters of a graph
+// only have room for the span indexes the graph needs. Returns false if the
+// cluster has no such index.
+static bool getSpanIndex(
 	const Cursor* const cursor,
-	const uint32_t clusterSpanIndex) {
-	return cursor->cluster.ptr->spanIndexes[clusterSpanIndex];
+	const uint32_t clusterSpanIndex,
+	uint32_t* const spanIndex) {
+	if (clusterSpanIndex >=
+		(cursor->graph->clusters->elementSize - CLUSTER_START_BYTES) /
+		sizeof(uint32_t)) {
+		return false;
+	}
+	*spanIndex = cursor->cluster.ptr->spanIndexes[clusterSpanIndex];
+	return true;
 }
 
 // The larger of the two span limits.
@@ -25624,18 +26521,20 @@ static void setIpValue(Cursor* cursor) {
 	// Reset the IP value ready to include the new bits.
 	bytesReset(cursor->ipValue);
 
-	// Copy the bits from the IP address to the compare field.
+	// Copy the bits from the IP address to the compare field. Those after the
+	// end of the address are left as zeros.
+	const int bits = getMaxSpanLimitLength(cursor);
+	const int left = VAR_SIZE * 8 - (int)cursor->bitIndex;
 	copyBits(
 		cursor->ipValue, 
 		cursor->ip.value, 
-		cursor->bitIndex,
-		getMaxSpanLimitLength(cursor));
+		(int)cursor->bitIndex,
+		bits < left ? bits : left);
 }
 
 // True if all the bytes of the address have been consumed.
 static bool isExhausted(const Cursor* const cursor) {
-	byte byteIndex = cursor->bitIndex / 8;
-	return byteIndex >= sizeof(cursor->ip.value);
+	return cursor->bitIndex / 8 >= sizeof(cursor->ip.value);
 }
 
 // Comparer used to determine if the selected cluster is higher or lower than
@@ -25749,6 +26648,12 @@ static void setCluster(Cursor* cursor) {
 		return;
 	}
 
+	// There is nothing to search without a cluster.
+	if (cursor->graph->clustersCount == 0) {
+		cursorFail(cursor, CORRUPT_DATA);
+		return;
+	}
+
 	// Use binary search to find the index for the cluster. The comparer
 	// records the last cluster checked the cursor will have the correct 
 	// cluster after the search operation.
@@ -25759,25 +26664,26 @@ static void setCluster(Cursor* cursor) {
 		cursor,
 		exception);
 
-	if (EXCEPTION_FAILED) {
+	if (cursor->cluster.ptr == NULL || EXCEPTION_FAILED) {
+		cursor->failed = true;
 		return;
 	}
 
 	// Validate that the cluster set has a start index equal to or greater than
 	// the current cursor position.
 	if (cursor->index < cursor->cluster.ptr->startIndex) {
-		EXCEPTION_SET(FIFTYONE_DEGREES_STATUS_CORRUPT_DATA);
+		cursorFail(cursor, CORRUPT_DATA);
 		return;
 	}
 	if (cursor->index > cursor->cluster.ptr->endIndex) {
-		EXCEPTION_SET(FIFTYONE_DEGREES_STATUS_CORRUPT_DATA);
+		cursorFail(cursor, CORRUPT_DATA);
 		return;
 	}
 
 	// Validate that the index returned is less than the number of entries in
 	// the graph collection.
 	if (index >= cursor->graph->clustersCount) {
-		EXCEPTION_SET(FIFTYONE_DEGREES_STATUS_CORRUPT_DATA);
+		cursorFail(cursor, CORRUPT_DATA);
 		return;
 	}
 
@@ -25810,7 +26716,10 @@ static void setSpanBytes(Cursor* cursor) {
 		&spanBytesKey,
 		&cursorItem,
 		exception);
-	if (EXCEPTION_FAILED) return;
+	if (bytes == NULL || EXCEPTION_FAILED) {
+		cursor->failed = true;
+		return;
+	}
 
 	// Copy the bits to the low and high bytes ready for comparison.
 	copyBits(
@@ -25830,7 +26739,7 @@ static void setSpanBytes(Cursor* cursor) {
 		cursor->spanLow, 
 		cursor->spanHigh, 
 		getMaxSpanLimitLength(cursor)) >= 0) {
-		EXCEPTION_SET(FIFTYONE_DEGREES_STATUS_CORRUPT_DATA);
+		cursorFail(cursor, CORRUPT_DATA);
 		return;
 	}
 }
@@ -25862,13 +26771,17 @@ static void setSpan(Cursor* cursor) {
 
 	// First ensure that the correct cluster is set.
 	setCluster(cursor);
-	if (EXCEPTION_FAILED) return;
+	if (cursor->failed) return;
 
 	// Get the cluster span index.
 	uint32_t spanIndexCluster = getSpanIndexCluster(cursor);
 
 	// Get the actual span index.
-	uint32_t spanIndex = getSpanIndex(cursor, spanIndexCluster);
+	uint32_t spanIndex;
+	if (getSpanIndex(cursor, spanIndexCluster, &spanIndex) == false) {
+		cursorFail(cursor, CORRUPT_DATA);
+		return;
+	}
 
 	// Check if the span needs to be updated.
 	if (cursor->spanSet && cursor->spanIndex == spanIndex) {
@@ -25878,7 +26791,7 @@ static void setSpan(Cursor* cursor) {
 	// Validate that the index returned is less than the number of entries in
 	// the graph collection.
 	if (spanIndex >= cursor->graph->spansCount) {
-		EXCEPTION_SET(FIFTYONE_DEGREES_STATUS_CORRUPT_DATA);
+		cursorFail(cursor, CORRUPT_DATA);
 		return;
 	}
 
@@ -25894,9 +26807,18 @@ static void setSpan(Cursor* cursor) {
 		&spanKey,
 		&cursorItem,
 		exception);
-	if (!span || EXCEPTION_FAILED) return;
+	if (!span || EXCEPTION_FAILED) {
+		cursor->failed = true;
+		return;
+	}
 	cursor->span = *span;
 	COLLECTION_RELEASE(cursor->graph->spans, &cursorItem);
+
+	// No limit can have more bits than an address.
+	if (getMaxSpanLimitLength(cursor) > VAR_SIZE * 8) {
+		cursorFail(cursor, CORRUPT_DATA);
+		return;
+	}
 
 	// Ensure set to 0s before the bits are copied.
 	bytesReset(cursor->spanLow);
@@ -25906,7 +26828,7 @@ static void setSpan(Cursor* cursor) {
 	// the span bytes collection.
 	if (getTotalSpanLimitLength(cursor) > 32) {
 		setSpanBytes(cursor);
-		if (EXCEPTION_FAILED) return;
+		if (cursor->failed) return;
 	}
 	else {
 		setSpanLimits(cursor);
@@ -25972,6 +26894,12 @@ static uint64_t extractValue(
 static void cursorMove(Cursor* const cursor, const uint32_t index) {
 	Exception* const exception = cursor->ex;
 
+	// No address needs more moves.
+	if (++cursor->moves > MAX_MOVES) {
+		cursorFail(cursor, CORRUPT_DATA);
+		return;
+	}
+
 	// Work out the byte index for the record index and the starting bit index
 	// within that byte.
 	uint64_t startBitIndex = index;
@@ -25996,6 +26924,7 @@ static void cursorMove(Cursor* const cursor, const uint32_t index) {
 		&cursorItem,
 		exception);
 	if (!ptr || EXCEPTION_FAILED) {
+		cursor->failed = true;
 		return;
 	}
 
@@ -26014,8 +26943,6 @@ static void cursorMove(Cursor* const cursor, const uint32_t index) {
 
 	// Set the correct span to use for any compare operations.
 	setSpan(cursor);
-
-	if (EXCEPTION_FAILED) return;
 }
 
 // Moves the cursor to the entry indicated by the current entry.
@@ -26046,6 +26973,7 @@ static Cursor cursorCreate(
 	};
 	bytesReset(cursor.ipValue);
 	cursor.bitIndex = 0;
+	cursor.moves = 0;
 	cursor.nodeBits = 0;
 	cursor.index = 0;
 	cursor.previousHighIndex = NO_PREVIOUS_HIGH;
@@ -26062,6 +26990,7 @@ static Cursor cursorCreate(
 	cursor.compareResult = NO_COMPARE;
 	cursor.sb = sb;
 	cursor.ex = exception;
+	cursor.failed = false;
 	return cursor;
 }
 
@@ -26078,8 +27007,6 @@ static void cursorReleaseData(Cursor* const cursor) {
 // Returns true if a leaf has been found and getProfileIndex can be used to
 // return a result.
 static bool selectLow(Cursor* cursor) {
-	Exception* exception = cursor->ex;
-	(void)exception; // Not used when exceptions are disabled.
 
 	// Check if the current entry is the low entry.
 	if (isLowFlag(cursor)) {
@@ -26091,14 +27018,14 @@ static bool selectLow(Cursor* cursor) {
 		}
 		else {
 			cursorMoveTo(cursor);
-			if (EXCEPTION_FAILED) return true;
+			if (cursor->failed) return true;
 		}
 	}
 
 	// If the entry is not marked as low then the low entry is the next entry.
 	else {
 		cursorMoveNext(cursor);
-		if (EXCEPTION_FAILED) return true;
+		if (cursor->failed) return true;
 	}
 
 	// Return false as no profile index is yet found.
@@ -26109,11 +27036,9 @@ static bool selectLow(Cursor* cursor) {
 // Moves the cursor back to the previous high entry, and then selects low.
 // Returns true if a leaf is found, otherwise false.
 static bool cursorMoveBackLow(Cursor* cursor) {
-	Exception* exception = cursor->ex;
-	(void)exception; // Not used when exceptions are disabled.
 	TRACE_LABEL(cursor, "cursorMoveBack");
 	cursorMove(cursor, cursor->previousHighIndex);
-	if (EXCEPTION_FAILED) return true;
+	if (cursor->failed) return true;
 	return selectLow(cursor);
 }
 
@@ -26121,15 +27046,13 @@ static bool cursorMoveBackLow(Cursor* cursor) {
 // Returns true if a leaf has been found and getProfileIndex can be used to
 // return a result.
 static bool selectHigh(Cursor* cursor) {
-	Exception* exception = cursor->ex;
-	(void)exception; // Not used when exceptions are disabled.
 
 	// An additional check is needed for the data structure as the current
 	// entry might relate to the low entry. If this is the case then the next
 	// is the one contains the high entry.
 	if (isLowFlag(cursor)) {
 		cursorMoveNext(cursor);
-		if (EXCEPTION_FAILED) return true;
+		if (cursor->failed) return true;
 	}
 
 	// Check the current entry to see if it is a high leaf.
@@ -26140,7 +27063,7 @@ static bool selectHigh(Cursor* cursor) {
 
 	// Move the cursor to the next entry indicated by the current entry. 
 	cursorMoveTo(cursor);
-	if (EXCEPTION_FAILED) return true;
+	if (cursor->failed) return true;
 
 	// Completed processing the selected high entry. Return false as no 
 	// profile index is yet found.
@@ -26151,23 +27074,19 @@ static bool selectHigh(Cursor* cursor) {
 // Moves the cursor back to the prior high entry, then follows the low entries
 // until a leaf is found.
 static void selectCompleteHigh(Cursor* cursor) {
-	Exception* exception = cursor->ex;
-	(void)exception; // Not used when exceptions are disabled.
 	TRACE_LABEL(cursor, "selectCompleteHigh");
 	while (selectHigh(cursor) == false) {
-		if (EXCEPTION_FAILED) return;
+		if (cursor->failed) return;
 	}
 }
 
 // Follows the low entry before taking all the high entries until a leaf is
 // found.
 static void selectCompleteLowHigh(Cursor* cursor) {
-	Exception* exception = cursor->ex;
-	(void)exception; // Not used when exceptions are disabled.
 	TRACE_LABEL(cursor, "selectCompleteLowHigh");
 	if (selectLow(cursor) == false) {
 		while (selectHigh(cursor) == false) {
-			if (EXCEPTION_FAILED) return;
+			if (cursor->failed) return;
 		}
 	}
 }
@@ -26175,13 +27094,11 @@ static void selectCompleteLowHigh(Cursor* cursor) {
 // Moves the cursor back to the prior low entry, then follows the high entries
 // until a leaf is found.
 static void selectCompleteLow(Cursor* cursor) {
-	Exception* exception = cursor->ex;
-	(void)exception; // Not used when exceptions are disabled.
 	TRACE_LABEL(cursor, "selectCompleteLow");
 	if (cursorMoveBackLow(cursor) == false) {
-		if (EXCEPTION_FAILED) return;
+		if (cursor->failed) return;
 		while (selectHigh(cursor) == false) {
-			if (EXCEPTION_FAILED) return;
+			if (cursor->failed) return;
 		}
 	}
 }
@@ -26232,14 +27149,12 @@ static void compareIpToSpan(Cursor* cursor) {
 // Evaluates the cursor until a leaf is found and then returns the profile
 // index, or NO_PROFILE_INDEX if the IP address is below the lowest key.
 static uint32_t evaluate(Cursor* cursor) {
-	Exception* exception = cursor->ex;
 	bool found = false;
-	(void)exception; // Not used when exceptions are disabled.
 	traceNewLine(cursor);
 
 	// Move the cursor to the entry for the graph.
 	cursorMove(cursor, cursor->graph->info.graphIndex);
-	if (EXCEPTION_FAILED) return 0;
+	if (cursor->failed) return 0;
 
 	do
 	{
@@ -26254,33 +27169,33 @@ static uint32_t evaluate(Cursor* cursor) {
 				return NO_PROFILE_INDEX;
 			}
 			selectCompleteLow(cursor);
-			if (EXCEPTION_FAILED) return 0;
+			if (cursor->failed) return 0;
 			found = true;
 			break;
 		case EQUAL_LOW:
 			// Advance the bits before the cursor is changed.
 			cursor->bitIndex += cursor->span.lengthLow;
 			found = selectLow(cursor);
-			if (EXCEPTION_FAILED) return 0;
+			if (cursor->failed) return 0;
 			break;
 		case INBETWEEN:
 			selectCompleteLowHigh(cursor);
-			if (EXCEPTION_FAILED) return 0;
+			if (cursor->failed) return 0;
 			found = true;
 			break;
 		case EQUAL_HIGH:
 			// Advance the bits before the cursor is changed.
 			cursor->bitIndex += cursor->span.lengthHigh;
 			found = selectHigh(cursor);
-			if (EXCEPTION_FAILED) return 0;
+			if (cursor->failed) return 0;
 			break;
 		case GREATER_THAN_HIGH:
 			selectCompleteHigh(cursor);
-			if (EXCEPTION_FAILED) return 0;
+			if (cursor->failed) return 0;
 			found = true;
 			break;
 		default:
-			EXCEPTION_SET(FIFTYONE_DEGREES_STATUS_CORRUPT_DATA);
+			cursorFail(cursor, CORRUPT_DATA);
 			return UINT32_MAX;
 		}
 
@@ -26313,6 +27228,7 @@ static fiftyoneDegreesIpiCgResult toResult(
 		}
 		else {
 			EXCEPTION_SET(CORRUPT_DATA);
+			return FIFTYONE_DEGREES_IPI_CG_RESULT_DEFAULT;
 		}
 	}
 	return result;
@@ -26331,7 +27247,7 @@ static fiftyoneDegreesIpiCgResult ipiGraphEvaluate(
 			componentId == graph->info.componentId) {
 			Cursor cursor = cursorCreate(graph, address, sb, exception);
 			const uint32_t profileIndex = evaluate(&cursor);
-			if (EXCEPTION_OKAY && profileIndex != NO_PROFILE_INDEX) {
+			if (cursor.failed == false && profileIndex != NO_PROFILE_INDEX) {
 				result = toResult(profileIndex, graph, exception);
 				if (EXCEPTION_OKAY) {
 					TRACE_RESULT(&cursor, result);
@@ -26388,6 +27304,10 @@ static Collection* ipiGraphCreateFromMemory(
 	void* state) {
 	MemoryReader* const reader = (MemoryReader*)state;
 	byte* const current = reader->current;
+	if (header.startPosition >
+		(FileOffsetUnsigned)(reader->lastByte - reader->startByte)) {
+		return NULL;
+	}
 	byte* const target = reader->startByte + header.startPosition;
 	const bool shouldRestore = current != target;
 	if (shouldRestore) {
@@ -26407,6 +27327,20 @@ static const CollectionKeyType CollectionKeyType_GraphInfo = {
 	sizeof(IpiCgInfo),
 	NULL,
 };
+
+// True if a member can be read from the 64 bits of a node.
+static bool isMemberValid(const IpiCgMember* const member) {
+	return member->shift < 64;
+}
+
+// True if the nodes of the graph can be read into the 64 bits of a node.
+static bool isNodeValid(const fiftyoneDegreesIpiCgMemberNode* const nodes) {
+	return nodes->recordSize > 0 &&
+		nodes->recordSize <= 64 &&
+		isMemberValid(&nodes->spanIndex) &&
+		isMemberValid(&nodes->lowFlag) &&
+		isMemberValid(&nodes->value);
+}
 
 // componentId, when not NULL, is set to the component of each graph before the
 // collections of that graph are created.
@@ -26454,6 +27388,12 @@ static IpiCgArray* ipiGraphCreate(
 		graphs->count++;
 		if (componentId != NULL) {
 			*componentId = graphs->items[i].info.componentId;
+		}
+
+		if (isNodeValid(&graphs->items[i].info.nodes) == false) {
+			EXCEPTION_SET(CORRUPT_DATA);
+			fiftyoneDegreesIpiGraphFree(graphs);
+			return NULL;
 		}
 
 		// Create the collection for the node values. Must overwrite the count
@@ -26508,9 +27448,12 @@ static IpiCgArray* ipiGraphCreate(
 		graphs->items[i].clustersCount = CollectionGetCount(
 			graphs->items[i].clusters);
 
-		// Check that the element size for the clusters is not larger than the
-		// structure.
-		if (graphs->items[i].clusters->elementSize > sizeof(Cluster)) {
+		// Check that the clusters have room for a span index, and are not
+		// larger than the structure. There may be no clusters at all.
+		if (graphs->items[i].clusters->elementSize > sizeof(Cluster) || (
+			graphs->items[i].clustersCount > 0 &&
+			graphs->items[i].clusters->elementSize <
+				CLUSTER_START_BYTES + sizeof(uint32_t))) {
 			EXCEPTION_SET(CORRUPT_DATA);
 			fiftyoneDegreesIpiGraphFree(graphs);
 			return NULL;
@@ -27423,6 +28366,10 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesIpiReloadManagerFromFile(
  * Reload the data set being used by the resource manager using a data file
  * loaded into contiguous memory. When initialising the data, the configuration
  * that manager was first created with is used.
+ *
+ * If the configuration has freeData set, the memory is freed with the new data
+ * set, or before this returns if the reload fails. Otherwise it stays with the
+ * caller.
  *
  * If the data passed in is successfully initialised, the current data set is
  * replaced The old data will remain in memory until the last
@@ -29050,6 +29997,10 @@ static StatusCode initComponentsAvailable(
 		if (property == NULL || EXCEPTION_FAILED) {
 			return COLLECTION_FAILURE;
 		}
+		if (property->componentIndex >= dataSet->componentsList.count) {
+			COLLECTION_RELEASE(dataSet->properties, &item);
+			return CORRUPT_DATA;
+		}
 		dataSet->componentsAvailable[property->componentIndex] = true;
 		// Record the component, so that it is known without reading the
 		// property again.
@@ -29413,7 +30364,7 @@ static StatusCode initInMemory(
 	return initWithMemory(dataSet, &reader, exception);
 }
 
-static void initDataSet(DataSetIpi* dataSet, ConfigIpi** config) {
+static StatusCode initDataSet(DataSetIpi* dataSet, ConfigIpi** config) {
 	// If no config has been provided then use the balanced configuration.
 	if (*config == NULL) {
 		*config = &IpiBalancedConfig;
@@ -29439,6 +30390,9 @@ static void initDataSet(DataSetIpi* dataSet, ConfigIpi** config) {
 	DEFAULT_CONCURRENCY(copy, profileOffsets);
 	DEFAULT_CONCURRENCY(copy, propertyTypes);
 	DEFAULT_CONCURRENCY(copy, graph);
+
+	// The names are copied as well, for the same reason.
+	return DataSetCopyTempDirs(&dataSet->b.b);
 }
 
 #ifndef FIFTYONE_DEGREES_MEMORY_ONLY
@@ -29690,6 +30644,9 @@ static StatusCode heldPlanValues(
 	const uint32_t first,
 	const uint32_t count) {
 	const uint32_t valueBytes = dataSet->values->elementSize;
+	if (valueBytes < sizeof(Value)) {
+		return CORRUPT_DATA;
+	}
 	CollectionHeldRangeAdd(plan->values, &plan->valuesCount, first, first + count);
 	return CollectionHeldScan(
 		file,
@@ -29880,6 +30837,8 @@ static StatusCode heldPlanComponents(
 	const uint64_t groupsStart =
 		(uint64_t)dataSet->header.profileGroups.startPosition;
 	const uint32_t graphCount = dataSet->graphsArray->count;
+	bool plannedIds[HELD_COMPONENT_IDS];
+	memset(plannedIds, 0, sizeof(plannedIds));
 	plan->profileOffsets = (CollectionHeldRange*)Malloc(sizeof(CollectionHeldRange) * graphCount);
 	plan->profileGroups = (CollectionHeldRange*)Malloc(sizeof(CollectionHeldRange) * graphCount);
 	plan->profiles = (CollectionHeldRange*)Malloc(
@@ -29894,6 +30853,11 @@ static StatusCode heldPlanComponents(
 		if (component == NULL || dataSet->componentsAvailable[c] == false) {
 			continue;
 		}
+		// Each component has an id of its own.
+		if (plannedIds[component->componentId]) {
+			return CORRUPT_DATA;
+		}
+		plannedIds[component->componentId] = true;
 		heldProfileRun run = { UINT32_MAX, 0 };
 		for (uint32_t g = 0; g < graphCount; g++) {
 			const fiftyoneDegreesIpiCgInfo* const info =
@@ -30505,7 +31469,10 @@ static StatusCode initDataSetFromFile(
 	StatusCode status = NOT_SET;
 
 	// Common data set initialisation actions.
-	initDataSet(dataSet, &config);
+	status = initDataSet(dataSet, &config);
+	if (status != SUCCESS) {
+		return status;
+	}
 
 	// Initialise the super data set with the filename and configuration
 	// provided.
@@ -30650,8 +31617,12 @@ size_t fiftyoneDegreesIpiSizeManagerFromFile(
 	ResourceManager manager;
 	StatusCode status;
 
-	// Count the memory this thread allocates, and no other thread's.
-	MemoryTrackingStartMeasuring();
+	// Count the memory this thread allocates, and no other thread's. With no
+	// memory for the count there is no size to give.
+	if (MemoryTrackingStartMeasuring() == false) {
+		EXCEPTION_SET(INSUFFICIENT_MEMORY);
+		return 0;
+	}
 
 	// Initialise the manager with the tracking methods in use to determine
 	// the amount of memory that is allocated. The init method has freed its
@@ -30696,12 +31667,15 @@ static StatusCode initDataSetFromMemory(
 	ConfigIpi* config = (ConfigIpi*)configBase;
 
 	// Common data set initialisation actions.
-	initDataSet(dataSet, &config);
+	status = initDataSet(dataSet, &config);
 
 	// If memory is to be freed when the data set is freed then record the 
 	// pointer to the memory location for future reference.
 	if (dataSet->config.b.freeData == true) {
 		dataSet->b.b.memoryToFree = memory;
+	}
+	if (status != SUCCESS) {
+		return status;
 	}
 
 	// Missing memory cannot be read. Report it before the end of the memory
@@ -30794,8 +31768,12 @@ size_t fiftyoneDegreesIpiSizeManagerFromMemory(
 	ResourceManager manager;
 	StatusCode status;
 
-	// Count the memory this thread allocates, and no other thread's.
-	MemoryTrackingStartMeasuring();
+	// Count the memory this thread allocates, and no other thread's. With no
+	// memory for the count there is no size to give.
+	if (MemoryTrackingStartMeasuring() == false) {
+		EXCEPTION_SET(INSUFFICIENT_MEMORY);
+		return 0;
+	}
 
 	// Ensure that the memory used is not freed with the data set. A null
 	// configuration means the balanced one, as it does in initDataSet.
@@ -31318,7 +32296,8 @@ void fiftyoneDegreesResultsIpiFromIpAddress(
 	fiftyoneDegreesException* exception) {
 
 	// Make sure the input is always in the correct format
-	if (type == IP_TYPE_INVALID
+	if (ipAddress == NULL
+		|| type == IP_TYPE_INVALID
 		|| (type == IP_TYPE_IPV4
 			&& ipAddressLength < IPV4_LENGTH)
 		|| (type == IP_TYPE_IPV6
@@ -31405,7 +32384,9 @@ static bool setResultsFromEvidence(
 			if (ipAddressString != NULL &&
 				fiftyoneDegreesIpAddressParse(
 					ipAddressString,
-					ipAddressString + strlen(ipAddressString),
+					ipAddressString + EvidenceTextLength(
+						ipAddressString,
+						pair->parsedLength),
 					&ipAddress)) {
 				// Configure the next result in the array of results.
 				addResultsFromIpAddressNoChecks(
@@ -31500,7 +32481,9 @@ static bool addWeightedValue(
 				results->values.capacity
 				* FIFTYONE_DEGREES_WEIGHTED_ITEM_LIST_RESIZE_FACTOR,
 				exception);
-			if (EXCEPTION_FAILED) {
+			// The capacity shows a failure when there is no exception.
+			if (results->values.count >= results->values.capacity ||
+				EXCEPTION_FAILED) {
 				COLLECTION_RELEASE(dataSet->values, item);
 				return false;
 			}
@@ -31574,7 +32557,6 @@ static uint32_t addValuesFromProfile(
 		&state,
 		addWeightedValueWithState,
 		exception);
-	EXCEPTION_THROW;
 
 	// The count of values should always be lower or the same as the profile
 	// count. i.e. there can never be more values counted than there are values
@@ -32151,6 +33133,8 @@ static bool resultsIpiGetHasValues(
 		availableIndex);
 
 	if (propertyIndex >= 0) {
+		// The check above might still hold the property.
+		resultsIpiRelease(results);
 		Property *property = PropertyGet(
 			dataSet->properties,
 			(uint32_t)propertyIndex,
@@ -32263,7 +33247,7 @@ static void pushValues(
 	const uint8_t decimalPlaces,
 	Exception * const exception) {
 
-	const size_t sepLen = strlen(separator);
+	const size_t sepLen = separator == NULL ? 0 : strlen(separator);
 
 	// Loop through the values adding them to the string buffer.
 	for (uint32_t i = 0; i < count;  i++) {
@@ -33737,7 +34721,7 @@ static void SaveString(
             EXCEPTION_SET(INSUFFICIENT_MEMORY);
         }
     }
-    if (EXCEPTION_OKAY) {
+    if (EXCEPTION_OKAY && state->tempData->allocated >= added) {
         WeightedString * const wString = (WeightedString*)header;
         if (DataMalloc(&wString->stringData, added) == NULL) {
             EXCEPTION_SET(INSUFFICIENT_MEMORY);
