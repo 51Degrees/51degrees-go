@@ -214,6 +214,15 @@ browser tests to run. Otherwise HumanConfidenceSource stays `Passive`.
 | `connect-src` | The cloud service's host |
 | `worker-src` | `blob:` |
 
+Some Device Detection Properties hold a script too, such as
+`JavascriptHardwareProfile`. The client script runs these on the page, keeps
+what they find in cookies whose names begin with `51D_`, and sends it back in a
+second request where the JavaScript Builder has an endpoint.
+`SetEnableCookies(false)` keeps it in session storage instead. These scripts
+need `'unsafe-eval'` as well. Without it, a page gets its results and one
+logged error where the `Promise` Property is `Full`, and no `fod` object where
+it isn't.
+
 Each sealed result is bound to the page that asked for it by a transaction. When
 your server serves a page, it asks the Cloud Request Engine for a
 `HumanConfidencePage`, which holds a new page id and a transaction the engine

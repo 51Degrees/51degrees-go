@@ -128,7 +128,7 @@ func (e *Element) Process(fd core.FlowData) error {
 			propName := strings.ToLower(name)
 			fullName := elementKey + "." + propName
 			pm, hasMeta := meta[fullName]
-			isJS := isJavaScript(raw)
+			isJS := isJavaScript(raw) || hasMeta && pm.Type == javaScriptType && isText(raw)
 
 			// Apply the SetProperties include-list, always keeping JavaScript
 			// Properties (meta Properties are emitted alongside their base).
@@ -274,6 +274,10 @@ func normalizeElementData(d core.ElementData) map[string]any {
 	return obj
 }
 
+// javaScriptType is the type the metadata of a JavaScript Property has.
+var javaScriptType = reflect.TypeOf(core.JavaScript(""))
+
+// isJavaScript reports whether the value is held as core.JavaScript.
 func isJavaScript(raw any) bool {
 	switch t := raw.(type) {
 	case core.JavaScript:
@@ -284,6 +288,16 @@ func isJavaScript(raw any) bool {
 	default:
 		return false
 	}
+}
+
+// isText reports whether the value is held as a string, which a Property with
+// no value is not.
+func isText(raw any) bool {
+	if v, ok := raw.(engines.PropertyValueAccessor); ok {
+		raw = v.AsInterface()
+	}
+	_, ok := raw.(string)
+	return ok
 }
 
 // delayedEvidenceProperties returns the fully-qualified names of the Property's

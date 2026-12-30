@@ -219,11 +219,17 @@ func (p *PipelineEngine) propertyMetadata() []core.PropertyMetadata {
 		return nil
 	}
 	text, list := reflect.TypeOf(""), reflect.TypeOf([]string(nil))
+	script := reflect.TypeOf(core.JavaScript(""))
 	out := make([]core.PropertyMetadata, 0,
 		len(properties)+len(metricProperties))
 	for _, property := range properties {
 		valueType := text
-		if property.IsList {
+		switch {
+		case property.IsJavaScript:
+			// The JSON Builder lists a Property of this type as a script
+			// to run. The value itself is text.
+			valueType = script
+		case property.IsList:
 			valueType = list
 		}
 		out = append(out, core.PropertyMetadata{

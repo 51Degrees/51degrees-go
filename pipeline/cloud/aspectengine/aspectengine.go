@@ -30,6 +30,8 @@ package aspectengine
 import (
 	"encoding/json"
 	"log/slog"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -170,10 +172,16 @@ func productMetadata(products map[string]requestengine.ProductMeta,
 	return out
 }
 
+// javaScriptType is the type name of a JavaScript Property in the accessible
+// Properties.
+const javaScriptType = "JavaScript"
+
 // propertyMetadata returns the metadata of a cloud Property, naming element,
 // with what the cloud service gives for it, as the .NET Cloud Aspect Engine
-// does. Type is left nil, meaning unknown, because the cloud service names
-// its types in its own terms, not as Go types.
+// does. Type is JavaScript for a Property the cloud service gives that type,
+// so the JSON Builder lists it as a script to run. It is nil, meaning unknown,
+// for any other, because the cloud service names its types in its own terms,
+// not as Go types.
 func propertyMetadata(p requestengine.PropertyMeta,
 	element core.FlowElement) core.PropertyMetadata {
 	pm := core.PropertyMetadata{
@@ -183,6 +191,9 @@ func propertyMetadata(p requestengine.PropertyMeta,
 		Available:          true,
 		DelayExecution:     p.DelayExecution,
 		EvidenceProperties: p.EvidenceProperties,
+	}
+	if strings.EqualFold(p.Type, javaScriptType) {
+		pm.Type = reflect.TypeOf(core.JavaScript(""))
 	}
 	for _, item := range p.ItemProperties {
 		pm.ItemProperties = append(pm.ItemProperties,

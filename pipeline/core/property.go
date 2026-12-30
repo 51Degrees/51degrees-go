@@ -37,6 +37,8 @@ type PropertyMetadata struct {
 	// organize Properties for elements that populate large numbers of them.
 	Category string
 	// Type is the type of value returned by the Property. May be nil if unknown.
+	// A Property whose value is a script to run on the client device has the type
+	// JavaScript, also where its element gives the value as a string.
 	Type reflect.Type
 	// Available reports whether the Property is currently available to the
 	// caller. If false, the value will not be present in Element Data.

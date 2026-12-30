@@ -41,6 +41,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
 // The generated artifact is JavaScript, and the Mustache renderer deliberately
@@ -477,36 +478,44 @@ func (e *Element) cookiesEnabled(fd core.FlowData) bool {
 }
 
 // supportsPromises reports whether Device Detection is present and its "promise"
-// Property reports "Full".
+// Property reports "Full". With it the script makes its object before it runs
+// any script Property, and an error from one of those is logged.
 func (e *Element) supportsPromises(fd core.FlowData) bool {
 	for _, data := range fd.ElementDataAsMap() {
-		if v, err := data.Get("promise"); err == nil {
-			if s, ok := v.(string); ok && strings.EqualFold(s, "Full") {
-				return true
-			}
+		if s, ok := valueOf(data, "promise").(string); ok && strings.EqualFold(s, "Full") {
+			return true
 		}
 	}
 	return false
 }
 
-// supportsFetch reports whether the client supports the Fetch API. If a "fetch"
-// Property is present (e.g. from Device Detection) it is honored; otherwise it
-// defaults to true. When false, the template emits the XMLHttpRequest fallback.
+// supportsFetch reports whether the client supports the Fetch API, which is
+// what a "fetch" Property says, such as that of Device Detection. When false,
+// as it is with no such Property or no value for it, the template emits the
+// XMLHttpRequest fallback.
 func (e *Element) supportsFetch(fd core.FlowData) bool {
 	for _, data := range fd.ElementDataAsMap() {
-		if v, err := data.Get("fetch"); err == nil {
-			switch t := v.(type) {
-			case bool:
-				return t
-			case string:
-				return !strings.EqualFold(t, "false") && !strings.EqualFold(t, "none")
-			}
+		switch t := valueOf(data, "fetch").(type) {
+		case bool:
+			return t
+		case string:
+			return !strings.EqualFold(t, "false") && !strings.EqualFold(t, "none")
 		}
 	}
-	// Default to false when no Fetch property is present, so the generated
-	// script uses the XMLHttpRequest fallback rather than assuming fetch() is
-	// available.
 	return false
+}
+
+// valueOf gives the value a Property has in data, whether or not it is held in
+// an AspectPropertyValue, and nil when it has none.
+func valueOf(data core.ElementData, name string) any {
+	v, err := data.Get(name)
+	if err != nil {
+		return nil
+	}
+	if held, ok := v.(engines.PropertyValueAccessor); ok {
+		return held.AsInterface()
+	}
+	return v
 }
 
 func evidenceString(fd core.FlowData, key string) string {
