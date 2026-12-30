@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx 3c07c4ff289165fd6440a440609114ecaac29b82 by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 3a911ea62a66702906f2be0918a90bd24ea69399 by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
