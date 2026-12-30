@@ -349,3 +349,7 @@ func value(fd core.FlowData, key, property string) any {
 	}
 	return v
 }
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*CountriesTranslationEngine) ReadsElementData() string { return "Countries Translation Engine" }

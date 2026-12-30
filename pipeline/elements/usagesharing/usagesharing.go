@@ -903,21 +903,45 @@ func isUniquenessKey(key string) bool {
 
 // --- duplicate tracker ---------------------------------------------------
 
-// tracker holds the time each Evidence hash was last shared.
+// maximumTracked is the most Evidence hashes each of a tracker's two maps
+// holds.
+const maximumTracked = 100000
+
+// tracker holds the time each Evidence hash was last shared. The hashes are in
+// two maps. A new one goes in recent, and when recent has been filled for one
+// interval, or is full, it takes the place of earlier, whose entries are
+// dropped together. The specification lets an entry be removed early to limit
+// memory, and its Evidence is then shared as new when next seen.
 // See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#session-tracking
 type tracker struct {
 	mu       sync.Mutex
 	interval time.Duration
-	seen     map[uint64]time.Time
-	clock    clock
+	maximum  int
+	recent   map[uint64]time.Time
+	earlier  map[uint64]time.Time
+	// started is when recent took its first entry.
+	started time.Time
+	clock   clock
 }
 
 func newTracker(interval time.Duration) *tracker {
 	return &tracker{
 		interval: interval,
-		seen:     make(map[uint64]time.Time),
+		maximum:  maximumTracked,
+		recent:   make(map[uint64]time.Time),
 		clock:    systemClock{},
 	}
+}
+
+// last gives when Evidence with hash h was last shared, and the map that has
+// it, which is nil where neither does.
+func (t *tracker) last(h uint64) (time.Time, map[uint64]time.Time) {
+	for _, m := range []map[uint64]time.Time{t.recent, t.earlier} {
+		if at, ok := m[h]; ok {
+			return at, m
+		}
+	}
+	return time.Time{}, nil
 }
 
 // share reports whether Evidence with hash h is to be shared now, being when
@@ -925,31 +949,30 @@ func newTracker(interval time.Duration) *tracker {
 // shared. Evidence seen again within the interval leaves the time as it is,
 // so Evidence seen continuously is still shared once in each interval. undo
 // restores the entry as it was, for Evidence that was then not shared.
-// Entries whose interval has passed are removed once there are many.
 func (t *tracker) share(h uint64) (shared bool, undo func()) {
 	now := t.clock.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	last, existed := t.seen[h]
-	if existed && now.Sub(last) < t.interval {
+	last, held := t.last(h)
+	if held != nil && now.Sub(last) < t.interval {
 		return false, func() {}
 	}
-	t.seen[h] = now
-	if len(t.seen) > 10000 {
-		for k, ts := range t.seen {
-			if now.Sub(ts) >= t.interval {
-				delete(t.seen, k)
-			}
-		}
+	if len(t.recent) > 0 &&
+		(now.Sub(t.started) >= t.interval || len(t.recent) >= t.maximum) {
+		t.earlier, t.recent = t.recent, make(map[uint64]time.Time)
 	}
+	if len(t.recent) == 0 {
+		t.started = now
+	}
+	t.recent[h] = now
 	return true, func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		if current, ok := t.seen[h]; ok && current.Equal(now) {
-			if existed {
-				t.seen[h] = last
+		if current, m := t.last(h); m != nil && current.Equal(now) {
+			if held != nil {
+				m[h] = last
 			} else {
-				delete(t.seen, h)
+				delete(m, h)
 			}
 		}
 	}

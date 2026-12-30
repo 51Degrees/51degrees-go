@@ -171,3 +171,9 @@ func stringValue(raw any) (string, bool) {
 		return "", false
 	}
 }
+
+var _ core.ReadsElementData = (*Element)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Element) ReadsElementData() string { return "Set Headers Element" }

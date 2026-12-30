@@ -554,3 +554,9 @@ func lightMinify(src string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+var _ core.ReadsElementData = (*Element)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Element) ReadsElementData() string { return "JavaScript Builder Element" }

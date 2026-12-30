@@ -253,3 +253,7 @@ func (p *PipelineEngine) propertyMetadata() []core.PropertyMetadata {
 	}
 	return out
 }
+
+// SingleReader reports that the engine's Element Data is read by one goroutine
+// at a time, for core.SingleReader.
+func (*PipelineEngine) SingleReader() bool { return true }

@@ -190,3 +190,9 @@ func (e *Engine) missingSource(fd core.FlowData, propName string) string {
 	}
 	return ""
 }
+
+var _ core.ReadsElementData = (*Engine)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Engine) ReadsElementData() string { return "Translation Engine" }
