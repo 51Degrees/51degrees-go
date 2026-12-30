@@ -32,6 +32,7 @@ import (
 	"hash/fnv"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -193,12 +194,18 @@ func GenerateKey(fd core.FlowData, filter core.EvidenceKeyFilter) string {
 	})
 	var b strings.Builder
 	for _, k := range keys {
-		b.WriteString(k) // already normalized to lower case by Evidence
-		b.WriteByte('\x1f')
-		b.WriteString(valueString(all[k]))
-		b.WriteByte('\x1e')
+		// The key is already normalized to lower case by Evidence.
+		writeText(&b, k)
+		writeText(&b, valueString(all[k]))
 	}
 	return b.String()
+}
+
+// writeText writes text with its length before it.
+func writeText(b *strings.Builder, text string) {
+	b.WriteString(strconv.Itoa(len(text)))
+	b.WriteByte(':')
+	b.WriteString(text)
 }
 
 func valueString(v any) string {

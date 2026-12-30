@@ -328,3 +328,9 @@ func flatten(elements []core.FlowElement) []core.FlowElement {
 	}
 	return out
 }
+
+var _ core.ReadsElementData = (*Element)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Element) ReadsElementData() string { return "Derived Property Element" }

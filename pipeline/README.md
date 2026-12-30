@@ -318,6 +318,15 @@ Engine's Element Data must not share a parallel group with any of these
 Flow Elements that also reads it, and the other members of the group that
 read it must all take the same lock.
 
+Where one of those Flow Elements is added to a parallel group with other
+members, and an on-premise Engine is before the group or in it, `Build` runs
+it just after the group and logs a warning. The group's data key then lists
+the members left in it, and `FlowElements` lists the one moved after it. A
+JSON Builder that is moved has the Element Data and errors of the whole group
+in its JSON. `core.ReadsElementData` and `core.SingleReader` let your own Flow
+Elements follow the same rule, and a Flow Element of yours that wraps one of
+ours needs to declare the same method.
+
 `FlowData.Close` returns the values of its Element Data to a pool, to be used
 again by a later Flow Data. Call it once the Flow Data and its values are no
 longer needed. After that, a read of the Element Data, or of the Flow Data,
