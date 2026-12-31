@@ -205,6 +205,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		transport := &http.Transport{
 			DialContext:            newCheckedDialer(s.lookup, s.dial).DialContext,
 			ForceAttemptHTTP2:      true,
+			DisableKeepAlives:      true,
 			IdleConnTimeout:        idleConnectionTimeout,
 			MaxResponseHeaderBytes: maximumResponseHeaderBytes,
 		}
@@ -232,7 +233,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 		negativeLifetime: s.negativeCacheLifetime,
 		waitBudget:       s.waitBudget,
 		fetchTimeout:     s.fetchTimeout,
-	})
+	}, fetchLimits{running: s.maximumFetches, perSecond: s.maximumFetchesPerSecond})
 	e.registries = newRegistrySet(s.clock)
 	for _, address := range s.registries {
 		// The cards of the registries are remembered apart from the addresses

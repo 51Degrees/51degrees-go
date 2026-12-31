@@ -64,7 +64,7 @@ func failureLines(log, level string) int {
 func TestFailedFetchesOfManyAddressesAreWarnedOfUpToTheLimit(t *testing.T) {
 	const over = 25
 	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
-		return b.SetWaitBudget(10 * time.Second)
+		return b.SetWaitBudget(10 * time.Second).SetMaximumFetches(3000)
 	})
 	for i := 0; i < maximumLoggedKeys+over; i++ {
 		s := newSigner()
@@ -146,8 +146,8 @@ func TestTheTextOfEveryOtherLineIsCleanedAndCut(t *testing.T) {
 			e.fetcher.reportMilliseconds(text, &keyDirectory{inMilliseconds: true})
 		}},
 		{"too many fetches", "level=DEBUG", "directory at '%s' was not fetched", func(e *Element, text string) {
-			e.cache.running.Add(maximumFetchesRunning)
-			defer e.cache.running.Add(-maximumFetchesRunning)
+			e.cache.running.Add(DefaultMaximumFetches)
+			defer e.cache.running.Add(-DefaultMaximumFetches)
 			e.cache.lookup(&signatureAgent{keyURL: text, agentType: AgentTypeDirectory}, testNow)
 		}},
 	} {
@@ -235,7 +235,7 @@ func TestTheReachabilityCheckUsesNoWarning(t *testing.T) {
 // after many of them is still warned of.
 func TestARefusedAddressIsNotWarnedOf(t *testing.T) {
 	h := newHarness(t, newFakeTransport(), func(b *Builder) *Builder {
-		return b.SetWaitBudget(10 * time.Second)
+		return b.SetWaitBudget(10 * time.Second).SetMaximumFetches(3000)
 	})
 	process := func(agent, params string) {
 		t.Helper()
@@ -501,7 +501,7 @@ func TestTheLevelOfAFailureFollowsWhetherAFetchWasTried(t *testing.T) {
 		{"a redirect", testAgent, "the request was redirected", 0, 1},
 		{"an unreadable data: directory", "data:" + DirectoryMediaType + ";base64," +
 			base64.StdEncoding.EncodeToString([]byte("{")), "the directory could not be read", 0, 0},
-		{"too many fetches", testAgent, "fetches are already running", maximumFetchesRunning, 0},
+		{"too many fetches", testAgent, "too many fetches have started", DefaultMaximumFetches, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, newFakeTransport().with(testDirectoryURL, &fakeResponse{
@@ -546,7 +546,7 @@ func TestALoggerThatPanicsLeavesNoFetchUnfinished(t *testing.T) {
 		running int64
 	}{
 		{"a failed fetch", 0},
-		{"too many fetches", maximumFetchesRunning},
+		{"too many fetches", DefaultMaximumFetches},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			on := &atomic.Bool{}

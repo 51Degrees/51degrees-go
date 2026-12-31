@@ -76,6 +76,8 @@ type settings struct {
 	allowLegacySignatureAgent bool
 	allowInlineDirectory      bool
 	maxResponseBytes          int
+	maximumFetches            int
+	maximumFetchesPerSecond   int
 	clock                     func() time.Time
 	newTimer                  timerFunc
 	// withTimeout gives the time limit of a fetch of a registry or a card.
@@ -112,6 +114,8 @@ func NewBuilder() *Builder {
 		allowInlineDirectory:      DefaultAllowInlineDirectory,
 		trustForwardedEvidence:    DefaultTrustForwardedEvidence,
 		maxResponseBytes:          DefaultMaxResponseBytes,
+		maximumFetches:            DefaultMaximumFetches,
+		maximumFetchesPerSecond:   DefaultMaximumFetchesPerSecond,
 		clock:                     time.Now,
 		newTimer:                  systemTimer,
 		withTimeout:               context.WithTimeout,
@@ -284,6 +288,34 @@ func (b *Builder) SetMaxResponseBytes(bytes int) *Builder {
 	return b
 }
 
+// SetMaximumFetches sets the most key directory and agent card fetches that run
+// at once, from 1 to MostFetches. Each takes a connection while it runs. Once
+// this many are running, a new one takes the place of an older one or doesn't
+// start. A request whose fetch doesn't start, or is ended, reports Unverified,
+// and a later request for the same agent tries again. An agent whose key
+// directory is held needs no fetch.
+func (b *Builder) SetMaximumFetches(maximum int) *Builder {
+	b.settings.maximumFetches = b.checkFetches(maximum)
+	return b
+}
+
+// SetMaximumFetchesPerSecond sets the most key directory and agent card fetches
+// that start in a second, from 1 to MostFetches. As many as SetMaximumFetches
+// allows may start together before this applies. A request whose fetch doesn't
+// start reports Unverified, and a later request for the same agent tries again.
+func (b *Builder) SetMaximumFetchesPerSecond(maximum int) *Builder {
+	b.settings.maximumFetchesPerSecond = b.checkFetches(maximum)
+	return b
+}
+
+func (b *Builder) checkFetches(maximum int) int {
+	if maximum < 1 || maximum > MostFetches {
+		b.errs = append(b.errs, fmt.Errorf("%d fetches: the number of "+
+			"fetches must be from 1 to %d", maximum, MostFetches))
+	}
+	return maximum
+}
+
 // setClock sets the clock the Element reads the time from, for the tests.
 func (b *Builder) setClock(clock func() time.Time) *Builder {
 	b.settings.clock = clock
@@ -377,8 +409,10 @@ func NewFromConfiguration(params map[string]any, logger *slog.Logger) (core.Flow
 		"allowinlinedirectory":      b.SetAllowInlineDirectory,
 	}
 	counts := map[string]func(int) *Builder{
-		"cachesize":        b.SetCacheSize,
-		"maxresponsebytes": b.SetMaxResponseBytes,
+		"cachesize":               b.SetCacheSize,
+		"maxresponsebytes":        b.SetMaxResponseBytes,
+		"maximumfetches":          b.SetMaximumFetches,
+		"maximumfetchespersecond": b.SetMaximumFetchesPerSecond,
 	}
 	for key, value := range params {
 		name := strings.TrimPrefix(strings.ToLower(key), "set")

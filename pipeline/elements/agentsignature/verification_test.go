@@ -548,6 +548,9 @@ func TestTheBuilderRefusesSettingsOutOfRange(t *testing.T) {
 		"a lifetime over a year":   NewBuilder().SetCacheLifetime(MaximumPeriod + time.Second),
 		"a cache size of zero":     NewBuilder().SetCacheSize(0),
 		"a response limit of zero": NewBuilder().SetMaxResponseBytes(0),
+		"no fetches":               NewBuilder().SetMaximumFetches(0),
+		"too many fetches":         NewBuilder().SetMaximumFetches(MostFetches + 1),
+		"no fetches a second":      NewBuilder().SetMaximumFetchesPerSecond(0),
 	} {
 		if _, err := b.Build(); err == nil {
 			t.Errorf("%s was accepted", name)

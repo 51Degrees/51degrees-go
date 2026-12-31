@@ -222,19 +222,24 @@ const (
 	DefaultAllowInlineDirectory      = false
 	DefaultTrustForwardedEvidence    = false
 	DefaultMaxResponseBytes          = 256 * 1024
+	DefaultMaximumFetches            = 256
+	DefaultMaximumFetchesPerSecond   = 128
 )
+
+// MostFetches is the most that either setting for the number of fetches may
+// be.
+const MostFetches = 10000
 
 // MaximumPeriod is the longest any period setting may be.
 const MaximumPeriod = 365 * 24 * time.Hour
 
-// maximumFetchesRunning is the most key directory fetches one Element runs at
-// once, each with up to two goroutines and a connection. A fetch ends at the
-// fetch timeout, but a request the HTTP client still has then counts as one of
-// them until the client returns. A fetch that cannot start reports
-// DirectoryUnavailable, and a later request tries again. The reads of
-// the registries and their cards are not among them. The read of one registry
-// runs one fetch at a time, and ends where the client does not return from one.
-const maximumFetchesRunning = 64
+// fairFetchTime is how long a fetch runs before one from any site may take its
+// place.
+const fairFetchTime = 250 * time.Millisecond
+
+// maximumSystemLookups is the most host names one Element has the system's
+// resolver look up at once, as boundedLookup describes.
+const maximumSystemLookups = 32
 
 // clientGrace is how long after the end of a fetch the read of a registry
 // waits for the HTTP client to return from it. A client that stops by itself
@@ -246,9 +251,9 @@ const clientGrace = time.Second
 // 64 KB, so a key directory cannot hold a fetch with megabytes of headers.
 const maximumResponseHeaderBytes = 64 * 1024
 
-// idleConnectionTimeout is how long the Element's own client keeps an idle
-// connection to a key directory, as Go's default transport does.
-const idleConnectionTimeout = 90 * time.Second
+// idleConnectionTimeout is how long after its last use a connection is closed at
+// the latest.
+const idleConnectionTimeout = time.Second
 
 // maximumSignaturesChecked is the number of signatures tagged web-bot-auth
 // one request has checked. The protocol draft's reverse proxy case sends two,

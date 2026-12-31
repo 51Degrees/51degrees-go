@@ -23,8 +23,8 @@
 package agentsignature
 
 import (
-	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -96,11 +96,17 @@ type cacheTimes struct {
 	fetchTimeout     time.Duration
 }
 
+// fetchLimits are how many fetches the cache runs at once, and how many it
+// starts in a second.
+type fetchLimits struct{ running, perSecond int }
+
 // directoryCache holds the key directories, keyed on the member type and the
 // key address.
 //
-// The cache holds at most its size, dropping the address used least
-// recently. Requests never queue behind a fetch. The
+// The cache holds at most its size. It drops an address that has given no keys
+// before one that has, while those are over a tenth of its size, and then
+// goes by the address used least recently, as siteQueue describes. Requests
+// never queue behind a fetch. The
 // first request for a directory starts one fetch on a goroutine of its own,
 // every request that arrives while it runs waits on that same fetch for at
 // most the wait budget, and a request whose budget runs out reports Timeout
@@ -129,18 +135,26 @@ type directoryCache struct {
 	stop     context.Context
 	stopFunc context.CancelFunc
 
+	// placesMu guards places. It is never held together with mu.
+	placesMu sync.Mutex
+	places   fetchPlaces
+
 	mu    sync.Mutex
-	order *list.List
-	slots map[string]*list.Element
+	slots map[string]*cacheEntry
+	// withKeys, withoutKeys and fetching hold the slots that have given keys,
+	// those that have not, and those of the latter whose fetch is running.
+	withKeys, withoutKeys, fetching *siteQueue
 }
 
-// cacheEntry is a slot in the least recently used order.
+// cacheEntry is a slot with its place in the order they are dropped in.
 type cacheEntry struct {
 	key  string
+	site string
 	slot *slot
+	at   queued
 }
 
-func newDirectoryCache(f *fetcher, clock func() time.Time, newTimer timerFunc, size int, times cacheTimes) *directoryCache {
+func newDirectoryCache(f *fetcher, clock func() time.Time, newTimer timerFunc, size int, times cacheTimes, limits fetchLimits) *directoryCache {
 	stop, stopFunc := context.WithCancel(context.Background())
 	c := &directoryCache{
 		fetcher:  f,
@@ -150,9 +164,12 @@ func newDirectoryCache(f *fetcher, clock func() time.Time, newTimer timerFunc, s
 		size:     max(size, 1),
 		stop:     stop,
 		stopFunc: stopFunc,
-		order:    list.New(),
-		slots:    make(map[string]*list.Element),
+		places:   newFetchPlaces(limits, clock()),
+		slots:    make(map[string]*cacheEntry),
 	}
+	c.withKeys = newSiteQueue(max(c.size/2, 1))
+	c.withoutKeys = newSiteQueue(max(c.size/withoutKeysPart/2, 1))
+	c.fetching = newSiteQueue(max(c.size/withoutKeysPart/2, 1))
 	f.running = &c.running
 	return c
 }
@@ -188,21 +205,115 @@ func (c *directoryCache) slot(keyURL, agentType string) *slot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.slots[key]; ok {
-		c.order.MoveToFront(e)
-		return e.Value.(*cacheEntry).slot
+		e.at.queue.used(e)
+		return e.slot
 	}
 	s := &slot{url: keyURL, agentType: agentType}
-	c.slots[key] = c.order.PushFront(&cacheEntry{key: key, slot: s})
-	for c.order.Len() > c.size {
-		oldest := c.order.Back()
-		c.order.Remove(oldest)
-		delete(c.slots, oldest.Value.(*cacheEntry).key)
+	s.entry = &cacheEntry{key: key, site: siteOf(keyURL), slot: s}
+	c.slots[key] = s.entry
+	c.withoutKeys.add(s.entry)
+	for len(c.slots) > c.size {
+		dropped := c.toDrop(s.entry)
+		dropped.at.queue.remove(dropped)
+		delete(c.slots, dropped.key)
 	}
 	return s
 }
 
+// withoutKeysPart is the part of the cache that addresses without keys keep
+// while the others are dropped.
+const withoutKeysPart = 10
+
+// toDrop gives the slot to drop, which is the one just added only where it is
+// the only one.
+func (c *directoryCache) toDrop(added *cacheEntry) *cacheEntry {
+	known := c.withKeys.first()
+	if known != nil && c.withoutKeys.len()+c.fetching.len() <= max(c.size/withoutKeysPart, 1) {
+		return known
+	}
+	for _, e := range []*cacheEntry{c.withoutKeys.first(), c.fetching.first(), known} {
+		if e != nil && e != added {
+			return e
+		}
+	}
+	return added
+}
+
+// moved puts a slot in the queue it now belongs in, unless it was dropped.
+func (c *directoryCache) moved(s *slot, fetching, gaveKeys bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := s.entry
+	if c.slots[e.key] != e {
+		return
+	}
+	to := c.withoutKeys
+	if gaveKeys || e.at.queue == c.withKeys {
+		to = c.withKeys
+	} else if fetching {
+		to = c.fetching
+	}
+	if to != e.at.queue {
+		e.at.queue.remove(e)
+		to.add(e)
+	}
+}
+
+// errPlaceTaken is why a fetch ended where a newer one took its place.
+var errPlaceTaken = errors.New("another fetch took its place")
+
+// takePlace takes a place for a fetch of site, ending another where that is
+// needed. end ends the fetch that takes it. It gives nil where there is none,
+// or where too many fetches have started.
+func (c *directoryCache) takePlace(site string, end context.CancelCauseFunc) *fetchPlace {
+	var ended *fetchPlace
+	maximum := int64(c.places.maximum)
+	c.placesMu.Lock()
+	now := c.clock()
+	if !c.places.mayStart(site, now) {
+		c.placesMu.Unlock()
+		return nil
+	}
+	if c.running.Load() >= maximum {
+		// The requests the client still has count here as they do there, so
+		// places are taken only while there are fewer of them.
+		if c.running.Load()-int64(c.places.taken.Len()) < maximum {
+			if e := c.places.toEnd(site, now); e != nil {
+				ended = c.places.taken.Remove(e).(*fetchPlace)
+				c.running.Add(-1)
+			}
+		}
+		if ended == nil {
+			c.placesMu.Unlock()
+			return nil
+		}
+	}
+	c.running.Add(1)
+	place := &fetchPlace{site: site, since: now, end: end}
+	c.places.taken.PushBack(place)
+	c.places.started(site)
+	c.placesMu.Unlock()
+	if ended != nil {
+		ended.end(errPlaceTaken)
+	}
+	return place
+}
+
+// giveBack gives a place back. One that another fetch took is already gone.
+func (c *directoryCache) giveBack(place *fetchPlace) {
+	c.placesMu.Lock()
+	defer c.placesMu.Unlock()
+	for e := c.places.taken.Front(); e != nil; e = e.Next() {
+		if e.Value.(*fetchPlace) == place {
+			c.places.taken.Remove(e)
+			c.running.Add(-1)
+			return
+		}
+	}
+}
+
 // start starts the fetch that completes p. A fetch that cannot start,
-// because too many are running, completes it with a failure dated the
+// because too many have started, completes it with a failure dated the
 // earliest time there is, so the entry counts as old at once and the next
 // request tries again.
 //
@@ -210,37 +321,47 @@ func (c *directoryCache) slot(keyURL, agentType string) *slot {
 // the request, so it logs by a copy.
 func (c *directoryCache) start(s *slot, p *pending, data core.FlowData) {
 	f := *c.fetcher
-	if c.running.Add(1) > maximumFetchesRunning {
-		c.running.Add(-1)
+	stop, end := context.WithCancelCause(c.stop)
+	place := c.takePlace(s.entry.site, end)
+	if place == nil {
+		end(nil)
 		// The fetch is completed before the line is written, so a logger that
 		// panics leaves nothing waiting on it.
-		p.complete(&directoryEntry{failure: fmt.Sprintf(
-			"%d fetches were already running", maximumFetchesRunning)})
+		p.complete(&directoryEntry{failure: "too many fetches have started"})
 		f.shown = shownFor(data)
 		f.logger.Debug(fmt.Sprintf("The key directory at '%s' was "+
-			"not fetched because %d fetches are already running.", f.loggable(s.url),
-			maximumFetchesRunning))
+			"not fetched because too many fetches have started.", f.loggable(s.url)))
 		return
 	}
 	f.shown = keptFor(data, s.url)
+	f.placeTaken = func() bool { return context.Cause(stop) == errPlaceTaken }
 	c.fetches.Add(1)
+	c.moved(s, true, false)
 	go func() {
-		defer c.running.Add(-1)
-		p.complete(c.load(&f, s))
+		defer end(nil)
+		defer c.giveBack(place)
+		entry := c.load(stop, &f, s)
+		c.moved(s, false, entry.succeeded())
+		p.complete(entry)
 	}()
 }
 
 // load fetches the directory. Anything at all that goes wrong becomes an
 // entry saying the directory could not be had, which reads as Unverified
-// rather than as evidence against the agent.
-func (c *directoryCache) load(f *fetcher, s *slot) (entry *directoryEntry) {
+// rather than as evidence against the agent. A fetch that ended because another
+// took its place is dated as one that never started, so the next request tries
+// again.
+func (c *directoryCache) load(stop context.Context, f *fetcher, s *slot) (entry *directoryEntry) {
 	defer func() {
 		if r := recover(); r != nil {
 			entry = &directoryEntry{fetchedAt: c.clock(),
 				failure: "the fetch did not complete"}
 		}
+		if !entry.succeeded() && f.placeTaken() {
+			entry = &directoryEntry{failure: errPlaceTaken.Error()}
+		}
 	}()
-	ctx, cancel := context.WithTimeout(c.stop, c.times.fetchTimeout)
+	ctx, cancel := context.WithTimeout(stop, c.times.fetchTimeout)
 	defer cancel()
 	return f.fetch(ctx, s.url, s.agentType)
 }
@@ -249,6 +370,8 @@ func (c *directoryCache) load(f *fetcher, s *slot) (entry *directoryEntry) {
 type slot struct {
 	url       string
 	agentType string
+	// entry is the slot's own place in the cache.
+	entry *cacheEntry
 
 	mu sync.Mutex
 	// current is the latest fetch, finished or not, nil until the first

@@ -303,7 +303,7 @@ func TestTheReadEndsWhereTheClientDoesNotReturn(t *testing.T) {
 	t.Parallel()
 	limit := &readLimit{}
 	const second = "https://second.test/registry"
-	cards := make([]string, maximumFetchesRunning+16)
+	cards := make([]string, DefaultMaximumFetches+16)
 	for i := range cards {
 		cards[i] = fmt.Sprintf("https://stuck%d.test/card", i)
 	}
