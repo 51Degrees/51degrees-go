@@ -308,8 +308,8 @@ func TestAConnectionIsClosedAfterItsFetch(t *testing.T) {
 	}
 }
 
-// A connection that is ready only after its fetch has ended is closed too.
-func TestAConnectionReadyAfterItsFetchIsClosed(t *testing.T) {
+// The Element's own client closes a connection that was not used.
+func TestTheOwnClientClosesAConnectionThatWasNotUsed(t *testing.T) {
 	for name, http2 := range map[string]bool{"HTTP/1.1": false, "HTTP/2": true} {
 		t.Run(name, func(t *testing.T) {
 			ready, closed := make(chan struct{}), make(chan struct{})
@@ -338,7 +338,7 @@ func TestAConnectionReadyAfterItsFetchIsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := h.element.client.Do(request); !errors.Is(err, context.Canceled) {
-				t.Fatalf("the fetch gave %v, want it to end", err)
+				t.Fatalf("the fetch gave %v, want %v", err, context.Canceled)
 			}
 			close(ready)
 			select {
