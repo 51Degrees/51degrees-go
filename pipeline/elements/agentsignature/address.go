@@ -170,6 +170,43 @@ func carriedIPv4(a netip.Addr) (netip.Addr, bool) {
 // lookupFunc resolves a host name to its addresses.
 type lookupFunc func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
+// boundedLookup resolves names with the system's resolver, for no more than a
+// set number of names at once, each counted until the resolver returns. Go's own
+// resolver resolves any others.
+type boundedLookup struct {
+	system, direct lookupFunc
+	running        chan struct{}
+}
+
+func newBoundedLookup(system, direct lookupFunc) *boundedLookup {
+	return &boundedLookup{system: system, direct: direct,
+		running: make(chan struct{}, maximumSystemLookups)}
+}
+
+func (b *boundedLookup) lookup(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	select {
+	case b.running <- struct{}{}:
+	default:
+		return b.direct(ctx, network, host)
+	}
+	type outcome struct {
+		addresses []netip.Addr
+		err       error
+	}
+	found := make(chan outcome, 1)
+	go func() {
+		defer func() { <-b.running }()
+		addresses, err := b.system(context.WithoutCancel(ctx), network, host)
+		found <- outcome{addresses, err}
+	}()
+	select {
+	case o := <-found:
+		return o.addresses, o.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // dialFunc connects to an address written as an IP address and a port.
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
@@ -183,7 +220,8 @@ type checkedDialer struct {
 
 func newCheckedDialer(lookup lookupFunc, dial dialFunc) *checkedDialer {
 	if lookup == nil {
-		lookup = net.DefaultResolver.LookupNetIP
+		lookup = newBoundedLookup(net.DefaultResolver.LookupNetIP,
+			(&net.Resolver{PreferGo: true}).LookupNetIP).lookup
 	}
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext

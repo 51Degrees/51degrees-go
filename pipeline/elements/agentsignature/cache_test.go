@@ -207,33 +207,36 @@ func TestTheCacheDropsTheLeastRecentlyUsedAddressAtItsSize(t *testing.T) {
 	}
 }
 
-// At most 64 fetches run at once. A request past that reports the directory
+// No more than a set number of fetches run at once. A request past that, before
+// any of them has had its fair time, reports the directory
 // unavailable and logs why.
-func TestNoMoreThan64FetchesRun(t *testing.T) {
+func TestNoMoreThanTheMostFetchesRun(t *testing.T) {
 	hold := make(chan struct{})
 	transport := newFakeTransport()
 	agent := func(i int) string { return fmt.Sprintf("https://agent%d.test", i) }
-	for i := 0; i <= maximumFetchesRunning; i++ {
+	for i := 0; i <= DefaultMaximumFetches; i++ {
 		r := directoryResponse(testDirectory(""))
 		r.hold = hold
 		transport.with(agent(i)+DirectoryPath, r)
 	}
-	h, _ := clockHarness(t, transport, func(b *Builder) *Builder {
+	h, clock := clockHarness(t, transport, func(b *Builder) *Builder {
 		return b.SetWaitBudget(10 * time.Millisecond)
 	})
 	defer func() {
 		close(hold)
 		waitForFetches(t, h)
 	}()
-	for i := 0; i < maximumFetchesRunning; i++ {
+	for i := 0; i < DefaultMaximumFetches; i++ {
 		s := newSigner()
 		s.agent = agent(i)
 		wantOutcome(t, h.process(t, s.signRequest().evidence("header")), StatusTimeout, ReasonDirectoryPending)
 	}
+	// Long enough for another to start, were there a place for it.
+	clock.advance(10 * time.Millisecond)
 	s := newSigner()
-	s.agent = agent(maximumFetchesRunning)
+	s.agent = agent(DefaultMaximumFetches)
 	wantOutcome(t, h.process(t, s.signRequest().evidence("header")), StatusUnverified, ReasonDirectoryUnavailable)
-	if !strings.Contains(h.log.String(), "64 fetches are already running") {
+	if !strings.Contains(h.log.String(), "too many fetches have started") {
 		t.Errorf("the refused fetch was not logged. The log is:\n%s", h.log)
 	}
 }

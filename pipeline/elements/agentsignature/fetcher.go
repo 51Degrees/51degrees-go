@@ -79,6 +79,9 @@ type fetcher struct {
 	// That is an ordinary shutdown rather than an address that cannot be read,
 	// so every failure after it is logged at debug level.
 	closed <-chan struct{}
+	// placeTaken reports whether the fetch was ended because another took its
+	// place, so nothing is known of its address. It is nil where none can.
+	placeTaken func() bool
 	// firstFailure reports whether a failure of the document with the key
 	// that documentKey gives is the first one to be logged as a warning in
 	// the last warnedReset. It gives false once it has remembered as many
@@ -465,6 +468,9 @@ func (f *fetcher) logFailure(format, rawURL, agentType, reason string) {
 // it. The whole address is what is remembered.
 func (f *fetcher) logFailureAs(format string, written func(string) string, rawURL, agentType, reason string) {
 	ctx := context.Background()
+	if f.placeTaken != nil && f.placeTaken() {
+		agentType, reason = "", errPlaceTaken.Error()
+	}
 	warn := agentType != "" && !f.isClosed() && f.logger.Enabled(ctx, slog.LevelWarn)
 	debug := f.logger.Enabled(ctx, slog.LevelDebug)
 	if !warn && !debug {

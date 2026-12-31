@@ -81,8 +81,8 @@ func TestALoggerThatPanicsLeavesTheRequestItsAnswer(t *testing.T) {
 	}{
 		{name: "a failed fetch", response: &fakeResponse{status: http.StatusInternalServerError},
 			status: StatusUnverified, reason: ReasonDirectoryUnavailable, line: "could not be read because"},
-		{name: "too many fetches", response: held, running: maximumFetchesRunning,
-			status: StatusUnverified, reason: ReasonDirectoryUnavailable, line: "fetches are already running"},
+		{name: "too many fetches", response: held, running: DefaultMaximumFetches,
+			status: StatusUnverified, reason: ReasonDirectoryUnavailable, line: "too many fetches have started"},
 		{name: "a Timeout", response: held, waitBudget: time.Millisecond,
 			status: StatusTimeout, reason: ReasonDirectoryPending, line: "had not been"},
 		{name: "a shared secret", response: directoryResponse(`{"keys":[{"kty":"oct","kid":"secret"}]}`),

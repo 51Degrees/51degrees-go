@@ -26,6 +26,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -270,6 +271,43 @@ func TestADirectoryAtAGloballyReachableNameIsFetchedFromTheCheckedAddress(t *tes
 	}
 }
 
+// A connection is closed after its fetch, so another fetch from the same host
+// makes its own.
+func TestAConnectionIsClosedAfterItsFetch(t *testing.T) {
+	for name, http2 := range map[string]bool{"HTTP/1.1": false, "HTTP/2": true} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if (r.ProtoMajor == 2) != http2 {
+					t.Errorf("the request came over %s", r.Proto)
+				}
+				w.Header().Set("Content-Type", DirectoryMediaType)
+				_, _ = w.Write([]byte(testDirectory("")))
+			}))
+			server.EnableHTTP2 = http2
+			server.StartTLS()
+			defer server.Close()
+			network := &fakeNetwork{
+				names: map[string][]netip.Addr{"example.com": addrs("8.8.8.8")},
+				connect: func(ctx context.Context) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+				},
+			}
+			h := newOwnClientHarness(t, network, server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+			for _, path := range []string{"/one", "/two"} {
+				response, err := h.element.client.Get("https://example.com" + path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, response.Body)
+				_ = response.Body.Close()
+			}
+			if _, dials := network.recorded(); len(dials) != 2 {
+				t.Errorf("two fetches made %d connections, want 2", len(dials))
+			}
+		})
+	}
+}
+
 // The dialer tries each address that passes the check in the order the
 // resolver gave them, and connects to nothing else. Where none passes it
 // gives errRefusedAddress.
@@ -352,4 +390,37 @@ func TestTheCarriedIPv4AddressIsRead(t *testing.T) {
 			t.Errorf("%s carries %v, want none", v6, got)
 		}
 	}
+}
+
+// Names past the bound on the system's resolver are resolved by the other one,
+// and each is counted until the resolver returns.
+func TestLookupsPastTheBoundUseTheOtherResolver(t *testing.T) {
+	system, direct := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	hold := make(chan struct{})
+	b := newBoundedLookup(func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+		<-hold
+		return []netip.Addr{system}, ctx.Err()
+	}, func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{direct}, nil
+	})
+	want := func(address netip.Addr) {
+		t.Helper()
+		got, err := b.lookup(context.Background(), "ip", "agent.test")
+		if err != nil || len(got) != 1 || got[0] != address {
+			t.Errorf("the lookup gave %v and %v, want %v", got, err, address)
+		}
+	}
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < maximumSystemLookups; i++ {
+		if _, err := b.lookup(over, "ip", "agent.test"); err != context.Canceled {
+			t.Fatalf("lookup %d gave %v, want it to end with its fetch", i, err)
+		}
+	}
+	want(direct)
+	close(hold)
+	for len(b.running) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+	want(system)
 }
