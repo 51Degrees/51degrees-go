@@ -206,6 +206,7 @@ func newElement(s settings, logger *slog.Logger) *Element {
 			DialContext:            newCheckedDialer(s.lookup, s.dial).DialContext,
 			ForceAttemptHTTP2:      true,
 			DisableKeepAlives:      true,
+			IdleConnTimeout:        idleConnectionTimeout,
 			MaxResponseHeaderBytes: maximumResponseHeaderBytes,
 		}
 		if s.rootCAs != nil {

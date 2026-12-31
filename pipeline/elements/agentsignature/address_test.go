@@ -308,6 +308,48 @@ func TestAConnectionIsClosedAfterItsFetch(t *testing.T) {
 	}
 }
 
+// A connection that is ready only after its fetch has ended is closed too.
+func TestAConnectionReadyAfterItsFetchIsClosed(t *testing.T) {
+	for name, http2 := range map[string]bool{"HTTP/1.1": false, "HTTP/2": true} {
+		t.Run(name, func(t *testing.T) {
+			ready, closed := make(chan struct{}), make(chan struct{})
+			server := httptest.NewUnstartedServer(http.NotFoundHandler())
+			server.EnableHTTP2 = http2
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					close(closed)
+				}
+			}
+			server.StartTLS()
+			defer server.Close()
+			ctx, end := context.WithCancel(context.Background())
+			defer end()
+			network := &fakeNetwork{
+				names: map[string][]netip.Addr{"example.com": addrs("8.8.8.8")},
+				connect: func(context.Context) (net.Conn, error) {
+					end()
+					<-ready
+					return net.Dial("tcp", server.Listener.Addr().String())
+				},
+			}
+			h := newOwnClientHarness(t, network, server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.element.client.Do(request); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the fetch gave %v, want it to end", err)
+			}
+			close(ready)
+			select {
+			case <-closed:
+			case <-time.After(20 * time.Second):
+				t.Error("the connection is still open")
+			}
+		})
+	}
+}
+
 // The dialer tries each address that passes the check in the order the
 // resolver gave them, and connects to nothing else. Where none passes it
 // gives errRefusedAddress.

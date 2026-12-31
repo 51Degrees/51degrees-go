@@ -251,6 +251,10 @@ const clientGrace = time.Second
 // 64 KB, so a key directory cannot hold a fetch with megabytes of headers.
 const maximumResponseHeaderBytes = 64 * 1024
 
+// idleConnectionTimeout is how long a connection that is ready only after its
+// fetch has ended stays open. Any other is closed with its fetch.
+const idleConnectionTimeout = time.Second
+
 // maximumSignaturesChecked is the number of signatures tagged web-bot-auth
 // one request has checked. The protocol draft's reverse proxy case sends two,
 // and each can cost a directory wait.
