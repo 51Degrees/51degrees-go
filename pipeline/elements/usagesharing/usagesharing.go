@@ -582,13 +582,44 @@ func (e *Element) send(batch []*record) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if status := postStatus(resp); status != http.StatusOK {
 		content, _ := io.ReadAll(io.LimitReader(resp.Body, maxLoggedResponseBytes))
 		e.Logger().Warn("usage sharing: the service refused the message",
-			"status", resp.StatusCode, "content", string(content))
+			"status", status, "content", string(content))
 		return false
 	}
 	return true
+}
+
+// maxRedirects is the most redirects of one send.
+const maxRedirects = 10
+
+// sendingClient gives the HTTP client that makes the sends.
+func sendingClient(client *http.Client) *http.Client {
+	sending := *client
+	sending.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return http.ErrUseLastResponse
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
+	}
+	return &sending
+}
+
+// postStatus gives the status code that answers the POST of a send.
+func postStatus(resp *http.Response) int {
+	status := resp.StatusCode
+	for req := resp.Request; req != nil && req.Method != http.MethodPost &&
+		req.Response != nil; req = req.Response.Request {
+		status = req.Response.StatusCode
+	}
+	return status
 }
 
 // maxLoggedResponseBytes limits how much of a refused message's response is
