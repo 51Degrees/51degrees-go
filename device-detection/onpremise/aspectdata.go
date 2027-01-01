@@ -45,6 +45,8 @@ var ErrDataFreed = errors.New("the Device Detection data has been released")
 type deviceResults interface {
 	RequiredPropertyIndexFromName(name string) int
 	AvailableProperties() []string
+	PropertyType(index int) reflect.Type
+	PropertyIsList(index int) bool
 	HasValuesByIndex(index int) (bool, error)
 	NoValueReasonMessageByIndex(index int) (string, error)
 	Values(index int) ([]string, error)
@@ -92,7 +94,6 @@ type DeviceData struct {
 	*engines.BaseAspectData
 	results deviceResults
 	indexOf func(name string) int
-	kinds   map[string]propertyKind
 	read    map[string]any
 }
 
@@ -118,7 +119,6 @@ func (e *Engine) newDeviceData(results deviceResults) *DeviceData {
 		BaseAspectData: engines.NewBaseAspectData(),
 		results:        results,
 		indexOf:        results.RequiredPropertyIndexFromName,
-		kinds:          e.propertyKinds(),
 		read:           make(map[string]any),
 	}
 }
@@ -147,7 +147,7 @@ func (d *DeviceData) Get(propertyName string) (any, error) {
 	}
 	var value any
 	if index >= 0 {
-		value = d.propertyValue(key, index)
+		value = d.propertyValue(index)
 	} else {
 		value = d.metricValue(key)
 	}
@@ -200,10 +200,10 @@ func (d *DeviceData) Close() error {
 }
 
 // propertyValue reads the Property of the data file at the required property
-// index, whose name in lower case is key, in the form Get gives it.
-func (d *DeviceData) propertyValue(key string, index int) any {
+// index, in the form Get gives it.
+func (d *DeviceData) propertyValue(index int) any {
 	values, reason := propertyValues(d.results, index)
-	kind := d.kinds[key]
+	kind := kindOf(d.results, index)
 	switch {
 	case kind == listProperty && reason == "":
 		return engines.NewAspectPropertyValue(values)
@@ -266,28 +266,17 @@ func noValueReason(reason string) string {
 	return reason
 }
 
-// propertyKinds gives, by lower case name, how DeviceData gives each Property
-// of the data file in use that is not text. The answer is kept once the data
-// file has given it.
-func (e *Engine) propertyKinds() map[string]propertyKind {
-	if kinds := e.kinds.Load(); kinds != nil {
-		return *kinds
+// kindOf gives how DeviceData gives the Property at the required property
+// index.
+func kindOf(results deviceResults, index int) propertyKind {
+	switch {
+	case results.PropertyIsList(index):
+		return listProperty
+	case results.PropertyType(index) == reflect.TypeOf(true):
+		return booleanProperty
+	default:
+		return textProperty
 	}
-	properties, err := e.Properties()
-	if err != nil {
-		return map[string]propertyKind{}
-	}
-	kinds := make(map[string]propertyKind, len(properties))
-	for _, p := range properties {
-		switch {
-		case p.IsList:
-			kinds[strings.ToLower(p.Name)] = listProperty
-		case p.Type == reflect.TypeOf(true):
-			kinds[strings.ToLower(p.Name)] = booleanProperty
-		}
-	}
-	e.kinds.Store(&kinds)
-	return kinds
 }
 
 // matchMetric describes a match metric Property, which the native results
