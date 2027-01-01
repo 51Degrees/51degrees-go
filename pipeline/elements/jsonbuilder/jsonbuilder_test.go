@@ -24,6 +24,7 @@ package jsonbuilder
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
@@ -248,5 +249,22 @@ func TestJSONBuilderNestedAndRawNull(t *testing.T) {
 	}
 	if first, ok := profiles[0].(map[string]any); !ok || first["model"] != "X1" {
 		t.Fatalf("nested profile not recursed: %v", profiles[0])
+	}
+}
+
+// The JSON holds no entry for the JSON Builder Element itself, and two JSON
+// Builders in one Pipeline write the values that one does.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/pipeline-elements/json-builder.md?plain=1#L80-L87
+func TestJSONBuilderLeavesItselfOut(t *testing.T) {
+	one := buildJSON(t, newDeviceEngine())
+	two := buildJSON(t, newDeviceEngine(), New(nil, nil))
+	if v, present := two[DataKey]; present {
+		t.Errorf("the JSON has the entry %q as %v, want none", DataKey, v)
+	}
+	for _, key := range []string{"device", "javascriptProperties"} {
+		if !reflect.DeepEqual(one[key], two[key]) {
+			t.Errorf("two JSON Builders write %s as %v, want %v", key,
+				two[key], one[key])
+		}
 	}
 }

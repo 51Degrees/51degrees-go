@@ -56,6 +56,7 @@ var excludedDataKeys = map[string]struct{}{
 	"set-headers":    {},
 	"cloud-response": {}, // Cloud Request Engine
 	"share-usage":    {}, // Usage Sharing Element
+	DataKey:          {}, // JSON Builder Element
 }
 
 // Element is the JSON Builder Element.
