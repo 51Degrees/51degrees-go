@@ -106,8 +106,13 @@ func TestEachExampleRunsWithNoSettings(t *testing.T) {
 	}
 }
 
-// webExamples are the web applications, each a folder beside this one.
-var webExamples = []string{"web", "uach"}
+// webExamples are the web applications, each the path of its folder from the
+// one above this.
+var webExamples = []string{"web", "uach", pipelineWebExample}
+
+// pipelineWebExample is the web application that uses the Pipeline's web
+// middleware.
+const pipelineWebExample = "onpremise/getting_started_web"
 
 // Each web example starts with no arguments or settings but a free port, so
 // it uses the free data file, and serves its page to a request made as a
@@ -134,13 +139,50 @@ func TestEachWebExampleServesWithNoSettings(t *testing.T) {
 	}
 }
 
-// pageOf builds the web example in the folder name and starts it from the
-// module's folder, asks it for its page once it says it is listening, and
-// stops it when the test ends. It starts the program itself and not go run,
-// because stopping go run leaves the program it started running.
+// The web example that uses the middleware asks the browser for User-Agent
+// Client Hints in its response, shows the evidence it used, and serves the
+// script and the JSON its page updates from.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/device-detection-specification/required-examples.md
+func TestPipelineWebExampleServesItsScriptAndHeaders(t *testing.T) {
+	address := startWeb(t, pipelineWebExample)
+	const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+		"(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	header, page := get(t, address, chrome)
+	if got := header.Get("Accept-CH"); !strings.Contains(got, "Sec-CH-UA") {
+		t.Errorf("Accept-CH is %q, want one with Sec-CH-UA", got)
+	}
+	for _, want := range []string{"header.user-agent", "Chrome/120.0.0.0",
+		`src="/51Degrees.core.js"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q:\n%s", want, page)
+		}
+	}
+	_, script := get(t, address+"/51Degrees.core.js", chrome)
+	for _, want := range []string{"getHighEntropyValues", "/51dpipeline/json"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script lacks %q", want)
+		}
+	}
+	if _, values := get(t, address+"/51dpipeline/json", chrome); !strings.Contains(values, `"ismobile"`) {
+		t.Errorf("the JSON lacks ismobile:\n%.500s", values)
+	}
+}
+
+// pageOf starts the web example in the folder name and gives its page, as an
+// iPhone gets it.
 func pageOf(t *testing.T, name string) string {
 	t.Helper()
-	program := filepath.Join(t.TempDir(), name)
+	_, page := get(t, startWeb(t, name), mobileUserAgent)
+	return page
+}
+
+// startWeb builds the web example in the folder name and starts it from the
+// module's folder, gives its address once it says it is listening, and
+// stops it when the test ends. It starts the program itself and not go run,
+// because stopping go run leaves the program it started running.
+func startWeb(t *testing.T, name string) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), filepath.Base(name))
 	if runtime.GOOS == "windows" {
 		program += ".exe"
 	}
@@ -180,22 +222,29 @@ func pageOf(t *testing.T, name string) string {
 	if got := strings.TrimPrefix(lines.Text(), listening); got != port {
 		t.Fatalf("%s listens on port %q, want %s", name, got, port)
 	}
-	request, err := http.NewRequest(http.MethodGet, "http://localhost:"+port, nil)
+	return "http://localhost:" + port
+}
+
+// get asks for url with the User-Agent given, and gives the response's
+// headers and body.
+func get(t *testing.T, url, userAgent string) (http.Header, string) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("User-Agent", mobileUserAgent)
+	request.Header.Set("User-Agent", userAgent)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	page, err := io.ReadAll(response.Body)
+	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		t.Errorf("%s answered %d", name, response.StatusCode)
+		t.Errorf("%s answered %d", url, response.StatusCode)
 	}
-	return string(page)
+	return response.Header, string(body)
 }
