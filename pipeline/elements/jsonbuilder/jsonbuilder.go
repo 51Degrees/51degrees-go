@@ -56,6 +56,7 @@ var excludedDataKeys = map[string]struct{}{
 	"set-headers":    {},
 	"cloud-response": {}, // Cloud Request Engine
 	"share-usage":    {}, // Usage Sharing Element
+	DataKey:          {}, // JSON Builder Element
 }
 
 // Element is the JSON Builder Element.
@@ -138,27 +139,7 @@ func (e *Element) Process(fd core.FlowData) error {
 				}
 			}
 
-			// A value that is nil has no entry, and one assigned no value is
-			// written as null with its nullreason. Only a Property with a
-			// value gets delayexecution. Either way evidenceproperties is
-			// written, as the .NET and Java JSON Builders do, so the page can
-			// still run the JavaScript.
-			value, isNull, nullReason, ok := normalizeValue(raw)
-			if ok && isNull {
-				obj[propName] = nil
-				obj[propName+"nullreason"] = nullReason
-			} else if ok {
-				obj[propName] = value
-			}
-
-			if hasMeta {
-				if ok && !isNull && pm.DelayExecution {
-					obj[propName+"delayexecution"] = true
-				}
-				if eps := delayedEvidenceProperties(pm, elementKey, meta); len(eps) > 0 {
-					obj[propName+"evidenceproperties"] = eps
-				}
-			}
+			writeProperty(obj, elementKey, elementKey, propName, raw, meta)
 			if isJS {
 				jsProperties = append(jsProperties, fullName)
 			}
@@ -202,22 +183,64 @@ func Factory(params map[string]any, logger *slog.Logger) (core.FlowElement, erro
 
 // --- helpers -------------------------------------------------------------
 
+// buildMetaIndex returns the metadata of each Property by its complete name in
+// lower case, such as "device.ismobile". The Properties of a list's items are
+// under the name of the list, such as "hardware.profiles.hardwaremodel".
 func buildMetaIndex(props []core.PropertyMetadata) map[string]core.PropertyMetadata {
 	index := make(map[string]core.PropertyMetadata, len(props))
 	for _, pm := range props {
 		if pm.Element == nil {
 			continue
 		}
-		full := strings.ToLower(pm.Element.DataKey() + "." + pm.Name)
-		index[full] = pm
+		addToMetaIndex(index, strings.ToLower(pm.Element.DataKey()), pm)
 	}
 	return index
+}
+
+// addToMetaIndex adds pm, and the metadata of its items, to index under path.
+func addToMetaIndex(index map[string]core.PropertyMetadata, path string,
+	pm core.PropertyMetadata) {
+	full := path + "." + strings.ToLower(pm.Name)
+	index[full] = pm
+	for _, item := range pm.ItemProperties {
+		addToMetaIndex(index, full, item)
+	}
+}
+
+// writeProperty writes the Property name, in lower case, and its
+// meta-Properties to obj. path is the complete name of what holds the
+// Property, being the elementKey, or the list a record is in.
+//
+// A value that is nil has no entry, and one assigned no value is written as
+// null with its nullreason. Only a Property with a value gets delayexecution.
+// Either way evidenceproperties is written, as the .NET and Java JSON Builders
+// do, so the page can still run the JavaScript.
+func writeProperty(obj map[string]any, elementKey, path, name string, raw any,
+	meta map[string]core.PropertyMetadata) {
+	fullName := path + "." + name
+	value, isNull, nullReason, ok := normalizeValue(raw, elementKey, fullName, meta)
+	if ok && isNull {
+		obj[name] = nil
+		obj[name+"nullreason"] = nullReason
+	} else if ok {
+		obj[name] = value
+	}
+	if pm, hasMeta := meta[fullName]; hasMeta {
+		if ok && !isNull && pm.DelayExecution {
+			obj[name+"delayexecution"] = true
+		}
+		if eps := delayedEvidenceProperties(pm, elementKey, meta); len(eps) > 0 {
+			obj[name+"evidenceproperties"] = eps
+		}
+	}
 }
 
 // normalizeValue unwraps AspectPropertyValue values. It returns the value to
 // write, or isNull and the message for a Property assigned no value, and ok
 // false for a value that is nil, which has no entry and no nullreason.
-func normalizeValue(raw any) (value any, isNull bool, nullReason string, ok bool) {
+// fullName is the Property's complete name.
+func normalizeValue(raw any, elementKey, fullName string,
+	meta map[string]core.PropertyMetadata) (value any, isNull bool, nullReason string, ok bool) {
 	if apv, isAPV := raw.(engines.PropertyValueAccessor); isAPV {
 		if !apv.HasValue() {
 			return nil, true, apv.NoValueMessage(), true
@@ -228,15 +251,41 @@ func normalizeValue(raw any) (value any, isNull bool, nullReason string, ok bool
 		return nil, false, "", false
 	}
 	// A list of sub-element data (e.g. multiple device profiles) is recursed so
-	// each nested object carries its own properties and no-value reasons.
-	if list, isList := raw.([]core.ElementData); isList {
+	// each nested object carries its own properties and meta-Properties.
+	if list, isList := elementDataList(raw); isList {
 		out := make([]map[string]any, len(list))
 		for i, d := range list {
-			out[i] = normalizeElementData(d)
+			out[i] = normalizeElementData(d, elementKey, fullName, meta)
 		}
 		return out, false, "", true
 	}
 	return raw, false, "", true
+}
+
+var (
+	elementDataType = reflect.TypeOf((*core.ElementData)(nil)).Elem()
+	marshalerType   = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+)
+
+// elementDataList returns the items of raw when it is a slice whose items are
+// Element Data, of any type that implements it. A slice that writes its own
+// JSON, or whose items do, is not one, so it keeps the form it writes.
+func elementDataList(raw any) ([]core.ElementData, bool) {
+	if list, ok := raw.([]core.ElementData); ok {
+		return list, true
+	}
+	t := reflect.TypeOf(raw)
+	if t.Kind() != reflect.Slice || !t.Elem().Implements(elementDataType) ||
+		t.Implements(marshalerType) || t.Elem().Implements(marshalerType) ||
+		reflect.PointerTo(t.Elem()).Implements(marshalerType) {
+		return nil, false
+	}
+	v := reflect.ValueOf(raw)
+	list := make([]core.ElementData, v.Len())
+	for i := range list {
+		list[i], _ = v.Index(i).Interface().(core.ElementData)
+	}
+	return list, true
 }
 
 // isNil reports whether v is nil, or a nil pointer, slice, map, channel,
@@ -256,20 +305,17 @@ func isNil(v any) bool {
 
 // normalizeElementData builds the JSON object for a record, being a nested
 // Element Data, by the same rules as a top-level entry. Its keys are the
-// names AsMap gives, which ElementData keeps in lower case.
-func normalizeElementData(d core.ElementData) map[string]any {
+// names AsMap gives, which ElementData keeps in lower case. path is the
+// complete name of the list that holds it. It is nil, which JSON writes as
+// null, for a record that is nil.
+func normalizeElementData(d core.ElementData, elementKey, path string,
+	meta map[string]core.PropertyMetadata) map[string]any {
+	if isNil(d) {
+		return nil
+	}
 	obj := map[string]any{}
 	for name, raw := range d.AsMap() {
-		value, isNull, nullReason, ok := normalizeValue(raw)
-		if !ok {
-			continue
-		}
-		if isNull {
-			obj[name] = nil
-			obj[name+"nullreason"] = nullReason
-		} else {
-			obj[name] = value
-		}
+		writeProperty(obj, elementKey, path, strings.ToLower(name), raw, meta)
 	}
 	return obj
 }
