@@ -110,8 +110,8 @@ type Element struct {
 	rng      *rand.Rand
 	startOne sync.Once
 
-	// packages are the 51Degrees modules in use, read once when the element
-	// is built, as they do not change while the program runs.
+	// packages are the 51Degrees modules built into the program, read once
+	// when the element is built, as they do not change while it runs.
 	packages []packageVersion
 
 	closeOnce sync.Once
@@ -678,7 +678,7 @@ func (e *Element) invariantsDue() bool {
 // writeDevice writes one record. Every record starts with the process
 // identifier, and only a record for which invariants is true carries the
 // invariant values. They name the Flow Elements of the Pipeline the record comes
-// from.
+// from, and the packages it uses.
 func (e *Element) writeDevice(b *strings.Builder, rec *record, invariants bool) {
 	b.WriteString("<Device>")
 	// Field order and always-present fields are fixed so the payload validates
@@ -691,12 +691,14 @@ func (e *Element) writeDevice(b *strings.Builder, rec *record, invariants bool) 
 	if invariants {
 		writeElement(b, "Version", coreVersion())
 		writeElement(b, "Product", productName)
+		var elements []core.FlowElement
 		if rec.pipeline != nil {
-			for _, el := range rec.pipeline.FlowElements() {
-				writeElement(b, "FlowElement", typeName(el))
-			}
+			elements = rec.pipeline.FlowElements()
 		}
-		for _, p := range e.packages {
+		for _, el := range elements {
+			writeElement(b, "FlowElement", typeName(el))
+		}
+		for _, p := range packagesUsed(e.packages, elementPackages(elements)) {
 			writePackage(b, p)
 		}
 		writeElement(b, "Language", "Go")
