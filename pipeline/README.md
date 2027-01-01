@@ -349,8 +349,10 @@ ours needs to declare the same method.
 
 `FlowData.Close` returns the values of its Element Data to a pool, to be used
 again by a later Flow Data. Call it once the Flow Data and its values are no
-longer needed. After that, a read of the Element Data, or of the Flow Data,
-returns an error that wraps `core.ErrElementDataClosed`, and `AsMap` panics
+longer needed. Keeping a reference to Element Data after Close is not
+supported, so copy the values you want to keep first. After Close, a read of
+the Element Data, or of the Flow Data, returns an error that wraps
+`core.ErrElementDataClosed`, and `AsMap` panics
 with one. The on-premise Device Detection and IP Intelligence data return
 their own `ErrDataFreed`. A reference kept after Close never reads another
 request's values, even while another goroutine closes the Flow Data.
