@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ import (
 	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/missingproperty"
 )
 
 // cloudServer is a fake 51Degrees cloud service for tests. It keeps what the
@@ -141,6 +143,59 @@ func TestCloudRequestSuccess(t *testing.T) {
 	// Evidence the cloud service does not list is sent too.
 	if got := cs.lastForm.Get("extra"); got != "extra-value" {
 		t.Fatalf("evidence not in evidencekeys was sent as %q, want extra-value", got)
+	}
+}
+
+// The engine lists json-response, so the Pipeline's Property metadata holds it.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/properties.md#property-metadata
+func TestTheEngineListsItsJSONResponse(t *testing.T) {
+	srv := httptest.NewServer((&cloudServer{jsonBody: `{}`}).handler())
+	defer srv.Close()
+	e := buildEngine(t, srv)
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	props := p.Properties()
+	if len(props) != 1 {
+		t.Fatalf("the Pipeline lists %+v, want json-response alone", props)
+	}
+	got := props[0]
+	if got.Name != JSONResponseProperty || got.Element != core.FlowElement(e) ||
+		got.Type != reflect.TypeOf("") || !got.Available ||
+		got.Description == "" ||
+		!reflect.DeepEqual(got.DataTiersWherePresent, []string{e.DataSourceTier()}) {
+		t.Errorf("the Pipeline lists %+v, want json-response of the engine, "+
+			"a string that is available", got)
+	}
+}
+
+// With no request made, a read of json-response gives the reason Unknown, as
+// the Property is in the engine's own data tier.
+func TestAReadWithNoRequestNamesNoDataFile(t *testing.T) {
+	srv := httptest.NewServer((&cloudServer{jsonBody: `{}`}).handler())
+	defer srv.Close()
+	e := buildEngine(t, srv)
+	e.recoveryUntil = time.Now().Add(time.Hour)
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	if err := fd.Process(); err == nil {
+		t.Fatal("the engine made a request in its recovery period")
+	}
+	data, err := fd.Get(DataKey)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	_, err = data.Get(JSONResponseProperty)
+	var missing *core.PropertyMissingError
+	if !errors.As(err, &missing) || missing.Reason != missingproperty.ReasonUnknown {
+		t.Errorf("the read gives %v, want the reason %s", err,
+			missingproperty.ReasonUnknown)
 	}
 }
 
