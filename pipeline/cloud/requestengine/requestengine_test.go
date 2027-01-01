@@ -25,6 +25,7 @@ package requestengine
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -243,6 +244,64 @@ func TestCloudRequestNon200(t *testing.T) {
 	err := processAndRead(p.CreateFlowData())
 	if err == nil || !strings.Contains(err.Error(), "status code '500'") {
 		t.Fatalf("expected status code error, got %v", err)
+	}
+}
+
+// The message of a 429 gives the value of its Retry-After header, whatever the
+// answer's content is, and any other answer's message is without it.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/exception-handling.md#cloud-request-exception
+func TestTheMessageOfA429GivesItsRetryAfter(t *testing.T) {
+	const given = " (Retry-After: 60)"
+	for _, tc := range []struct {
+		name, body, retryAfter string
+		status                 int
+		want                   string
+	}{
+		{"content", "slow down", "60", 429,
+			"returned status code '429' with content slow down" + given},
+		{"no content", "", "60", 429, "No data in response" + given},
+		{"one error", `{"errors":["slow down"]}`, "60", 429,
+			"cloud request error: slow down" + given},
+		{"two errors", `{"errors":["slow down","later"]}`, "60", 429,
+			"cloud request error: slow down; later" + given},
+		{"a date", "slow down", "Fri, 01 Jan 2027 00:00:00 GMT", 429,
+			"slow down (Retry-After: Fri, 01 Jan 2027 00:00:00 GMT)"},
+		{"no header", "slow down", "", 429, "with content slow down"},
+		{"a 503", "slow down", "60", 503, "with content slow down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					io.WriteString(w, tc.body)
+				}))
+			defer srv.Close()
+			e, err := NewBuilder().SetResourceKey("test-key").
+				SetEndpoint(srv.URL + "/").SetHTTPClient(srv.Client()).
+				SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil))).Build()
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			_, postErr := e.makeDataRequest(url.Values{})
+			_, getErr := e.fetchEvidenceKeys()
+			for name, err := range map[string]error{"a data request": postErr,
+				"a discovery request": getErr} {
+				var cre *CloudRequestError
+				if !errors.As(err, &cre) || cre.StatusCode != tc.status {
+					t.Fatalf("%s gives %v, want a cloud request error", name, err)
+				}
+				got := strings.ReplaceAll(err.Error(),
+					" from cloud service at '"+srv.URL+"/json'", "")
+				got = strings.ReplaceAll(got,
+					" from cloud service at '"+srv.URL+"/evidencekeys'", "")
+				if !strings.HasSuffix(got, tc.want) {
+					t.Errorf("%s gives %q, want it to end %q", name, got, tc.want)
+				}
+			}
+		})
 	}
 }
 
