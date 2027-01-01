@@ -38,7 +38,7 @@ go env -w CGO_ENABLED=1
 
 - All examples under `dd` / `onpremise` directories are console program examples and are run using `go run`.
 - Example under the `web` and `uach` directories are Go web applications that can also be run using `go run`. Each listens on port 5151, or on the port `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
-- The examples under `cloud` are console programs that call the 51Degrees cloud service. Run each with `go run .` from its own folder, because `getting_started` reads the options file `getting_started.json` from the folder it runs in.
+- The examples under `cloud` call the 51Degrees cloud service. `getting_started` and `tac_lookup` are console programs. Run each with `go run .` from its own folder, because `getting_started` reads the options file `getting_started.json` from the folder it runs in. `getting_started_web` is a web application that listens on the same port as `web` and `uach`.
 
 Below is a table that describes the examples:
 
@@ -59,6 +59,7 @@ Below is a table that describes the examples:
 | onpremise/performance/performance.go                         | Performance tests implemented using onpremise Engine API                                                                                                                                                                                                                                                                       |
 | onpremise/metadata/metadata.go                               | An example listing the Evidence keys the engine reads, each component with its profiles and properties, each property's description and values, and the values of the profiles an iPhone is matched to. |
 | cloud/getting_started/main.go                                | An example that gets Device Detection properties from the 51Degrees cloud service through a Pipeline built from the options file `getting_started.json`. It needs a Resource Key in `_51DEGREES_RESOURCE_KEY`, and no data file or C compiler. Run with no key, it says where to create one and ends without an error. |
+| cloud/getting_started_web/main.go                            | A web application that detects each visitor's device with the 51Degrees cloud service, through the Pipeline's web middleware. Its page shows the properties, the evidence used, and the response headers, and updates the properties with what a script finds in the browser. It needs a Resource Key in `_51DEGREES_RESOURCE_KEY`, and no data file or C compiler. Run with no key, it says where to create one and ends without an error. |
 | cloud/tac_lookup/main.go                                     | An example that lists the devices that match each of two TACs (Type Allocation Codes) through the 51Degrees cloud service, with each device's HardwareVendor, HardwareName and HardwareModel. TAC lookup needs a paid subscription and a Resource Key that includes it, in `_51DEGREES_RESOURCE_KEY`, and no data file or C compiler. Run with no key, or with one that does not include TAC lookup, it says what is missing and where to get it, and ends without an error. |
 ## Run examples
 
@@ -68,6 +69,7 @@ In a clone of this repository, the `go.work` at its root makes the examples use 
 go run ./[dd/onpremise]/example_dir
 go run ./web
 go run ./uach
+go run ./cloud/getting_started_web
 cd cloud/getting_started && go run .
 cd cloud/tac_lookup && go run .
 ```

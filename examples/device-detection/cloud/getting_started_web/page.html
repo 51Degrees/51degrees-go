@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device Detection cloud web example</title>
+<style>
+body { font-family: sans-serif; margin: 2rem; color: #222; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #ccc; padding: 0.4rem 0.8rem; text-align: left; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h2>Device Detection in the cloud</h2>
+<p>The server detected your device from the headers your browser sent with its
+request for this page.</p>
+
+<h3>Your device</h3>
+<table>
+{{range .Properties}}<tr><th>{{.Name}}:</th> <td data-property="{{.Key}}">{{.Value}}</td></tr>
+{{end}}</table>
+<p id="updated">These are the values from the server.</p>
+{{if .NeedsPaid}}<p>Some of these properties need a paid Resource Key. A
+Resource Key's properties are chosen when it is created, so
+<a href="{{.Configure}}">create a new Resource Key</a> that includes them. A
+paid Resource Key needs a paid License Key. If you do not have one,
+<a href="{{.ContactUs}}">contact us</a>.</p>
+{{end}}
+<h3>Evidence used</h3>
+<p>These are the values from your request that the cloud service uses.</p>
+<table>
+{{range .Evidence}}<tr><th>{{.Name}}</th> <td>{{.Value}}</td></tr>
+{{end}}</table>
+
+<h3>Response headers</h3>
+<p>The Pipeline set these headers on this page. Accept-CH asks the browser to
+send User-Agent Client Hints with its next request, which some browsers only do
+over HTTPS. Reload the page to see them in the evidence above.</p>
+<table>
+{{range .ResponseHeaders}}<tr><th>{{.Name}}</th> <td>{{.Value}}</td></tr>
+{{else}}<tr><td>None. The Resource Key may not include the Properties that set them.</td></tr>
+{{end}}</table>
+
+<h3>Find out more</h3>
+<ul>
+{{range .FindOutMore}}<li><a href="{{.Value}}">{{.Name}}</a></li>
+{{end}}</ul>
+
+<!-- The script gathers more evidence in the browser, such as the values that
+     getHighEntropyValues gives, and sends it to the server. Its complete
+     function is called with the values the server then gives. -->
+<script src="{{.Script}}"></script>
+<script>
+if (window.fod && typeof window.fod.complete === "function") {
+  window.fod.complete(function (data) {
+    var device = data.device || {};
+    document.querySelectorAll("[data-property]").forEach(function (cell) {
+      var value = device[cell.dataset.property];
+      if (value !== undefined && value !== null) {
+        cell.textContent = Array.isArray(value) ? value.join(", ") : String(value);
+      }
+    });
+    document.getElementById("updated").textContent =
+      "These values include what the script found in your browser.";
+  });
+}
+</script>
+</body>
+</html>

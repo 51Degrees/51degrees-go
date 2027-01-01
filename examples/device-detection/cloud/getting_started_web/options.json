@@ -1,0 +1,36 @@
+{
+  "PipelineOptions": {
+    "Elements": [
+      {
+        "BuilderName": "SequenceElement"
+      },
+      {
+        "BuilderName": "CloudRequestEngine",
+        "BuildParameters": {
+          "ResourceKey": "!!YOUR_RESOURCE_KEY!!"
+        }
+      },
+      {
+        "BuilderName": "DeviceDetectionCloudEngine"
+      },
+      {
+        "BuilderName": "SetHeadersElement"
+      },
+      {
+        "BuilderName": "JsonBuilderElement"
+      },
+      {
+        "BuilderName": "JavaScriptBuilderElement",
+        "BuildParameters": {
+          "Endpoint": "/51dpipeline/json"
+        }
+      },
+      {
+        "BuilderName": "ShareUsageElement"
+      }
+    ],
+    "BuildParameters": {
+      "SuppressProcessExceptions": true
+    }
+  }
+}
