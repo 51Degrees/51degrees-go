@@ -91,6 +91,11 @@ func newPipelineEngine(engine *Engine, logger *slog.Logger) *PipelineEngine {
 		nil,
 	)
 	p.Properties()
+	// The interface has this module build with each version of the Pipeline
+	// module.
+	if base, ok := any(p.BaseAspectEngine).(interface{ RefuseCache() }); ok {
+		base.RefuseCache()
+	}
 	return p
 }
 

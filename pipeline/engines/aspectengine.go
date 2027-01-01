@@ -24,8 +24,10 @@ package engines
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
@@ -50,12 +52,23 @@ type BaseAspectEngine struct {
 	*core.BaseElement
 	cache cache.Cache
 	tier  string
+	// refusesCache is set by RefuseCache.
+	refusesCache bool
+	// cacheWarned is set by warnOfCache.
+	cacheWarned atomic.Bool
 }
 
 // NewBaseAspectEngine creates a BaseAspectEngine with the given data key and
 // evidence filter.
 func NewBaseAspectEngine(dataKey string, filter core.EvidenceKeyFilter, logger *slog.Logger) *BaseAspectEngine {
 	return &BaseAspectEngine{BaseElement: core.NewBaseElement(dataKey, filter, logger)}
+}
+
+// RefuseCache sets the Engine to have no result cache. SetCache then adds none
+// and logs an error.
+func (b *BaseAspectEngine) RefuseCache() {
+	b.refusesCache = true
+	b.cache = nil
 }
 
 // SetCache attaches a result cache to the Engine. The concrete Engine must
@@ -68,6 +81,11 @@ func NewBaseAspectEngine(dataKey string, filter core.EvidenceKeyFilter, logger *
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/caching.md?plain=1#L111-L135
 func (b *BaseAspectEngine) SetCache(c cache.Cache) {
 	if c != nil {
+		if b.refusesCache {
+			b.Logger().Error(fmt.Sprintf("the Engine '%s' takes no cache, so "+
+				"none was added", b.DataKey()))
+			return
+		}
 		for _, p := range b.Pipelines() {
 			if err := b.refuseSharedCache(p); err != nil {
 				b.Logger().Error(err.Error())
@@ -172,6 +190,7 @@ func (b *BaseAspectEngine) Execute(fd core.FlowData, compute func() (AspectData,
 		// Data leaves it in the cache rather than giving it to a pool.
 		attach(fd, b.DataKey(), data)
 		core.MarkShared(data)
+		b.warnOfCache(data)
 		b.cache.Set(key, data)
 		b.store(fd, data)
 		return nil
@@ -186,6 +205,15 @@ func (b *BaseAspectEngine) Execute(fd core.FlowData, compute func() (AspectData,
 	}
 	b.store(fd, data)
 	return nil
+}
+
+// warnOfCache logs one warning for the Engine about the Aspect Data.
+func (b *BaseAspectEngine) warnOfCache(data AspectData) {
+	if _, ok := data.(io.Closer); ok && !b.cacheWarned.Swap(true) {
+		b.Logger().Warn(fmt.Sprintf("the Engine '%s' has a cache, and its "+
+			"Aspect Data has a Close method. An Engine whose Aspect Data needs "+
+			"cleanup should have no cache.", b.DataKey()))
+	}
 }
 
 // cacheHitView is a per-Flow-Data view over a cached AspectData that reports a
