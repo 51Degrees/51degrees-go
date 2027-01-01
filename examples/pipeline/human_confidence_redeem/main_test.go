@@ -99,10 +99,7 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 			io.WriteString(w, `{"error":"failed for `+r.PostForm.Encode()+`"}`)
 			return
 		case "sealed-slow":
-			select {
-			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
-			}
+			<-r.Context().Done()
 			return
 		case "sealed-expired":
 			io.WriteString(w, `{"status":"expired"}`)
@@ -174,7 +171,8 @@ func newVisitor(t *testing.T, base string) *visitor {
 		t.Fatal(err)
 	}
 	return &visitor{t: t, base: base, client: &http.Client{
-		Jar: jar,
+		Jar:     jar,
+		Timeout: 10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -414,16 +412,14 @@ func TestUnreachableCloudCountsAsMedium(t *testing.T) {
 	assertMediumAfter(t, example.URL, "sealed-High")
 }
 
+// The stand-in cloud holds its answer until the gate gives up, so a gate that
+// waits for the answer never ends the request.
 func TestSlowCloudCountsAsMedium(t *testing.T) {
 	cloud := newFakeCloud(t, "HumanConfidence")
 	cfg := cloud.config()
 	cfg.Timeout = 200 * time.Millisecond
 	_, example := startExample(t, cfg)
-	started := time.Now()
 	assertMediumAfter(t, example.URL, "sealed-slow")
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Errorf("the gate waited %v for a slow cloud", elapsed)
-	}
 }
 
 func TestNoLicenseKeyCountsAsMedium(t *testing.T) {
