@@ -229,7 +229,7 @@ func normalizeValue(raw any) (value any, isNull bool, nullReason string, ok bool
 	}
 	// A list of sub-element data (e.g. multiple device profiles) is recursed so
 	// each nested object carries its own properties and no-value reasons.
-	if list, isList := raw.([]core.ElementData); isList {
+	if list, isList := elementDataList(raw); isList {
 		out := make([]map[string]any, len(list))
 		for i, d := range list {
 			out[i] = normalizeElementData(d)
@@ -237,6 +237,32 @@ func normalizeValue(raw any) (value any, isNull bool, nullReason string, ok bool
 		return out, false, "", true
 	}
 	return raw, false, "", true
+}
+
+var (
+	elementDataType = reflect.TypeOf((*core.ElementData)(nil)).Elem()
+	marshalerType   = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+)
+
+// elementDataList returns the items of raw when it is a slice whose items are
+// Element Data, of any type that implements it. A slice that writes its own
+// JSON, or whose items do, is not one, so it keeps the form it writes.
+func elementDataList(raw any) ([]core.ElementData, bool) {
+	if list, ok := raw.([]core.ElementData); ok {
+		return list, true
+	}
+	t := reflect.TypeOf(raw)
+	if t.Kind() != reflect.Slice || !t.Elem().Implements(elementDataType) ||
+		t.Implements(marshalerType) || t.Elem().Implements(marshalerType) ||
+		reflect.PointerTo(t.Elem()).Implements(marshalerType) {
+		return nil, false
+	}
+	v := reflect.ValueOf(raw)
+	list := make([]core.ElementData, v.Len())
+	for i := range list {
+		list[i], _ = v.Index(i).Interface().(core.ElementData)
+	}
+	return list, true
 }
 
 // isNil reports whether v is nil, or a nil pointer, slice, map, channel,
@@ -256,8 +282,12 @@ func isNil(v any) bool {
 
 // normalizeElementData builds the JSON object for a record, being a nested
 // Element Data, by the same rules as a top-level entry. Its keys are the
-// names AsMap gives, which ElementData keeps in lower case.
+// names AsMap gives, which ElementData keeps in lower case. It is nil, which
+// JSON writes as null, for a record that is nil.
 func normalizeElementData(d core.ElementData) map[string]any {
+	if isNil(d) {
+		return nil
+	}
 	obj := map[string]any{}
 	for name, raw := range d.AsMap() {
 		value, isNull, nullReason, ok := normalizeValue(raw)

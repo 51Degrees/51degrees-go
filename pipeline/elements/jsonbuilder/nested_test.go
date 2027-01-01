@@ -160,3 +160,75 @@ func TestJSONBuilderNilValueKeepsEvidenceProperties(t *testing.T) {
 			delayed["javascriptdelayexecution"])
 	}
 }
+
+// typedRecord is Element Data of a type of its own, as the profiles of the
+// hardware profile lookup are.
+type typedRecord struct{ *core.BaseElementData }
+
+// ownJSONRecord is Element Data that writes its own JSON.
+type ownJSONRecord struct{ *core.BaseElementData }
+
+func (ownJSONRecord) MarshalJSON() ([]byte, error) {
+	return []byte(`"its own JSON"`), nil
+}
+
+// pointerJSONRecord is Element Data whose pointer writes its own JSON.
+type pointerJSONRecord struct{ *core.BaseElementData }
+
+func (*pointerJSONRecord) MarshalJSON() ([]byte, error) {
+	return []byte(`"its pointer's JSON"`), nil
+}
+
+// valueEngine writes one Property, records, with the value it holds.
+type valueEngine struct {
+	*core.BaseElement
+	value any
+}
+
+func newValueEngine(value any) *valueEngine {
+	return &valueEngine{BaseElement: core.NewBaseElement("devices",
+		core.NewWhitelistFilter(), nil), value: value}
+}
+
+func (e *valueEngine) Process(fd core.FlowData) error {
+	fd.GetOrAdd("devices", func(core.FlowData) core.ElementData {
+		return core.NewBaseElementData()
+	}).Set("records", e.value)
+	return nil
+}
+
+// A list whose items are Element Data of any type is written as a list of
+// objects with the values of each item. An item that is nil is null, and an
+// item that writes its own JSON keeps that form.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/pipeline-elements/json-builder.md?plain=1#L75-L79
+func TestJSONBuilderListsOfElementData(t *testing.T) {
+	record := func() *core.BaseElementData {
+		d := core.NewBaseElementData()
+		d.Set("Model", engines.NewAspectPropertyValue("X1"))
+		return d
+	}
+	object := map[string]any{"model": "X1"}
+	for _, test := range []struct {
+		name  string
+		value any
+		want  []any
+	}{
+		{"pointers", []*typedRecord{{record()}, nil}, []any{object, nil}},
+		{"structs", []typedRecord{{record()}}, []any{object}},
+		{"Element Data", []core.ElementData{record(), nil}, []any{object, nil}},
+		{"an Aspect Property Value", engines.NewAspectPropertyValue(
+			[]*typedRecord{{record()}}), []any{object}},
+		{"no items", []*typedRecord{}, []any{}},
+		{"items with their own JSON", []ownJSONRecord{{record()}},
+			[]any{"its own JSON"}},
+		{"items whose pointer has its own JSON", []pointerJSONRecord{{record()}},
+			[]any{"its pointer's JSON"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			devices, _ := buildJSON(t, newValueEngine(test.value))["devices"].(map[string]any)
+			if got := devices["records"]; !reflect.DeepEqual(got, test.want) {
+				t.Errorf("records is %v, want %v", got, test.want)
+			}
+		})
+	}
+}
