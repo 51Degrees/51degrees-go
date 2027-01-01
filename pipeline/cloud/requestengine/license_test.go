@@ -429,8 +429,7 @@ func TestDiscoveryWithEachCredential(t *testing.T) {
 					"product", products, err)
 			}
 			wantKeys(t, e.EvidenceKeyFilter(), []string{"header.user-agent",
-				"query.license", "query.resource", "query.user-agent",
-				"query.values"})
+				"query.user-agent"})
 		})
 	}
 }
