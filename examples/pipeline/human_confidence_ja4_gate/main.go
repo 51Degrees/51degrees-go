@@ -29,6 +29,10 @@
 //	_51DEGREES_LICENSE_KEY=... _51DEGREES_JA4_HEADER=x-ja4 \
 //	  _51DEGREES_H2_HEADER=x-h2 go run main.go
 //
+// Options:
+//
+//	-license-key  the License Key, used in place of its environment variable
+//
 // Environment variables:
 //
 //	_51DEGREES_LICENSE_KEY         stays on the server
@@ -43,6 +47,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -381,7 +386,35 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	send(w, http.StatusNotFound, "Not found")
 }
 
+// readOptions takes the License Key from the command line, where it is given there.
+// An option wins over its environment variable. It describes the options and
+// ends the program when asked to, or when it can't read them.
+func readOptions(arguments []string) {
+	options := flag.NewFlagSet("human_confidence_ja4_gate", flag.ContinueOnError)
+	// The message below is printed in place of the package's own.
+	options.SetOutput(io.Discard)
+	options.Func("license-key", "the License `Key`, in place of "+
+		"_51DEGREES_LICENSE_KEY", func(value string) error {
+		licenseKey = value
+		return nil
+	})
+	err := options.Parse(arguments)
+	if err == nil {
+		return
+	}
+	code := 0
+	if err != flag.ErrHelp {
+		code = 2
+		fmt.Fprintln(os.Stderr, "The options could not be read.")
+	}
+	fmt.Fprintln(os.Stderr, "Options:")
+	options.SetOutput(os.Stderr)
+	options.PrintDefaults()
+	os.Exit(code)
+}
+
 func main() {
+	readOptions(os.Args[1:])
 	listener, err := net.Listen("tcp", "localhost:"+port)
 	if err != nil {
 		log.Fatal(err)

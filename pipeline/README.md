@@ -116,6 +116,16 @@ the published Pipeline module. For example, from that folder:
 go run ./1_simple_element
 ```
 
+The two Human Confidence gates take their keys from environment variables or as options. An option is used in
+place of its variable, `_51DEGREES_RESOURCE_KEY` or `_51DEGREES_LICENSE_KEY`. The JA4 gate takes `-license-key` only.
+
+```
+go run ./human_confidence_gate -resource-key YOUR_RESOURCE_KEY -license-key YOUR_LICENSE_KEY
+```
+
+Other users of the computer may be able to see the options a program was started with, so use the variables on a
+computer you share.
+
 ## Tests
 
 The tests for each package live alongside the code and can be run with:

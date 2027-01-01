@@ -58,6 +58,8 @@ browser tests to run. Otherwise `HumanConfidenceSource` stays `Passive`.
 - **A Resource Key** with the property `HumanConfidence`. When the key lacks
   it, the server and the page say so, with a link to
   [contact us](https://51degrees.com/contact-us?utm_source=github&utm_medium=readme&utm_campaign=51degrees-go&utm_content=human-confidence&utm_term=what-you-need).
+  They also show the message `HumanConfidence` has in place of a value, which
+  says why it has none.
 - **Leave the Resource Key's domain list empty,** or include `localhost`
   and the server's own address. The server checks the key's properties with
   the same key, and a call from a server has no `Origin` header.
@@ -133,7 +135,8 @@ include `HumanConfidence`, and the server's answer is Medium.
 
 Every call to the cloud is one use against the subscription behind the
 keys. A page load makes several, being the client script's calls and the
-server's redeem.
+server's redeem. When the Resource Key lacks `HumanConfidence`, the server
+makes one more at start, to read why it has no value.
 
 ## Find out more
 

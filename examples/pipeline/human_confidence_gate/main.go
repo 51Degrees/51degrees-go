@@ -26,9 +26,16 @@
 //
 //	_51DEGREES_RESOURCE_KEY=... _51DEGREES_LICENSE_KEY=... go run main.go
 //
+// Options, each used in place of its environment variable:
+//
+//	-resource-key  the Resource Key
+//	-license-key   the License Key
+//
 // Environment variables:
 //
-//	_51DEGREES_RESOURCE_KEY        goes in the holding page
+//	_51DEGREES_RESOURCE_KEY        goes in the holding page. With none, the
+//	                               example says where to create one and ends
+//	                               without an error
 //	_51DEGREES_LICENSE_KEY         stays on the server, and redeems
 //	_51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //	_51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
@@ -43,6 +50,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"html"
 	"io"
@@ -61,8 +69,9 @@ import (
 var (
 	endpoint = strings.TrimRight(env("_51DEGREES_CLOUD_ENDPOINT",
 		"https://cloud.51degrees.com/api/v4/"), "/") + "/"
-	licenseKey  = os.Getenv("_51DEGREES_LICENSE_KEY")  // stays on the server
-	resourceKey = os.Getenv("_51DEGREES_RESOURCE_KEY") // goes in the page
+	licenseKey = os.Getenv("_51DEGREES_LICENSE_KEY") // stays on the server
+	// The Resource Key goes in the page.
+	resourceKey = strings.TrimSpace(os.Getenv("_51DEGREES_RESOURCE_KEY"))
 	port        = strings.TrimSpace(strings.Split(
 		env("_51DEGREES_EXAMPLE_HTTP_PORTS", "5151"), ",")[0])
 )
@@ -82,7 +91,8 @@ var (
 		"https://www.google-analytics.com/mp/collect")
 )
 
-// client calls the cloud. Its limit covers the whole call, answer included.
+// client makes the calls to the cloud and to GA4. Its limit covers the whole
+// call, answer included.
 var client = &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
 
 // checkRedirect is the CheckRedirect setting of the example's client.
@@ -357,12 +367,18 @@ func env(name, fallback string) string {
 	return fallback
 }
 
-// Printed when the server starts, with links to follow up.
+// Printed when the example starts, with links to follow up.
 const findOutMore = `Find out more:
 	The Pipeline API: https://github.com/51Degrees/51degrees-go/tree/main/pipeline
 	This gate, explained: https://51degrees.com/documentation/_services__cloud__human_confidence.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=find-out-more-guide
 	Human Confidence quick start: https://51degrees.com/documentation/_human_confidence__quickstart.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=find-out-more-quickstart
 	Contact us: https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=find-out-more-contact`
+
+// contactUs is where to ask for a Resource Key with HumanConfidence.
+const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=contact-us"
+
+// createKey is where a Resource Key can be created for free.
+const createKey = "https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=resource-key-required"
 
 var (
 	productPath = regexp.MustCompile(`^/products/[^/]+$`)
@@ -445,7 +461,51 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	send(w, http.StatusNotFound, "Not found")
 }
 
+// readOptions takes the keys from the command line, where they are given there.
+// An option wins over its environment variable. It describes the options and
+// ends the program when asked to, or when it can't read them.
+func readOptions(arguments []string) {
+	options := flag.NewFlagSet("human_confidence_gate", flag.ContinueOnError)
+	// The message below is printed in place of the package's own.
+	options.SetOutput(io.Discard)
+	options.Func("resource-key", "the Resource `Key`, in place of "+
+		"_51DEGREES_RESOURCE_KEY", func(value string) error {
+		resourceKey = strings.TrimSpace(value)
+		return nil
+	})
+	options.Func("license-key", "the License `Key`, in place of "+
+		"_51DEGREES_LICENSE_KEY", func(value string) error {
+		licenseKey = value
+		return nil
+	})
+	err := options.Parse(arguments)
+	if err == nil {
+		return
+	}
+	code := 0
+	if err != flag.ErrHelp {
+		code = 2
+		fmt.Fprintln(os.Stderr, "The options could not be read.")
+	}
+	fmt.Fprintln(os.Stderr, "Options:")
+	options.SetOutput(os.Stderr)
+	options.PrintDefaults()
+	os.Exit(code)
+}
+
 func main() {
+	readOptions(os.Args[1:])
+	if resourceKey == "" {
+		// With no Resource Key there is no page to serve, so the example
+		// says how to get one and ends.
+		fmt.Printf("No Resource Key was given, so the example does not "+
+			"start its server. Put a Resource Key in the "+
+			"_51DEGREES_RESOURCE_KEY environment variable, or give it with "+
+			"the -resource-key option. Create one for free at %s\nHumanConfidence needs a Resource Key that includes "+
+			"it, so contact us for one at %s\n", createKey, contactUs)
+		fmt.Println(findOutMore)
+		return
+	}
 	listener, err := net.Listen("tcp", "localhost:"+port)
 	if err != nil {
 		log.Fatal(err)

@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -166,6 +167,26 @@ func ShowEnterprise(dataFilePath, contactUs string) string {
 		output += EnterpriseNote(contactUs)
 	}
 	return output
+}
+
+// ListenPort returns the port a web example listens on, being the first one
+// the _51DEGREES_EXAMPLE_HTTP_PORTS environment variable lists, or 5151.
+func ListenPort() string {
+	ports := os.Getenv("_51DEGREES_EXAMPLE_HTTP_PORTS")
+	if port := strings.TrimSpace(strings.Split(ports, ",")[0]); port != "" {
+		return port
+	}
+	return "5151"
+}
+
+// Listen listens on ListenPort, and returns the listener with the port in
+// use, which the system chooses when ListenPort is 0.
+func Listen() (net.Listener, int, error) {
+	listener, err := net.Listen("tcp", "localhost:"+ListenPort())
+	if err != nil {
+		return nil, 0, err
+	}
+	return listener, listener.Addr().(*net.TCPAddr).Port, nil
 }
 
 // The data repository, the data submodule of cxx, has a link file in

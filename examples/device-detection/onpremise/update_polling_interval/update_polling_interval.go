@@ -60,6 +60,10 @@ import (
 // data file, which automatic updates download.
 const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-onpremise-update_polling_interval-update_polling_interval.go&utm_term=licence-key"
 
+// enterpriseCopy is where to ask for a copy of the Enterprise data file, when
+// the data file in use lacks a property the example shows.
+const enterpriseCopy = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-onpremise-update_polling_interval-update_polling_interval.go&utm_term=enterprise-data-file"
+
 var (
 	product = flag.String("product", "",
 		"the product to download, such as V4TAC, in place of the product "+
@@ -103,24 +107,29 @@ var properties = []string{
 	"DeviceType",
 }
 
-func processExampleEvidence(engine *onpremise.Engine, evidence []onpremise.Evidence) {
+// processExampleEvidence shows the properties for the evidence, and returns
+// whether any needs the Enterprise data file.
+func processExampleEvidence(engine *onpremise.Engine, evidence []onpremise.Evidence) bool {
 	//Process evidence. There are no results to free when it fails.
 	resultsHash, err := engine.Process(evidence)
 	if err != nil {
 		log.Printf("Failed to process evidence: %v", err)
-		return
+		return false
 	}
 	defer resultsHash.Free()
+	missing := false
 	//Get values from results
 	for _, property := range properties {
 		if !dd_example.HasProperty(resultsHash, property) {
 			log.Printf("%s: %s", property, dd_example.NeedsEnterprise)
+			missing = true
 			continue
 		}
 		value, _ := resultsHash.ValuesString(property, ",")
 		log.Printf("%s: %s", property, value)
 	}
 	log.Printf("\n")
+	return missing
 }
 
 // runWithoutUpdates shows the data file the example has, once, when there is
@@ -217,8 +226,10 @@ func main() {
 				// Custom logger implementing LogWriter interface can be passed
 				// onpremise.WithCustomLogger()
 
-				// Set properties for checking, default is [] = all properties
-				// onpremise.WithProperties([]string{}),
+				// Name the properties to show, so that each is looked for in
+				// the new data file too. The default is all the properties of
+				// the first data file.
+				onpremise.WithProperties(properties),
 			)
 
 			if err != nil {
@@ -234,8 +245,11 @@ func main() {
 			<-time.After(20 * time.Second)
 
 			//process again after the file has presumably been updated
-			processExampleEvidence(engine, common.ExampleEvidenceDesktop)
-			processExampleEvidence(engine, common.ExampleEvidenceMobile)
+			missing := processExampleEvidence(engine, common.ExampleEvidenceDesktop)
+			missing = processExampleEvidence(engine, common.ExampleEvidenceMobile) || missing
+			if missing {
+				fmt.Print(dd_example.EnterpriseNote(enterpriseCopy))
+			}
 
 			return nil
 		},

@@ -48,7 +48,9 @@
 // connection when the client script calls it.
 //
 // The Pipeline API's Cloud Request Engine checks at start that the
-// Resource Key includes HumanConfidence.
+// Resource Key includes HumanConfidence. Where it doesn't, the server makes
+// one request for the Property, and the console and the page show the message
+// that says why it has no value.
 //
 // Environment variables
 //
@@ -74,6 +76,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -85,6 +88,9 @@ import (
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/humanconfidence"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/derivedproperty"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
 // contactUs is where to ask for a Resource Key with HumanConfidence.
@@ -196,6 +202,11 @@ func newExample(cfg config, client *http.Client, console io.Writer) (*example, e
 		e.notice = `<p class="notice">The Resource Key does not include ` +
 			`HumanConfidence. <a href="` + contactUs +
 			`">Contact us</a> for a key that does.</p>`
+		if message := noValueMessage(cre); message != "" {
+			fmt.Fprintf(console, "HumanConfidence has no value. %s\n", message)
+			e.notice += `<p class="notice">HumanConfidence has no value. ` +
+				html.EscapeString(message) + `</p>`
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", e.servePage)
@@ -217,6 +228,40 @@ func hasHumanConfidence(products map[string]requestengine.ProductMeta) bool {
 		}
 	}
 	return false
+}
+
+// noValueMessage reads HumanConfidence through a Pipeline, for a request with
+// no Evidence, and gives the message that says why it has no value. That is
+// the cloud's own reason where its answer gives one. It gives an empty
+// message where there is a value, or where the Property can't be read. A
+// website reads the message of any Property with no value in the same way.
+func noValueMessage(cre *requestengine.CloudRequestEngine) string {
+	// The example closes the Cloud Request Engine itself.
+	pipeline, err := core.NewPipelineBuilder().
+		SetAutoCloseElements(false).
+		SetSuppressProcessExceptions(true).
+		AddFlowElement(cre).
+		AddFlowElement(humanconfidence.New(nil)).
+		Build()
+	if err != nil {
+		return ""
+	}
+	defer pipeline.Close()
+	flowData := pipeline.CreateFlowData()
+	defer flowData.Close()
+	if err := flowData.Process(); err != nil {
+		return ""
+	}
+	derived, err := core.Get[*derivedproperty.Data](flowData)
+	if err != nil {
+		return ""
+	}
+	value, err := derivedproperty.GetAs[engines.AspectPropertyValue[string]](
+		derived, humanconfidence.HumanConfidence)
+	if err != nil || value.HasValue() {
+		return ""
+	}
+	return value.NoValueMessage()
 }
 
 // randomValue gives 32 random bytes as hex, for a session id or a

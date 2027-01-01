@@ -66,6 +66,9 @@ package main
  You should see the html text returned with `Platform Name` set to `Windows`, and
  `Platform Version` set to `11.0`.
 
+ To listen on another port, put it in the _51DEGREES_EXAMPLE_HTTP_PORTS
+ environment variable.
+
  With the free Lite data file, HardwareVendor, HardwareName and DeviceType,
  which only the Enterprise data file has, are shown as needing it, with a link
  to ask for a copy.
@@ -402,7 +405,10 @@ func main() {
 	defer manager.Free()
 
 	http.HandleFunc("/", handler)
-	const port = 5151
+	listener, port, err := examples.Listen()
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Printf("Server listening on port: %d\n", port)
-	log.Fatal(http.ListenAndServe(fmt.Sprintf("localhost:%d", port), nil))
+	log.Fatal(http.Serve(listener, nil))
 }

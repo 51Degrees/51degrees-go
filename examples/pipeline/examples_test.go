@@ -25,6 +25,7 @@
 package examples
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -72,7 +73,8 @@ func TestExamplesEndWithFindOutMore(t *testing.T) {
 func TestGatesPrintFindOutMore(t *testing.T) {
 	for _, folder := range gates {
 		t.Run(folder, func(t *testing.T) {
-			g := startGate(t, folder, "_51DEGREES_CLOUD_ENDPOINT="+closedEndpoint(t))
+			g := startGate(t, folder, "_51DEGREES_CLOUD_ENDPOINT="+closedEndpoint(t),
+				"_51DEGREES_RESOURCE_KEY="+testResource)
 			g.waitFor("find-out-more-contact")
 			// The links of the first gate, named for this one.
 			text := strings.ReplaceAll(g.written(),
@@ -148,6 +150,43 @@ func TestHumanConfidenceRedeemWithNoResourceKey(t *testing.T) {
 	at := strings.LastIndex(text, "Find out more")
 	if at < 0 || !strings.Contains(text[at:], "https://github.com/51Degrees/51degrees-go") {
 		t.Error("human_confidence_redeem does not end with a Find out more " +
+			"section naming this repository")
+	}
+}
+
+// The Human Confidence gate example, run as a fresh clone would with no
+// Resource Key, says a Resource Key is needed and where to create one, links
+// to contact us, ends with a Find out more section and gives no error. It
+// never listens, so the port it is given is one already in use.
+func TestHumanConfidenceGateWithNoResourceKey(t *testing.T) {
+	listener, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	cmd := exec.Command("go", "run", "./human_confidence_gate")
+	cmd.Env = append(withoutResourceKey(os.Environ()),
+		"_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
+	output, err := cmd.CombinedOutput()
+	os.Stdout.Write(output)
+	if err != nil {
+		t.Fatalf("human_confidence_gate gave %v with no Resource Key", err)
+	}
+	text := string(output)
+	for _, want := range []string{
+		"No Resource Key was given",
+		"_51DEGREES_RESOURCE_KEY",
+		"https://51degrees.com/configure/?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=resource-key-required",
+		"https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=human-confidence-gate&utm_term=contact-us",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("human_confidence_gate does not print %q", want)
+		}
+	}
+	at := strings.LastIndex(text, "Find out more")
+	if at < 0 || !strings.Contains(text[at:], "https://github.com/51Degrees/51degrees-go") {
+		t.Error("human_confidence_gate does not end with a Find out more " +
 			"section naming this repository")
 	}
 }
