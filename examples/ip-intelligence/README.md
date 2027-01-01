@@ -56,7 +56,7 @@ Below is a table that describes the examples:
 | Example                       | Description                                                                                                               |
 |-------------------------------|---------------------------------------------------------------------------------------------------------------------------|
 | getting_started               | An example showing how to initialize the IPI engine, minimum required parameters, calling the engine and printing the result |
-| offline_processing            | Example showing how to get values from the engine in weighted value format; writing the obtained values to a yaml file    |
+| offline_processing            | Example showing how to get values from the engine in weighted value format; writing the obtained values to a yaml file, and comparing the InMemory, HighPerformance, Balanced, and LowMemory performance profiles |
 | performance                   | A benchmarking example to measure the speed of data processing in single and multi-threaded modes                         |
 | reload_from_file              | An example that demonstrates how a data file can be reloaded while serving IP Intelligence requests                       |
 | update_polling_interval       | An example doing periodic polling for the updated data file                                                               |

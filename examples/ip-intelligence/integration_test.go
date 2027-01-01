@@ -121,8 +121,32 @@ func TestMetadataFreeDataFile(t *testing.T) {
 	}
 }
 
+// profileLine matches the line the offline processing example prints for a
+// performance profile.
+var profileLine = regexp.MustCompile(`(?m)^\t([A-Za-z]+): loaded in \d+ ms, ` +
+	`\d+\.\d microseconds for each address, (\d+) with a RegisteredCountry\r?$`)
+
+// The offline processing example runs on the free data file, and compares the
+// performance profiles, each of which gives the same results.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/ip-intelligence-specification/required-examples.md
 func TestOfflineProcessingFreeDataFile(t *testing.T) {
-	testFree(t, "offline_processing")
+	output := run(t, "offline_processing", withoutSettings(os.Environ()))
+	checkEnterprise(t, "offline_processing", output)
+	var names []string
+	for _, line := range profileLine.FindAllStringSubmatch(output, -1) {
+		names = append(names, line[1])
+		if line[2] == "0" {
+			t.Errorf("%s gives no RegisteredCountry", line[1])
+		}
+		if first := profileLine.FindStringSubmatch(output); line[2] != first[2] {
+			t.Errorf("%s gives %s addresses a RegisteredCountry, and %s gives %s",
+				line[1], line[2], first[1], first[2])
+		}
+	}
+	want := "InMemory HighPerformance Balanced LowMemory"
+	if got := strings.Join(names, " "); got != want {
+		t.Errorf("the profiles compared are %q, want %q", got, want)
+	}
 }
 
 func TestReloadFromFileFreeDataFile(t *testing.T) {
