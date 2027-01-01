@@ -232,3 +232,65 @@ func TestJSONBuilderListsOfElementData(t *testing.T) {
 		})
 	}
 }
+
+// itemMetadataEngine writes a list of records whose Properties are described
+// by the ItemProperties of the list's own metadata.
+type itemMetadataEngine struct{ *core.BaseElement }
+
+func newItemMetadataEngine() *itemMetadataEngine {
+	e := &itemMetadataEngine{BaseElement: core.NewBaseElement("Hardware",
+		core.NewWhitelistFilter(), nil)}
+	e.SetProperties([]core.PropertyMetadata{
+		{Name: "Script", Element: e, Available: true, DelayExecution: true},
+		{Name: "Profiles", Element: e, Available: true,
+			ItemProperties: []core.PropertyMetadata{
+				{Name: "ItemScript", Element: e, Available: true,
+					DelayExecution: true},
+				{Name: "Delayed", Element: e, Available: true,
+					DelayExecution: true},
+				{Name: "Model", Element: e, Available: true,
+					EvidenceProperties: []string{"Script", "Plain"}},
+				{Name: "Vendor", Element: e, Available: true,
+					EvidenceProperties: []string{"hardware.profiles.itemscript"}},
+				{Name: "Plain", Element: e, Available: true},
+			}},
+	})
+	return e
+}
+
+func (e *itemMetadataEngine) Process(fd core.FlowData) error {
+	d := fd.GetOrAdd("Hardware", func(core.FlowData) core.ElementData {
+		return core.NewBaseElementData()
+	})
+	record := core.NewBaseElementData()
+	record.Set("ItemScript", core.JavaScript("item()"))
+	record.Set("Delayed", engines.NoValue[string]("not gathered yet"))
+	record.Set("Model", engines.NoValue[string]("no model"))
+	record.Set("Vendor", nil)
+	record.Set("Plain", "x")
+	d.Set("Script", core.JavaScript("script()"))
+	d.Set("Profiles", []core.ElementData{record})
+	return nil
+}
+
+// A Property of a record has delayexecution and evidenceproperties from its
+// own metadata, which is in the ItemProperties of the list, by the same rules
+// as a top-level Property.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/pipeline-elements/json-builder.md?plain=1#L68-L79
+func TestJSONBuilderRecordMetaProperties(t *testing.T) {
+	hardware, _ := buildJSON(t, newItemMetadataEngine())["hardware"].(map[string]any)
+	want := []any{map[string]any{
+		"itemscript":               "item()",
+		"itemscriptdelayexecution": true,
+		"delayed":                  nil,
+		"delayednullreason":        "not gathered yet",
+		"model":                    nil,
+		"modelnullreason":          "no model",
+		"modelevidenceproperties":  []any{"hardware.script"},
+		"vendorevidenceproperties": []any{"hardware.profiles.itemscript"},
+		"plain":                    "x",
+	}}
+	if got := hardware["profiles"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("profiles is %v, want %v", got, want)
+	}
+}
