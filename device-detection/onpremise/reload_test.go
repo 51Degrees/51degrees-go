@@ -50,6 +50,9 @@ const (
 	// year of any data file, as a file is loaded only when it was published
 	// later, and a leap year, so the day of the data file is a valid date.
 	reloadTestMarkedYear = 2096
+	// reloadTestPastYear is the year withPastNextUpdate gives the next update.
+	// It is a leap year too.
+	reloadTestPastYear = 2000
 	reloadTestGCRuns     = 3
 	reloadTestUserAgent  = "Mozilla/5.0 (iPhone; CPU iPhone OS 7_1 like Mac OS X) " +
 		"AppleWebKit/537.51.2 (KHTML, like Gecko) Version/7.0 Mobile/11D167 " +
@@ -328,7 +331,7 @@ func cutShortFile(t *testing.T, good []byte) unusableFile {
 // A pull keeps the data in use when the header of the downloaded file cannot
 // be read, and when the engine will not load the file.
 func TestReloadFailureWhilePulling(t *testing.T) {
-	good := readGoodFile(t)
+	good := withPastNextUpdate(t, readGoodFile(t))
 	for _, bad := range append(unusableFiles(good), cutShortFile(t, good)) {
 		t.Run(bad.name, func(t *testing.T) {
 			logged := headerErrorLogged

@@ -53,7 +53,7 @@ func TestAFailedPullWaitsForThePollingInterval(t *testing.T) {
 	defer server.Close()
 	logs := &reloadTestLog{}
 	e := newReloadTestEngine(t,
-		WithDataFile(writeDataFile(t, readGoodFile(t))),
+		WithDataFile(writeDataFile(t, withPastNextUpdate(t, readGoodFile(t)))),
 		WithDataUpdateUrl(server.URL),
 		WithPollingInterval(failedPullIntervalSeconds),
 		WithRandomization(0),

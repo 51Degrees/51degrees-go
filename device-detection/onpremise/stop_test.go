@@ -51,7 +51,7 @@ func TestStopDoesNotWaitForADownload(t *testing.T) {
 	defer close(release)
 
 	e := newReloadTestEngine(t,
-		WithDataFile(writeDataFile(t, readGoodFile(t))),
+		WithDataFile(writeDataFile(t, withPastNextUpdate(t, readGoodFile(t)))),
 		WithDataUpdateUrl(server.URL),
 		WithPollingInterval(1),
 		WithRandomization(0),
