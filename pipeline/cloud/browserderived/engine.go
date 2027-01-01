@@ -137,6 +137,13 @@ func holds(el core.FlowElement, e *Engine) bool {
 	return false
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process reads the browserderived section of the cloud response into Data.
 // If the accessible Properties give a Property the JavaScript type, with
 // the name matched in any letter case, its text is held as core.JavaScript.

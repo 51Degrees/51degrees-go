@@ -87,6 +87,13 @@ func (pe *ParallelElements) ErrorLogText(text string, data FlowData) string {
 	return errorLogText(pe.children, text, data)
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (pe *ParallelElements) PackageName() string { return ModulePath(pe) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (pe *ParallelElements) PackageVersion() string { return ModuleVersion(pe) }
+
 // Process runs all child elements concurrently and waits for them to complete.
 // The errors children return, and their panics, are added to the Flow Data
 // once every child has stopped, in the order the children were added, rather

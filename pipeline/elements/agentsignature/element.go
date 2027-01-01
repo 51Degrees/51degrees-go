@@ -332,6 +332,13 @@ func withoutPanic(call func()) {
 	call()
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process adds the Element Data, and changes no other Flow Element's. It
 // never fails, whatever the headers hold.
 func (e *Element) Process(fd core.FlowData) error {

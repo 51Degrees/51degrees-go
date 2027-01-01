@@ -124,6 +124,13 @@ func Factory(_ map[string]any, logger *slog.Logger) (core.FlowElement, error) {
 // Property has no value.
 const nullReasonSuffix = "nullreason"
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process reads the Device Detection section of the cloud response into
 // Data. Parsing the response and the reason a Property has no value is the
 // shared Cloud Aspect Engine logic's.

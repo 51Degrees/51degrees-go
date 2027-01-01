@@ -189,6 +189,13 @@ func collatorPool(tag language.Tag) *sync.Pool {
 	return &sync.Pool{New: func() any { return collate.New(tag) }}
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *CountriesTranslationEngine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *CountriesTranslationEngine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process translates the weighted names and builds the complete lists in
 // the request's language. When no language is asked for, or none that has a
 // source, the names stay in English.
