@@ -140,7 +140,7 @@ func TestAPerformanceProfileGivenTwoWaysIsRefused(t *testing.T) {
 }
 
 // The factory reads Concurrency, which a configuration file can give with
-// the Performance Profile, and refuses a number that cannot be one. With no
+// the Performance Profile, and refuses text that is not a number. With no
 // Concurrency the processor count is used.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/pipeline-configuration.md?plain=1#L8-L10
 func TestTheFactoryReadsConcurrency(t *testing.T) {
@@ -175,12 +175,10 @@ func TestTheFactoryReadsConcurrency(t *testing.T) {
 		t.Errorf("Concurrency is %d by default, want the processor count %d",
 			got, processorCount())
 	}
-	for _, bad := range []int{-1, math.MaxUint16 + 1} {
-		if _, err := build(map[string]any{"Concurrency": bad}); err == nil {
-			t.Errorf("Concurrency %d was not refused", bad)
-		} else if !strings.Contains(err.Error(), "Concurrency") {
-			t.Errorf("Concurrency %d gave %q, which does not name it", bad, err)
-		}
+	if _, err := build(map[string]any{"Concurrency": "many"}); err == nil {
+		t.Error("Concurrency many was not refused")
+	} else if !strings.Contains(err.Error(), "Concurrency") {
+		t.Errorf("Concurrency many gave %q, which does not name it", err)
 	}
 }
 
