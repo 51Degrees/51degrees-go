@@ -1,0 +1,24 @@
+{
+  "PipelineOptions": {
+    "Elements": [
+      {
+        "BuilderName": "SequenceElement"
+      },
+      {
+        "BuilderName": "IpiOnPremiseEngineBuilder",
+        "BuildParameters": {
+          "DataFile": "!!YOUR_DATA_FILE!!",
+          "AutoUpdate": false,
+          "CreateTempDataCopy": false,
+          "PerformanceProfile": "LowMemory"
+        }
+      },
+      {
+        "BuilderName": "ShareUsageElement"
+      }
+    ],
+    "BuildParameters": {
+      "SuppressProcessExceptions": true
+    }
+  }
+}

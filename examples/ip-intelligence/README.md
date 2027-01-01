@@ -62,6 +62,7 @@ Below is a table that describes the examples:
 | update_polling_interval       | An example doing periodic polling for the updated data file                                                               |
 | metadata                      | An example listing the data file's dates, the Evidence keys the engine reads in the order it tries them, and each component with its properties and their descriptions |
 | getting_started_cloud         | The getting started example using the 51Degrees cloud service and a Resource Key, rather than a data file                 |
+| getting_started_web           | A web application that looks up each visitor's IP address, or one given in a form, with the on-premise engine, through the Pipeline's web middleware |
 | getting_started_web_cloud     | A web application that looks up each visitor's IP address, or one given in a form, with the 51Degrees cloud service, through the Pipeline's web middleware. It needs a Resource Key in `_51DEGREES_RESOURCE_KEY`. Run with no key, it says where to create one and ends without an error |
 | mixed/getting_started_console | A command line example featuring both device detection and IP intelligence                                                |
 | mixed/getting_started_web     | A web example featuring both device detection and IP intelligence                                                |

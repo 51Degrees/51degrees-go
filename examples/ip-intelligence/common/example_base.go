@@ -24,8 +24,10 @@ package common
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"runtime"
+	"strings"
 )
 
 // LiteDataFile is the free data file the examples use when
@@ -42,6 +44,26 @@ const AsnDataFile = "51Degrees-IPIV4AsnIpiV41.ipi"
 // reload examples read when _51DEGREES_EVIDENCE_YAML names no other file.
 // The data repository has it.
 const EvidenceFile = "evidence.yml"
+
+// ListenPort returns the port a web example listens on, being the first one
+// the _51DEGREES_EXAMPLE_HTTP_PORTS environment variable lists, or 5151.
+func ListenPort() string {
+	ports := os.Getenv("_51DEGREES_EXAMPLE_HTTP_PORTS")
+	if port := strings.TrimSpace(strings.Split(ports, ",")[0]); port != "" {
+		return port
+	}
+	return "5151"
+}
+
+// Listen listens on ListenPort, and returns the listener with the port in
+// use, which the system chooses when ListenPort is 0.
+func Listen() (net.Listener, int, error) {
+	listener, err := net.Listen("tcp", "localhost:"+ListenPort())
+	if err != nil {
+		return nil, 0, err
+	}
+	return listener, listener.Addr().(*net.TCPAddr).Port, nil
+}
 
 type ExampleParams struct {
 	LicenseKey     string
