@@ -203,13 +203,22 @@ func WithProduct(product string) EngineOptions {
 func WithDataUpdateUrl(urlStr string) EngineOptions {
 	return func(cfg *Engine) error {
 		if _, err := url.ParseRequestURI(urlStr); err != nil {
-			return err
+			return updateURLError(err, urlStr)
 		}
 
 		cfg.SetDataFileUrl(urlStr)
 
 		return nil
 	}
+}
+
+// updateURLError returns err with license keys masked.
+func updateURLError(err error, rawURL string) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = common_go.MaskLicenseKeysIn(urlErr.URL, common_go.LicenseKeysInURL(rawURL))
+	}
+	return err
 }
 
 // WithMaxRetries sets the maximum number of retries to pull the data file if request fails

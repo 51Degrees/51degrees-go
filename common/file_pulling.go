@@ -679,8 +679,7 @@ func doProductDataFileRequest(ctx context.Context, url string, logger *LogWrappe
 	if resp.StatusCode == http.StatusMultipleChoices {
 		// After a redirect, the address that answered 300 is the URL of the first request.
 		first := answeredBy(resp, url)
-		keys = append(keys, LicenseKeysInURL(first)...)
-		shown = MaskLicenseKeysIn(first, keys)
+		shown, keys = shownAddress(first, keys)
 		var products []string
 		listed := false
 		if !namesProduct(url) && !namesProduct(first) {
@@ -694,11 +693,11 @@ func doProductDataFileRequest(ctx context.Context, url string, logger *LogWrappe
 			}
 			withProduct, err := urlWithProduct(first, chosen)
 			if err != nil {
-				return nil, shown, newPullError(pullConnect, MaskLicenseKeysInError(err, keys))
+				return nil, shown, newPullError(pullConnect, requestError(err, keys))
 			}
 			logger.Infof("Requesting product '%s' from '%s' for Engine '%s'", chosen, shown, engine)
 			// The second request is logged as the first is, and the messages after it name it.
-			shown = MaskLicenseKeysIn(withProduct, keys)
+			shown, keys = shownAddress(withProduct, keys)
 			logger.Infof("Checking for update from '%s' for Engine '%s'", shown, engine)
 			resp, err = getDataFile(ctx, client, withProduct, timestamp, keys)
 			if err != nil {
@@ -822,11 +821,6 @@ func newDataFileClient() *http.Client {
 	return &client
 }
 
-// foundLicenseKeyMinimumCharacters is the shortest value found in an error that is masked as a
-// license key. Each one is masked wherever it appears in the message, so a shorter value, which is
-// no license key, would mask those characters in every word.
-const foundLicenseKeyMinimumCharacters = 5
-
 // getDataFile makes the GET request for a data file with client, with If-Modified-Since when timestamp
 // is given. The caller closes the body of the response.
 func getDataFile(ctx context.Context, client *http.Client, url string, timestamp *time.Time,
@@ -845,17 +839,7 @@ func getDataFile(ctx context.Context, client *http.Client, url string, timestamp
 		// The error names the URL of the request that failed, which after a redirect is the
 		// address it named, and may quote a Location header that could not be parsed, so the
 		// keys of every address its text names are masked too.
-		found := licenseKeysInText(err.Error())
-		var urlErr *neturl.Error
-		if errors.As(err, &urlErr) {
-			found = append(found, LicenseKeysInURL(urlErr.URL)...)
-		}
-		for _, key := range found {
-			if len(key) >= foundLicenseKeyMinimumCharacters {
-				keys = append(keys, key)
-			}
-		}
-		return nil, newPullError(pullConnect, MaskLicenseKeysInError(err, keys))
+		return nil, newPullError(pullConnect, requestError(err, keys))
 	}
 	return resp, nil
 }
