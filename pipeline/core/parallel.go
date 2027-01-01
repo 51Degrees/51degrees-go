@@ -61,13 +61,13 @@ func NewParallelElements(logger *slog.Logger, children ...FlowElement) *Parallel
 // Properties returns the children's Property metadata as it is now, so a
 // child whose Properties arrive later is seen once they have.
 func (pe *ParallelElements) Properties() []PropertyMetadata {
-	props, _ := gatherProperties(pe.children)
+	props, _ := gatherProperties(pe.children, nil)
 	return props
 }
 
 // PropertiesLoaded reports whether every child has loaded its Properties.
 func (pe *ParallelElements) PropertiesLoaded() bool {
-	_, loaded := gatherProperties(pe.children)
+	_, loaded := gatherProperties(pe.children, nil)
 	return loaded
 }
 

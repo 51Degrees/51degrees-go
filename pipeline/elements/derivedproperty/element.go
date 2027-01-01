@@ -253,7 +253,7 @@ func (e *Element) OnPipelineAdded(p core.Pipeline) error {
 	var problems []string
 	for _, s := range e.scripts {
 		for _, sp := range s.model.properties {
-			if problem := e.checkSupplied(elements, s.model.name, sp); problem != "" {
+			if problem := e.checkSupplied(p, elements, s.model.name, sp); problem != "" {
 				problems = append(problems, problem)
 			}
 		}
@@ -287,8 +287,9 @@ func (e *Element) OnPipelineAdded(p core.Pipeline) error {
 // where one does. An element whose Properties are not known yet, such as a
 // cloud engine that could not reach the service, is taken to supply the
 // properties under its key, with a warning, so that a passing failure does not
-// stop the Pipeline being built.
-func (e *Element) checkSupplied(elements []core.FlowElement, script string, sp sourceProperty) string {
+// stop the Pipeline being built. The Properties an element has in p count, and
+// so do the ones its own Properties gives.
+func (e *Element) checkSupplied(p core.Pipeline, elements []core.FlowElement, script string, sp sourceProperty) string {
 	key, name := sp.elementKey(), sp.propertyName()
 	keyFound := false
 	for _, element := range elements {
@@ -296,12 +297,17 @@ func (e *Element) checkSupplied(elements []core.FlowElement, script string, sp s
 			continue
 		}
 		keyFound = true
-		for _, metadata := range element.Properties() {
+		properties, loaded := core.PropertiesIn(element, p)
+		if loader, ok := element.(core.PropertiesLoader); ok {
+			loaded = loaded && loader.PropertiesLoaded()
+		}
+		for _, metadata := range append(properties[:len(properties):len(properties)],
+			element.Properties()...) {
 			if strings.EqualFold(metadata.Name, name) {
 				return ""
 			}
 		}
-		if loader, ok := element.(core.PropertiesLoader); ok && !loader.PropertiesLoaded() {
+		if !loaded {
 			e.Logger().Warn(fmt.Sprintf("Derived property script '%s' reads '%s', and the element under "+
 				"'%s' has not loaded its properties yet, so whether it supplies '%s' cannot be checked.",
 				script, sp.name, key, name))
