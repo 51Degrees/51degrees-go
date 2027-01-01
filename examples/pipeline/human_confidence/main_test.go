@@ -416,7 +416,7 @@ func TestRedeemWhenTheCloudFailsGivesMedium(t *testing.T) {
 	example := startExample(t, cloud)
 	browser := visitor(t)
 	openPage(t, browser, example)
-	if got := humanCheck(t, browser, example, "sealed-High", nil); got != (answer{"Medium", "HTTP 500 with no JSON answer"}) {
+	if got := humanCheck(t, browser, example, "sealed-High", nil); got != (answer{"Medium", "HTTP 500"}) {
 		t.Errorf("a failed call gives %+v", got)
 	}
 	cloud.mu.Lock()

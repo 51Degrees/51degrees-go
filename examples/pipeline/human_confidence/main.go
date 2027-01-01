@@ -341,11 +341,15 @@ func (e *example) redeem(sealed, transaction string) answer {
 	request.Header.Set("X-51D-License-Key", e.cfg.License)
 	client := *e.client
 	client.Timeout = redeemTimeout
+	client.CheckRedirect = checkRedirect
 	response, err := client.Do(request)
 	if err != nil {
 		return answer{"Medium", "the cloud could not be reached"}
 	}
 	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		return answer{"Medium", fmt.Sprintf("HTTP %d", response.StatusCode)}
+	}
 	var result answer
 	if err := json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&result); err != nil {
 		return answer{"Medium", fmt.Sprintf("HTTP %d with no JSON answer", response.StatusCode)}
@@ -358,6 +362,11 @@ func (e *example) redeem(sealed, transaction string) answer {
 		return result
 	}
 	return answer{"Medium", "success with no level"}
+}
+
+// checkRedirect is the CheckRedirect setting of the example's client.
+func checkRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // writeNoResourceKey writes to console that the example needs a Resource

@@ -83,7 +83,12 @@ var (
 )
 
 // client calls the cloud. Its limit covers the whole call, answer included.
-var client = &http.Client{Timeout: timeout}
+var client = &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
+
+// checkRedirect is the CheckRedirect setting of the example's client.
+func checkRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
 
 // redeem redeems a sealed value with the cloud, for the session's
 // transaction. It returns High, Medium or Low. Medium when the cloud can't

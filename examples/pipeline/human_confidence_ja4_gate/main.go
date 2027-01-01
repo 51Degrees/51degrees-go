@@ -87,7 +87,12 @@ var dropped = map[string]bool{"protocol": true, "request-method": true, "id.usag
 	"cookie": true, "authorization": true, "proxy-authorization": true}
 
 // client calls the cloud. Its limit covers the whole call, answer included.
-var client = &http.Client{Timeout: timeout}
+var client = &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
+
+// checkRedirect is the CheckRedirect setting of the example's client.
+func checkRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
 
 // cloud calls the cloud, with a GET, or a POST of the form body when there
 // is one. It returns the JSON answer, or nil for an error status or an
