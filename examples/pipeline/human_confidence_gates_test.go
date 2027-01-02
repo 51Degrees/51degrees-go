@@ -52,9 +52,11 @@ const (
 	h2Value      = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
 )
 
-// cloudCall is one request the stand-in cloud was sent.
+// cloudCall is one request the stand-in cloud was sent. gaveUp is closed when
+// the gate stops waiting for the answer.
 type cloudCall struct {
 	method, path, license, body, contentType string
+	gaveUp                                   <-chan struct{}
 }
 
 // standIn is a stand-in cloud. answer writes the answer to each call.
@@ -71,7 +73,7 @@ func newStandIn(t *testing.T, answer func(w http.ResponseWriter, call cloudCall)
 		body, _ := io.ReadAll(r.Body)
 		call := cloudCall{r.Method, r.URL.RequestURI(),
 			r.Header.Get("X-51D-License-Key"), string(body),
-			r.Header.Get("Content-Type")}
+			r.Header.Get("Content-Type"), r.Context().Done()}
 		s.mu.Lock()
 		s.calls = append(s.calls, call)
 		s.mu.Unlock()
@@ -425,17 +427,14 @@ func TestGateCountsAnUnreachableCloudAsMedium(t *testing.T) {
 }
 
 func TestGateCountsASlowCloudAsMedium(t *testing.T) {
-	cloud := newStandIn(t, func(w http.ResponseWriter, _ cloudCall) {
-		time.Sleep(3 * time.Second)
-		io.WriteString(w, `{"status":"success","humanConfidence":"High"}`)
+	// The cloud answers only once the gate has given up, so a gate that waits
+	// for the answer never ends the request.
+	cloud := newStandIn(t, func(_ http.ResponseWriter, call cloudCall) {
+		<-call.gaveUp
 	})
 	v := newVisitor(t, startStepOne(t, cloud.endpoint()))
 	v.holdingPage()
-	start := time.Now()
 	v.humanCheck("sealed-value")
-	if took := time.Since(start); took > 2800*time.Millisecond {
-		t.Errorf("/human-check took %v", took)
-	}
 	v.expectRedirect("/challenge")
 }
 
@@ -782,14 +781,15 @@ func TestJA4GateCountsASlowCloudAsMedium(t *testing.T) {
 	list := ja4Answer(200, high)
 	cloud := newStandIn(t, func(w http.ResponseWriter, call cloudCall) {
 		if strings.HasSuffix(call.path, "/json") {
-			time.Sleep(3 * time.Second)
+			<-call.gaveUp
+			return
 		}
 		list(w, call)
 	})
 	v := newJA4Visitor(t, startJA4(t, cloud.endpoint()))
-	start := time.Now()
 	v.expectRedirect("/challenge")
-	if took := time.Since(start); took > 2800*time.Millisecond {
-		t.Errorf("the check took %v", took)
+	// The gate asks the cloud once.
+	if calls := cloud.callsTo("json"); len(calls) != 1 {
+		t.Errorf("the slow cloud was asked %d times, want once", len(calls))
 	}
 }
