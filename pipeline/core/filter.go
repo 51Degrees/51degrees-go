@@ -130,9 +130,9 @@ func (f *AggregateFilter) Keys() []string {
 	return out
 }
 
-// UnlistedVaryLister is implemented by filters that accept a header which can
-// change the element's result and which a caller should not learn to send, so
-// that Keys leaves it out. The Vary header names such a header as well.
+// UnlistedVaryLister is implemented by filters whose element's result can
+// change with a header that Keys leaves out. The Vary header names such a
+// header as well.
 // See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/advertize-accepted-evidence.md#vary-header
 type UnlistedVaryLister interface {
 	// UnlistedVaryKeys returns the header Evidence keys, in lowercase, that the

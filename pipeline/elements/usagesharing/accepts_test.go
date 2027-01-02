@@ -114,8 +114,8 @@ func TestUsageSharingSharesTheWebRequest(t *testing.T) {
 }
 
 // The headers that hold credentials are never shared, and the Referer header is
-// shared up to its first "?", from the Evidence and from the web request,
-// whether or not all Evidence is shared.
+// shared up to its first "?" or "#", from the Evidence and from the web
+// request, whether or not all Evidence is shared.
 func TestUsageSharingLeavesOutCredentialsAndTheReferersQuery(t *testing.T) {
 	const page = "https://example.com/a"
 	for _, all := range []bool{false, true} {

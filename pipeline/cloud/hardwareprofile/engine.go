@@ -146,6 +146,13 @@ func holds(el core.FlowElement, e *Engine) bool {
 	return false
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process reads the hardware section of the cloud response into Data, with a
 // DeviceData for each profile. Where the cloud request failed, the failure
 // is already the Cloud Request Engine's error, so Process adds no Data and
@@ -160,7 +167,8 @@ func (e *Engine) Process(fd core.FlowData) error {
 		return err
 	}
 	data := &Data{BaseAspectData: engines.NewBaseAspectData()}
-	data.Set(ProfilesProperty, profilesValue(aspect, itemNames(e.Properties())))
+	properties, _ := core.PropertiesIn(e, fd.Pipeline())
+	data.Set(ProfilesProperty, profilesValue(aspect, itemNames(properties)))
 	fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return data })
 	return nil
 }

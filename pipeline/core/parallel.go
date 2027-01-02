@@ -61,13 +61,13 @@ func NewParallelElements(logger *slog.Logger, children ...FlowElement) *Parallel
 // Properties returns the children's Property metadata as it is now, so a
 // child whose Properties arrive later is seen once they have.
 func (pe *ParallelElements) Properties() []PropertyMetadata {
-	props, _ := gatherProperties(pe.children)
+	props, _ := gatherProperties(pe.children, nil)
 	return props
 }
 
 // PropertiesLoaded reports whether every child has loaded its Properties.
 func (pe *ParallelElements) PropertiesLoaded() bool {
-	_, loaded := gatherProperties(pe.children)
+	_, loaded := gatherProperties(pe.children, nil)
 	return loaded
 }
 
@@ -86,6 +86,13 @@ func (pe *ParallelElements) Children() []FlowElement {
 func (pe *ParallelElements) ErrorLogText(text string, data FlowData) string {
 	return errorLogText(pe.children, text, data)
 }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (pe *ParallelElements) PackageName() string { return ModulePath(pe) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (pe *ParallelElements) PackageVersion() string { return ModuleVersion(pe) }
 
 // Process runs all child elements concurrently and waits for them to complete.
 // The errors children return, and their panics, are added to the Flow Data

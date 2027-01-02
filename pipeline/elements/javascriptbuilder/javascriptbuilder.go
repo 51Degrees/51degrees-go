@@ -265,6 +265,13 @@ func (d *Data) JavaScript() string {
 	return ""
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process renders the client-side JavaScript from the JSON Builder output.
 func (e *Element) Process(fd core.FlowData) error {
 	jsonStr := e.jsonObject(fd)

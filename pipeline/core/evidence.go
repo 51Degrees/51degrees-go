@@ -139,13 +139,13 @@ var neverPassedOn = map[string]bool{
 // See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
 func IsNeverPassedOn(key string) bool { return neverPassedOn[strings.ToLower(key)] }
 
-// credentialHeaders lists the Evidence keys that hold the credentials of the
-// request.
-var credentialHeaders = []string{PrefixHeader + ".authorization",
-	PrefixHeader + ".proxy-authorization"}
+// credentialNames lists the names of the Evidence that holds the credentials
+// of the request.
+var credentialNames = []string{"authorization", "proxy-authorization"}
 
-// refererHeader is the Evidence key of the address of the page before.
-const refererHeader = PrefixHeader + ".referer"
+// refererName is the name of the Evidence that holds the address of the page
+// before.
+const refererName = "referer"
 
 // isKeyOrEndsWith reports whether key is name, as the whole key or after a
 // ".", without regard to case.
@@ -157,18 +157,20 @@ func isKeyOrEndsWith(key, name string) bool {
 
 // PassedOnValue gives what the Cloud Request Engine and the Usage Sharing
 // Element pass on of value, the value of the Evidence key, and false where
-// they leave it out. The Authorization and Proxy-Authorization headers are
-// left out. The Referer header is passed on up to its first "?", because the
-// rest is the query string of another page. Every other value is unchanged.
+// they leave it out. The values of authorization and proxy-authorization are
+// left out. A referer is passed on without its query string and fragment.
+// Every other value is unchanged.
 // See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared
 func PassedOnValue(key, value string) (string, bool) {
-	for _, name := range credentialHeaders {
+	for _, name := range credentialNames {
 		if isKeyOrEndsWith(key, name) {
 			return "", false
 		}
 	}
-	if isKeyOrEndsWith(key, refererHeader) {
-		value, _, _ = strings.Cut(value, "?")
+	if isKeyOrEndsWith(key, refererName) {
+		if i := strings.IndexAny(value, "?#"); i >= 0 {
+			value = value[:i]
+		}
 	}
 	return value, true
 }

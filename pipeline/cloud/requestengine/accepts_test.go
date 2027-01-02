@@ -24,14 +24,55 @@ package requestengine
 
 import (
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 )
 
-// The Cloud Request Engine accepts the keys the cloud service's evidencekeys
-// list names, compared without regard to case, and the sealed Human Confidence
-// result with its page id. So a header that changes no result, such as
+// The engine publishes the keys it accepts, and the discovery state keeps every
+// key the cloud service lists.
+func TestPublishesTheKeysItAccepts(t *testing.T) {
+	cs := &cloudServer{jsonBody: `{}`, evidenceKeys: `["header.user-agent",` +
+		`"header.cookie","cookie.session","cookie.51d_profile","query.tac"]`}
+	srv := httptest.NewServer(cs.handler())
+	defer srv.Close()
+	e := buildEngine(t, srv)
+	want := []string{"cookie.51d_profile", "header.user-agent", "query.tac"}
+	if got := (acceptedEvidence{e}).Keys(); !slices.Equal(got, want) {
+		t.Errorf("the engine publishes %v, want %v", got, want)
+	}
+	for _, key := range want {
+		if !e.EvidenceKeyFilter().Include(key) {
+			t.Errorf("the engine doesn't accept %s", key)
+		}
+	}
+	if got := e.discoveryState().EvidenceKeys; len(got) != 5 {
+		t.Errorf("the discovery state has the keys %v, want all five", got)
+	}
+}
+
+// The Vary header names Cookie where the cloud service lists the header or a
+// cookie.
+func TestTheVaryKeysHaveCookieWhereTheCloudListsIt(t *testing.T) {
+	for list, want := range map[string][]string{
+		`["header.user-agent"]`:                         nil,
+		`["header.user-agent","header.cookie"]`:         {"header.cookie"},
+		`["header.user-agent","cookie.51d_profileids"]`: {"header.cookie"},
+	} {
+		cs := &cloudServer{evidenceKeys: list}
+		srv := httptest.NewServer(cs.handler())
+		defer srv.Close()
+		filter := buildEngine(t, srv).EvidenceKeyFilter()
+		if got := filter.(core.UnlistedVaryLister).UnlistedVaryKeys(); !slices.Equal(got, want) {
+			t.Errorf("with %s the keys are %v, want %v", list, got, want)
+		}
+	}
+}
+
+// The Cloud Request Engine accepts the keys of the cloud service's evidencekeys
+// list that it sends, compared without regard to case, and the sealed Human
+// Confidence result with its page id. So a header that changes no result, such as
 // If-None-Match, stays out of the Pipeline's cache keys and the ETag.
 func TestAcceptsOnlyTheCloudsEvidenceKeys(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}

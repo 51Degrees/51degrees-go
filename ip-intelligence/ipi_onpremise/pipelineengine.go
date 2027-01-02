@@ -85,12 +85,24 @@ func newPipelineEngine(engine *Engine, logger *slog.Logger) *PipelineEngine {
 		nil,
 	)
 	p.SetProperties(p.propertyMetadata())
+	// The interface has this module build with each version of the Pipeline
+	// module.
+	if base, ok := any(p.BaseAspectEngine).(interface{ RefuseCache() }); ok {
+		base.RefuseCache()
+	}
 	return p
 }
 
 // Engine gives the engine the Pipeline engine runs, for the metadata and the
 // data file updates it offers.
 func (p *PipelineEngine) Engine() *Engine { return p.engine }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (p *PipelineEngine) PackageName() string { return core.ModulePath(p) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (p *PipelineEngine) PackageVersion() string { return core.ModuleVersion(p) }
 
 // Process passes the values of the evidence keys the data file lists to the
 // native code, which chooses the IP address from them, and adds the results

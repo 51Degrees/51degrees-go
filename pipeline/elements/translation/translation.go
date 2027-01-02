@@ -149,6 +149,13 @@ func GetAs[T any](d *Data, name string) (T, error) {
 	return v, nil
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process translates the configured Properties for the request's target
 // language. Every destination is written, even when the source element or
 // the source Property is absent.

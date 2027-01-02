@@ -23,13 +23,16 @@
 package onpremise
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/51Degrees/51degrees-go/device-detection/v4/dd"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
@@ -55,6 +58,14 @@ type PipelineEngine struct {
 	*engines.BaseOnPremiseAspectEngine
 	engine    *Engine
 	closeOnce sync.Once
+	listed    atomic.Pointer[listedProperties]
+}
+
+// listedProperties is Property metadata, and the engine's count of loads when
+// it was read.
+type listedProperties struct {
+	loads      uint64
+	properties []core.PropertyMetadata
 }
 
 // NewPipelineEngine creates the engine with the options New takes, ready to
@@ -73,19 +84,54 @@ func newPipelineEngine(engine *Engine, logger *slog.Logger) *PipelineEngine {
 	p := &PipelineEngine{engine: engine}
 	p.BaseOnPremiseAspectEngine = engines.NewBaseOnPremiseAspectEngine(
 		DataKey,
-		core.NewFuncFilter(p.accepts),
+		acceptedEvidence{core.NewFuncFilter(p.accepts), engine},
 		logger,
 		engine.GetDataFile(),
 		p.refreshFromFile,
 		nil,
 	)
-	p.SetProperties(p.propertyMetadata())
+	p.Properties()
+	// The interface has this module build with each version of the Pipeline
+	// module.
+	if base, ok := any(p.BaseAspectEngine).(interface{ RefuseCache() }); ok {
+		base.RefuseCache()
+	}
 	return p
+}
+
+// Properties gives the Property metadata of the data file in use, or what
+// SetProperties was given. Once the engine has stopped it gives the metadata
+// it last gave.
+func (p *PipelineEngine) Properties() []core.PropertyMetadata {
+	if set := p.BaseOnPremiseAspectEngine.Properties(); set != nil {
+		return set
+	}
+	listed := p.listed.Load()
+	// The count is read before the metadata.
+	loads := p.engine.loads.Load()
+	if listed != nil && listed.loads == loads {
+		return listed.properties
+	}
+	if properties := p.propertyMetadata(); properties != nil {
+		p.listed.Store(&listedProperties{loads, properties})
+		return properties
+	}
+	if listed != nil {
+		return listed.properties
+	}
+	return nil
 }
 
 // Engine gives the engine the Pipeline engine runs, for the metadata and the
 // data file updates it offers.
 func (p *PipelineEngine) Engine() *Engine { return p.engine }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (p *PipelineEngine) PackageName() string { return core.ModulePath(p) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (p *PipelineEngine) PackageVersion() string { return core.ModuleVersion(p) }
 
 // Process detects the device from the evidence in the Flow Data that the
 // engine accepts, and adds the results as DeviceData, which reads no value
@@ -187,10 +233,41 @@ func (p *PipelineEngine) accepts(key string) bool {
 	return false
 }
 
-// evidence gives the evidence in the Flow Data that the engine accepts.
+// acceptedEvidence is the engine's evidence filter. It asks the data file in
+// use about each key.
+type acceptedEvidence struct {
+	core.EvidenceKeyFilter
+	engine *Engine
+}
+
+// UnlistedVaryKeys implements core.UnlistedVaryLister.
+func (f acceptedEvidence) UnlistedVaryKeys() []string {
+	var keys []string
+	for _, k := range f.engine.GetHttpHeaderKeys() {
+		if k.Prefix == dd.HttpHeaderString {
+			name := strings.TrimPrefix(strings.ToLower(k.Key), upperPrefix)
+			keys = append(keys, core.PrefixHeader+"."+name)
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// compareEvidenceKeys orders keys by prefix, with the highest precedence last,
+// then by name.
+func compareEvidenceKeys(a, b string) int {
+	prefixA, _ := core.SplitEvidenceKey(a)
+	prefixB, _ := core.SplitEvidenceKey(b)
+	return cmp.Or(core.ComparePrefixes(prefixB, prefixA), cmp.Compare(a, b))
+}
+
+// evidence gives the evidence in the Flow Data that the engine accepts, in
+// the order of compareEvidenceKeys.
 func (p *PipelineEngine) evidence(fd core.FlowData) []Evidence {
 	var list []Evidence
-	for _, key := range fd.Evidence().Keys() {
+	keys := fd.Evidence().Keys()
+	slices.SortFunc(keys, compareEvidenceKeys)
+	for _, key := range keys {
 		if !p.accepts(key) {
 			continue
 		}
@@ -209,9 +286,9 @@ func (p *PipelineEngine) evidence(fd core.FlowData) []Evidence {
 	return list
 }
 
-// propertyMetadata gives the metadata of each Property the data file defines,
-// then of each match metric Property, naming this engine as the element that
-// populates it.
+// propertyMetadata gives the metadata of each Property Engine.Properties
+// gives, which ends with the match metric Properties, naming this engine as
+// the element that populates it.
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/device-detection-specification/pipeline-elements/device-detection-on-premise.md?plain=1#L448-L475
 func (p *PipelineEngine) propertyMetadata() []core.PropertyMetadata {
 	properties, err := p.engine.Properties()
@@ -220,8 +297,7 @@ func (p *PipelineEngine) propertyMetadata() []core.PropertyMetadata {
 	}
 	text, list := reflect.TypeOf(""), reflect.TypeOf([]string(nil))
 	script := reflect.TypeOf(core.JavaScript(""))
-	out := make([]core.PropertyMetadata, 0,
-		len(properties)+len(metricProperties))
+	out := make([]core.PropertyMetadata, 0, len(properties))
 	for _, property := range properties {
 		valueType := text
 		switch {
@@ -240,21 +316,6 @@ func (p *PipelineEngine) propertyMetadata() []core.PropertyMetadata {
 			Available:             property.Available,
 			DataTiersWherePresent: property.DataTiers,
 			Description:           property.Description,
-		})
-	}
-	for _, metric := range metricProperties {
-		valueType := text
-		if metric.list {
-			valueType = list
-		}
-		out = append(out, core.PropertyMetadata{
-			Name:                  metric.name,
-			Element:               p,
-			Category:              matchMetricCategory,
-			Type:                  valueType,
-			Available:             true,
-			DataTiersWherePresent: matchMetricTiers,
-			Description:           metric.description,
 		})
 	}
 	return out

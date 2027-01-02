@@ -73,6 +73,13 @@ func (d *Data) ResponseHeaders() map[string]string {
 	return nil
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process scans the Property metadata of all Pipeline elements for Properties
 // named with the SetHeader convention, reads their values, and assembles the
 // response-header dictionary. Property metadata names (which retain their case)

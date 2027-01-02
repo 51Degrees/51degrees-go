@@ -284,7 +284,7 @@ func (b *Builder) Build() *Element {
 	e := &Element{
 		BaseElement: core.NewBaseElement(DataKey, nil, b.logger),
 		cfg:         cfg,
-		httpClient:  client,
+		httpClient:  sendingClient(client),
 		queue:       make(chan *record, queueSize),
 		stop:        make(chan struct{}),
 		tracker:     tr,

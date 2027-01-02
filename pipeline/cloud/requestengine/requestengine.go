@@ -355,6 +355,13 @@ func (e *CloudRequestEngine) PublicProperties() (map[string]ProductMeta, error) 
 	return cloneProducts(*e.products.Load()), nil
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *CloudRequestEngine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *CloudRequestEngine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process builds the cloud request from the Evidence, starts it, and adds
 // Element Data whose json-response is a lazy property whose task is that
 // request, returning without waiting for the response. The task holds only
@@ -774,8 +781,9 @@ var engineFields = map[string]bool{
 	"resource": true, "license": true, "licence": true, "values": true}
 
 // neverSent lists the keys the request leaves out, matched as the whole key
-// or after a ".".
-var neverSent = []string{"header.cookie", "request-query", "request-path"}
+// or after a ".". The page id is only for the engine.
+var neverSent = []string{"header.cookie", "request-query", "request-path",
+	pageField}
 
 // sentIfAccepted lists the keys the request leaves out unless a Flow Element
 // in the Pipeline accepts that exact key, matched in the same way. The cloud
@@ -816,27 +824,41 @@ func isAccepted(fd core.FlowData, key string) bool {
 	return filter != nil && filter.Include(key)
 }
 
-// isSent reports whether the request carries the Evidence key of fd, by the
-// rules the specification gives for the request, compared without regard to
-// case. They leave out the web request, the neverSent keys, the keys
-// core.IsNeverPassedOn gives, the requestMethodHeader, the
-// sentIfAccepted keys no Flow Element accepts, the cookies whose names don't
-// start 51D_, and the parameters whose names don't start 51D_ and that no
-// Flow Element accepts. core.PassedOnValue has the rules for the values.
-// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
-func isSent(fd core.FlowData, key string) bool {
+// isAlwaysLeftOut reports whether the request leaves the Evidence key out
+// whichever Flow Element accepts it, by the rules the specification gives,
+// compared without regard to case.
+// See https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func isAlwaysLeftOut(key string) bool {
 	lower := strings.ToLower(key)
 	if lower == core.EvidenceHTTPRequest || lower == requestMethodHeader ||
-		isNamed(lower, neverSent) || core.IsNeverPassedOn(lower) {
+		isNamed(lower, neverSent) || core.IsNeverPassedOn(lower) ||
+		isOtherResult(lower) {
+		return true
+	}
+	if _, ok := core.PassedOnValue(lower, ""); !ok {
+		return true
+	}
+	prefix, field := core.SplitEvidenceKey(lower)
+	return engineFields[field] ||
+		prefix == core.PrefixCookie && !strings.HasPrefix(field, prefix51D)
+}
+
+// isSent reports whether the request carries the Evidence key of fd, by the
+// rules the specification gives for the request, compared without regard to
+// case. They leave out the keys isAlwaysLeftOut gives, the sentIfAccepted keys
+// no Flow Element accepts, and the parameters whose names don't start 51D_ and
+// that no Flow Element accepts. core.PassedOnValue has the rules for the
+// values.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+func isSent(fd core.FlowData, key string) bool {
+	if isAlwaysLeftOut(key) {
 		return false
 	}
+	lower := strings.ToLower(key)
 	if isNamed(lower, sentIfAccepted) && !isAccepted(fd, key) {
 		return false
 	}
-	switch prefix, field := core.SplitEvidenceKey(lower); prefix {
-	case core.PrefixCookie:
-		return strings.HasPrefix(field, prefix51D)
-	case core.PrefixQuery:
+	if prefix, field := core.SplitEvidenceKey(lower); prefix == core.PrefixQuery {
 		return strings.HasPrefix(field, prefix51D) || isAccepted(fd, key)
 	}
 	return true
@@ -895,10 +917,10 @@ func (e *CloudRequestEngine) isUnlistedConnectionKey(key string) bool {
 }
 
 // resolveEvidence returns the values of all, the Evidence of fd, that isSent
-// lets through, each with its prefix removed, leaving out any that strips to
-// a field the engine writes itself, the connectionKeys the cloud service does
-// not list, and what core.PassedOnValue leaves out. Other Evidence is sent whether or not it is listed, as what
-// the service uses changes and that Evidence helps it improve.
+// lets through, each with its prefix removed and as core.PassedOnValue gives
+// it, leaving out the connectionKeys the cloud service does not list. Other
+// Evidence is sent whether or not it is listed, as what the service uses
+// changes and that Evidence helps it improve.
 // Conflicts between prefixes are resolved using
 // the defined precedence, so a key with no prefix ranks as a key whose
 // prefix is the whole key, giving query the precedence of query Evidence
@@ -917,13 +939,7 @@ func (e *CloudRequestEngine) resolveEvidence(fd core.FlowData, all map[string]an
 		if prefix == "" {
 			prefix = key
 		}
-		if engineFields[strings.ToLower(field)] {
-			continue
-		}
-		val, ok := core.PassedOnValue(key, valueToString(raw))
-		if !ok {
-			continue
-		}
+		val, _ := core.PassedOnValue(key, valueToString(raw))
 		if cur, ok := best[field]; ok {
 			if core.ComparePrefixes(prefix, cur.prefix) < 0 {
 				best[field] = choice{prefix, val}
@@ -954,7 +970,7 @@ const maxLoggedContentBytes = 512
 // whose message joins them, wrapping a CloudRequestErrors that holds one
 // error for each.
 // The License Key is masked in each message, as the cloud service may write
-// it in its answer.
+// it in its answer. The message for a 429 ends with what retryAfter gives.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
 func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets hiding.Values) error {
 	url = hide(url, secrets)
@@ -971,10 +987,16 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 		for i, msg := range msgs {
 			msgs[i] = hide(msg, secrets)
 		}
-		return NewCloudResponseErrors(msgs, status, headers)
+		err := NewCloudResponseErrors(msgs, status, headers)
+		var cre *CloudRequestError
+		if errors.As(err, &cre) {
+			cre.Message += retryAfter(status, headers, secrets)
+		}
+		return err
 	}
 	if len(raw) == 0 {
-		return NewCloudResponseError(fmt.Sprintf("No data in response from cloud service at '%s'", url), status, headers)
+		return NewCloudResponseError(fmt.Sprintf("No data in response from cloud service at '%s'", url)+
+			retryAfter(status, headers, secrets), status, headers)
 	}
 	if status != http.StatusOK {
 		// The content is masked before it is cut, so a License Key across
@@ -982,9 +1004,22 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 		content := truncate(hide(string(raw), secrets), maxLoggedContentBytes)
 		return NewCloudResponseError(
 			fmt.Sprintf("Cloud service at '%s' returned status code '%d' with content %s",
-				url, status, content), status, headers)
+				url, status, content)+retryAfter(status, headers, secrets), status, headers)
 	}
 	return nil
+}
+
+// retryAfter gives the Retry-After header of a 429 as the end of its message,
+// so the reader knows when to ask again, with secrets hidden. It gives nothing
+// for any other status, or where the answer has no such header.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/exception-handling.md#cloud-request-exception
+func retryAfter(status int, headers http.Header, secrets hiding.Values) string {
+	value := headers.Get("Retry-After")
+	if status != http.StatusTooManyRequests || value == "" {
+		return ""
+	}
+	return " (Retry-After: " +
+		truncate(hide(value, secrets), maxLoggedContentBytes) + ")"
 }
 
 // logWarnings logs each entry of an answer's warnings array as a warning. It
@@ -1150,11 +1185,11 @@ func cloneProperties(properties []PropertyMeta) []PropertyMeta {
 }
 
 // acceptedEvidence is the engine's Evidence key filter, holding the keys from
-// the evidencekeys endpoint, and the sealed Human Confidence result with its
-// page id, which the engine reads itself. It accepts only those two until the
-// endpoint's keys are known. It reads the keys on each call, so a Pipeline
-// that keeps the filter sees them as soon as a retry after a transient failure
-// fetches them.
+// the evidencekeys endpoint that isAlwaysLeftOut doesn't give, and the sealed
+// Human Confidence result with its page id, which the engine reads itself. It
+// accepts only those two until the endpoint's keys are known. It reads the keys
+// on each call, so a Pipeline that keeps the filter sees them as soon as a
+// retry after a transient failure fetches them.
 type acceptedEvidence struct {
 	e *CloudRequestEngine
 }
@@ -1169,16 +1204,33 @@ func (f acceptedEvidence) Include(key string) bool {
 		return true
 	}
 	if keys := f.e.evidenceKeys.Load(); keys != nil {
-		return keys.Include(key)
+		return keys.Include(key) && !isAlwaysLeftOut(key)
 	}
 	return false
 }
 
-// Keys returns the Evidence keys the cloud service accepts, in sorted order,
-// or none until they are known.
+// Keys returns the Evidence keys the cloud service lists that the engine
+// accepts, in sorted order, or none until they are known.
 func (f acceptedEvidence) Keys() []string {
 	if keys := f.e.evidenceKeys.Load(); keys != nil {
-		return keys.Keys()
+		return slices.DeleteFunc(keys.Keys(), func(key string) bool {
+			return !f.Include(key)
+		})
+	}
+	return nil
+}
+
+// UnlistedVaryKeys implements core.UnlistedVaryLister.
+// See https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/features/advertize-accepted-evidence.md#vary-header
+func (f acceptedEvidence) UnlistedVaryKeys() []string {
+	const cookies = core.PrefixHeader + ".cookie"
+	if keys := f.e.evidenceKeys.Load(); keys != nil && keys.Include(cookies) {
+		return []string{cookies}
+	}
+	for _, key := range f.Keys() {
+		if prefix, _ := core.SplitEvidenceKey(key); prefix == core.PrefixCookie {
+			return []string{cookies}
+		}
 	}
 	return nil
 }

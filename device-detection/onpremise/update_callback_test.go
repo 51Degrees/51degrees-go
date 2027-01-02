@@ -91,8 +91,8 @@ func (l *reportLog) check(t *testing.T, dataFile string) {
 }
 
 // withPastNextUpdate returns the data file with the date it expects its next
-// update moved to the marked year, because the first pull waits for that
-// date, which a recently published file has not reached.
+// update moved to a past year, because the first pull waits for that date,
+// which a recently published file has not reached.
 func withPastNextUpdate(t *testing.T, good []byte) []byte {
 	t.Helper()
 	e := newReloadTestEngine(t, WithDataFile(writeDataFile(t, good)), WithAutoUpdate(false), WithFileWatch(false))
@@ -110,7 +110,7 @@ func withPastNextUpdate(t *testing.T, good []byte) []byte {
 		t.Fatalf("next update date %v not found in the header", next)
 	}
 	moved := append([]byte{}, good...)
-	binary.LittleEndian.PutUint16(moved[i:], reloadTestMarkedYear)
+	binary.LittleEndian.PutUint16(moved[i:], reloadTestPastYear)
 	return moved
 }
 

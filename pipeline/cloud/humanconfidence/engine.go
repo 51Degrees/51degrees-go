@@ -166,6 +166,13 @@ func (e *Engine) ErrorLogText(text string, fd core.FlowData) string {
 	return requestengine.SealedErrorLogText(text, fd)
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process gives the two Properties. On a request that carries a sealed
 // result it gives what requestengine.SealedHumanConfidence gives: the
 // redeemed Value and its source, or Medium and no source with the reason,

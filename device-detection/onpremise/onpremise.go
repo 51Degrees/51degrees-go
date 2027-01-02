@@ -90,9 +90,8 @@ type Engine struct {
 	checks    context.Context
 	endChecks context.CancelFunc
 
-	// kinds holds, by lower case name, how ProcessData gives each Property
-	// that is not text, once ProcessData has read them.
-	kinds atomic.Pointer[map[string]propertyKind]
+	// loads counts the times a data file was loaded.
+	loads atomic.Uint64
 
 	// useMu is held for reading by each call that reads the manager, and for
 	// writing by Stop while it frees the manager, so Stop waits for those
@@ -573,7 +572,7 @@ func withProduct(dataFileUrl, product string) (string, error) {
 	}
 	urlParsed, err := url.Parse(dataFileUrl)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse data file url: %w", err)
+		return "", fmt.Errorf("failed to parse data file url: %w", updateURLError(err, dataFileUrl))
 	}
 	if namesProduct(urlParsed.RawQuery) {
 		return dataFileUrl, nil
@@ -626,6 +625,7 @@ func (e *Engine) reloadManager(filePath string) (err error) {
 		if !loaded {
 			return
 		}
+		e.loads.Add(1)
 		year, month, day := e.getPublishedDate().Date()
 		e.logger.Printf("data file loaded from " + filePath + " published on: " + fmt.Sprintf("%d-%d-%d", year, month, day))
 	}()
@@ -786,7 +786,7 @@ func (e *Engine) appendLicenceKey() error {
 func withLicenseKey(dataFileUrl, licenseKey string) (string, error) {
 	urlParsed, err := url.Parse(dataFileUrl)
 	if err != nil {
-		return "", err
+		return "", updateURLError(err, dataFileUrl)
 	}
 	query := urlParsed.Query()
 	query.Set("LicenseKeys", licenseKey)
