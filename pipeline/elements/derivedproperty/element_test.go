@@ -191,6 +191,49 @@ var humanValues = map[string]map[string]any{
 var humanDevice = []string{"IsCrawler", "HasWebDriver", "IsHeadless", "IsVisible", "BrowserReleaseYear",
 	"BrowserReleaseAge", "BrowserPreviewYear", "BrowserPreviewAge"}
 
+// perPipelineSource is a stubSource whose Property metadata in second is that
+// of inSecond, as one Cloud Aspect Engine in two Pipelines has.
+type perPipelineSource struct {
+	*stubSource
+	first    core.Pipeline
+	inSecond *stubSource
+}
+
+func (s *perPipelineSource) OnPipelineAdded(p core.Pipeline) error {
+	if s.first == nil {
+		s.first = p
+	}
+	return s.stubSource.OnPipelineAdded(p)
+}
+
+func (s *perPipelineSource) PropertiesIn(p core.Pipeline,
+	_ []core.PropertyMetadata) ([]core.PropertyMetadata, bool, bool) {
+	return s.inSecond.Properties(), true, p != s.first
+}
+
+// The Pipeline check reads the Properties that each element has in the
+// Pipeline being built, and those the element's own Properties gives.
+func TestPipelineCheckReadsThePropertiesInThePipeline(t *testing.T) {
+	all := newStubSource("device", humanDevice, nil)
+	fewer := newStubSource("device", humanDevice[:1], nil)
+	ip := []string{"HumanProbability", "ConnectionType"}
+	for name, source := range map[string]*perPipelineSource{
+		"listed in the second Pipeline only": {stubSource: fewer, inSecond: all},
+		"listed by Properties only":          {stubSource: all, inSecond: fewer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := core.NewPipelineBuilder().AddFlowElement(source).Build(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := core.NewPipelineBuilder().AddFlowElement(source).
+				AddFlowElement(newStubSource("ip", ip, nil)).
+				AddFlowElement(humanConfidence(t)).Build(); err != nil {
+				t.Errorf("the second Pipeline is not built: %v", err)
+			}
+		})
+	}
+}
+
 // The Pipeline check names a source property no element supplies, a key no
 // element has, and a derived property two elements produce.
 func TestPipelineCheck(t *testing.T) {

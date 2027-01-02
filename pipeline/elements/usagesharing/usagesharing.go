@@ -110,11 +110,8 @@ type Element struct {
 	rng      *rand.Rand
 	startOne sync.Once
 
-	staticMu  sync.Mutex
-	staticSet bool
-	flowNames []string
-	// packages are the 51Degrees modules in use, read once when the element
-	// is built, as they do not change while the program runs.
+	// packages are the 51Degrees modules built into the program, read once
+	// when the element is built, as they do not change while it runs.
 	packages []packageVersion
 
 	closeOnce sync.Once
@@ -151,6 +148,9 @@ type Element struct {
 const invariantInterval = time.Hour
 
 type record struct {
+	// pipeline is the Pipeline the record comes from, whose Flow Elements the
+	// invariant values name.
+	pipeline  core.Pipeline
 	sessionID string
 	sequence  int
 	dateSent  time.Time
@@ -201,6 +201,7 @@ func (e *Element) Process(fd core.FlowData) error {
 	}
 
 	rec := &record{
+		pipeline: fd.Pipeline(),
 		dateSent: time.Now().UTC(),
 		evidence: ev,
 		clientIP: foundClientIP(fd),
@@ -387,25 +388,13 @@ func (e *Element) add(rec *record) bool {
 	}
 }
 
-// OnPipelineAdded records the fully-qualified Flow Element names used in the
-// invariant values, which a record carries only when invariantsDue says so.
+// OnPipelineAdded refuses the Pipeline when the element's configuration is not
+// valid.
 func (e *Element) OnPipelineAdded(p core.Pipeline) error {
 	if e.cfg.err != nil {
 		return e.cfg.err
 	}
-	if err := e.BaseElement.OnPipelineAdded(p); err != nil {
-		return err
-	}
-	e.staticMu.Lock()
-	defer e.staticMu.Unlock()
-	if e.staticSet {
-		return nil
-	}
-	for _, el := range p.FlowElements() {
-		e.flowNames = append(e.flowNames, typeName(el))
-	}
-	e.staticSet = true
-	return nil
+	return e.BaseElement.OnPipelineAdded(p)
 }
 
 // --- background consumer -------------------------------------------------
@@ -589,13 +578,44 @@ func (e *Element) send(batch []*record) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if status := postStatus(resp); status != http.StatusOK {
 		content, _ := io.ReadAll(io.LimitReader(resp.Body, maxLoggedResponseBytes))
 		e.Logger().Warn("usage sharing: the service refused the message",
-			"status", resp.StatusCode, "content", string(content))
+			"status", status, "content", string(content))
 		return false
 	}
 	return true
+}
+
+// maxRedirects is the most redirects of one send.
+const maxRedirects = 10
+
+// sendingClient gives the HTTP client that makes the sends.
+func sendingClient(client *http.Client) *http.Client {
+	sending := *client
+	sending.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return http.ErrUseLastResponse
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
+	}
+	return &sending
+}
+
+// postStatus gives the status code that answers the POST of a send.
+func postStatus(resp *http.Response) int {
+	status := resp.StatusCode
+	for req := resp.Request; req != nil && req.Method != http.MethodPost &&
+		req.Response != nil; req = req.Response.Request {
+		status = req.Response.StatusCode
+	}
+	return status
 }
 
 // maxLoggedResponseBytes limits how much of a refused message's response is
@@ -637,25 +657,13 @@ func (e *Element) Close() error {
 // --- XML construction ----------------------------------------------------
 
 func (e *Element) buildXML(batch []*record) ([]byte, error) {
-	// Snapshot the flow names once under the lock: they are written during
-	// pipeline setup and this runs on the background flush goroutine.
-	flowNames := e.flowNamesSnapshot()
 	var b strings.Builder
 	b.WriteString("<Devices>")
 	for _, rec := range batch {
-		e.writeDevice(&b, rec, flowNames, e.invariantsDue())
+		e.writeDevice(&b, rec, e.invariantsDue())
 	}
 	b.WriteString("</Devices>")
 	return []byte(b.String()), nil
-}
-
-// flowNamesSnapshot returns a copy of the flow names read under staticMu.
-func (e *Element) flowNamesSnapshot() []string {
-	e.staticMu.Lock()
-	defer e.staticMu.Unlock()
-	out := make([]string, len(e.flowNames))
-	copy(out, e.flowNames)
-	return out
 }
 
 // invariantsDue reports whether the next record is to carry the invariant
@@ -676,9 +684,9 @@ func (e *Element) invariantsDue() bool {
 
 // writeDevice writes one record. Every record starts with the process
 // identifier, and only a record for which invariants is true carries the
-// invariant values.
-func (e *Element) writeDevice(b *strings.Builder, rec *record, flowNames []string,
-	invariants bool) {
+// invariant values. They name the Flow Elements of the Pipeline the record comes
+// from, and the packages it uses.
+func (e *Element) writeDevice(b *strings.Builder, rec *record, invariants bool) {
 	b.WriteString("<Device>")
 	// Field order and always-present fields are fixed so the payload validates
 	// against the server-side schema.
@@ -690,10 +698,14 @@ func (e *Element) writeDevice(b *strings.Builder, rec *record, flowNames []strin
 	if invariants {
 		writeElement(b, "Version", coreVersion())
 		writeElement(b, "Product", productName)
-		for _, name := range flowNames {
-			writeElement(b, "FlowElement", name)
+		var elements []core.FlowElement
+		if rec.pipeline != nil {
+			elements = rec.pipeline.FlowElements()
 		}
-		for _, p := range e.packages {
+		for _, el := range elements {
+			writeElement(b, "FlowElement", typeName(el))
+		}
+		for _, p := range packagesUsed(e.packages, elementPackages(elements)) {
 			writePackage(b, p)
 		}
 		writeElement(b, "Language", "Go")

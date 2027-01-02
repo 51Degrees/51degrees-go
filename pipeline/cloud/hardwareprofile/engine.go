@@ -167,7 +167,8 @@ func (e *Engine) Process(fd core.FlowData) error {
 		return err
 	}
 	data := &Data{BaseAspectData: engines.NewBaseAspectData()}
-	data.Set(ProfilesProperty, profilesValue(aspect, itemNames(e.Properties())))
+	properties, _ := core.PropertiesIn(e, fd.Pipeline())
+	data.Set(ProfilesProperty, profilesValue(aspect, itemNames(properties)))
 	fd.GetOrAdd(DataKey, func(core.FlowData) core.ElementData { return data })
 	return nil
 }
