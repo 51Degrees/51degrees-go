@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -276,6 +277,14 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 	e.BaseAspectEngine = engines.NewBaseAspectEngine(DataKey,
 		acceptedEvidence{e}, b.logger)
 	e.SetDataSourceTier("cloud")
+	e.SetProperties([]core.PropertyMetadata{{
+		Name:                  JSONResponseProperty,
+		Element:               e,
+		Type:                  reflect.TypeOf(""),
+		Available:             true,
+		DataTiersWherePresent: []string{e.DataSourceTier()},
+		Description:           "The raw JSON response body from the HTTP request.",
+	}})
 
 	if b.state != nil {
 		e.useState(b.state)

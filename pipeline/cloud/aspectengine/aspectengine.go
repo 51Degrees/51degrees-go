@@ -167,7 +167,7 @@ func productMetadata(products map[string]requestengine.ProductMeta,
 	product := products[aspectKey]
 	out := make([]core.PropertyMetadata, 0, len(product.Properties))
 	for _, p := range product.Properties {
-		out = append(out, propertyMetadata(p, element))
+		out = append(out, propertyMetadata(p, product.DataTier, element))
 	}
 	return out
 }
@@ -178,11 +178,12 @@ const javaScriptType = "JavaScript"
 
 // propertyMetadata returns the metadata of a cloud Property, naming element,
 // with what the cloud service gives for it, as the .NET Cloud Aspect Engine
-// does. Type is JavaScript for a Property the cloud service gives that type,
-// so the JSON Builder lists it as a script to run. It is nil, meaning unknown,
-// for any other, because the cloud service names its types in its own terms,
-// not as Go types.
-func propertyMetadata(p requestengine.PropertyMeta,
+// does. Its one data tier is tier, the tier of its product, and it has none
+// where tier is empty. Type is JavaScript for a Property the cloud service
+// gives that type, so the JSON Builder lists it as a script to run. It is nil,
+// meaning unknown, for any other, because the cloud service names its types in
+// its own terms, not as Go types.
+func propertyMetadata(p requestengine.PropertyMeta, tier string,
 	element core.FlowElement) core.PropertyMetadata {
 	pm := core.PropertyMetadata{
 		Name:               p.Name,
@@ -192,12 +193,15 @@ func propertyMetadata(p requestengine.PropertyMeta,
 		DelayExecution:     p.DelayExecution,
 		EvidenceProperties: p.EvidenceProperties,
 	}
+	if tier != "" {
+		pm.DataTiersWherePresent = []string{tier}
+	}
 	if strings.EqualFold(p.Type, javaScriptType) {
 		pm.Type = reflect.TypeOf(core.JavaScript(""))
 	}
 	for _, item := range p.ItemProperties {
 		pm.ItemProperties = append(pm.ItemProperties,
-			propertyMetadata(item, element))
+			propertyMetadata(item, tier, element))
 	}
 	return pm
 }

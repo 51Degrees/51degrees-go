@@ -963,7 +963,7 @@ const maxLoggedContentBytes = 512
 // whose message joins them, wrapping a CloudRequestErrors that holds one
 // error for each.
 // The License Key is masked in each message, as the cloud service may write
-// it in its answer.
+// it in its answer. The message for a 429 ends with what retryAfter gives.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests
 func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.Header, raw []byte, secrets hiding.Values) error {
 	url = hide(url, secrets)
@@ -980,10 +980,16 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 		for i, msg := range msgs {
 			msgs[i] = hide(msg, secrets)
 		}
-		return NewCloudResponseErrors(msgs, status, headers)
+		err := NewCloudResponseErrors(msgs, status, headers)
+		var cre *CloudRequestError
+		if errors.As(err, &cre) {
+			cre.Message += retryAfter(status, headers, secrets)
+		}
+		return err
 	}
 	if len(raw) == 0 {
-		return NewCloudResponseError(fmt.Sprintf("No data in response from cloud service at '%s'", url), status, headers)
+		return NewCloudResponseError(fmt.Sprintf("No data in response from cloud service at '%s'", url)+
+			retryAfter(status, headers, secrets), status, headers)
 	}
 	if status != http.StatusOK {
 		// The content is masked before it is cut, so a License Key across
@@ -991,9 +997,22 @@ func (e *CloudRequestEngine) checkResponse(url string, status int, headers http.
 		content := truncate(hide(string(raw), secrets), maxLoggedContentBytes)
 		return NewCloudResponseError(
 			fmt.Sprintf("Cloud service at '%s' returned status code '%d' with content %s",
-				url, status, content), status, headers)
+				url, status, content)+retryAfter(status, headers, secrets), status, headers)
 	}
 	return nil
+}
+
+// retryAfter gives the Retry-After header of a 429 as the end of its message,
+// so the reader knows when to ask again, with secrets hidden. It gives nothing
+// for any other status, or where the answer has no such header.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/exception-handling.md#cloud-request-exception
+func retryAfter(status int, headers http.Header, secrets hiding.Values) string {
+	value := headers.Get("Retry-After")
+	if status != http.StatusTooManyRequests || value == "" {
+		return ""
+	}
+	return " (Retry-After: " +
+		truncate(hide(value, secrets), maxLoggedContentBytes) + ")"
 }
 
 // logWarnings logs each entry of an answer's warnings array as a warning. It
