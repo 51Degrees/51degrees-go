@@ -87,6 +87,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/51Degrees/51degrees-go/ip-intelligence/v4/ipi_cloud"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
@@ -211,7 +212,11 @@ func run(resourceKey string, out io.Writer) error {
 	// The system chooses the port in use when listenPort gives 0.
 	port := listener.Addr().(*net.TCPAddr).Port
 	fmt.Fprintf(out, "Server listening on port: %d\n", port)
-	return http.Serve(listener, handler)
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return server.Serve(listener)
 }
 
 // buildPipeline builds the Pipeline from the options file, with resourceKey in
@@ -263,12 +268,10 @@ func servePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	model := struct {
-		Address                           string
 		Properties, Evidence, FindOutMore []entry
 		NeedsPaid                         bool
 		Configure, ContactUs              string
 	}{
-		Address:     address(fd),
 		Evidence:    evidenceUsed(fd),
 		FindOutMore: findOutMore,
 		Configure:   configureURL,
@@ -288,6 +291,7 @@ func servePage(w http.ResponseWriter, r *http.Request) {
 	country, _ := valueText(data, "country")
 	go logVisit(r.URL.Path, country)
 
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := pageTemplate.Execute(w, model); err != nil {
 		log.Printf("could not write the page: %v", err)
@@ -298,17 +302,6 @@ func servePage(w http.ResponseWriter, r *http.Request) {
 // database.
 func logVisit(path, country string) {
 	log.Printf("%q was visited with the country %q", path, country)
-}
-
-// address gives the IP address the results are for, being the one in the query
-// or else the one the request came from.
-func address(fd core.FlowData) string {
-	for _, key := range []string{"query.client-ip", "server.client-ip"} {
-		if value, ok := fd.Evidence().Get(key); ok && value != "" {
-			return fmt.Sprint(value)
-		}
-	}
-	return ""
 }
 
 // evidenceUsed gives the evidence in fd that the cloud service uses, in the

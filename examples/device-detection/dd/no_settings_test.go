@@ -151,6 +151,9 @@ func TestPipelineWebExampleServesItsScriptAndHeaders(t *testing.T) {
 	if got := header.Get("Accept-CH"); !strings.Contains(got, "Sec-CH-UA") {
 		t.Errorf("Accept-CH is %q, want one with Sec-CH-UA", got)
 	}
+	if got := header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control is %q, want no-store", got)
+	}
 	for _, want := range []string{"header.user-agent", "Chrome/120.0.0.0",
 		`src="/51Degrees.core.js"`} {
 		if !strings.Contains(page, want) {

@@ -155,6 +155,9 @@ func TestCloudWebExampleServesItsPage(t *testing.T) {
 	if got := header.Get("Accept-CH"); got != "Sec-CH-UA" {
 		t.Errorf("Accept-CH is %q, want Sec-CH-UA", got)
 	}
+	if got := header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control is %q, want no-store", got)
+	}
 	if strings.Contains(html.UnescapeString(page), contactUs) {
 		t.Error("the page links to contact us when no Property is missing")
 	}

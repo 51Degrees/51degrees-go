@@ -24,6 +24,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"html"
 	"io"
 	"net"
@@ -35,6 +36,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // webExample is the web application on the on-premise engine.
@@ -44,6 +46,9 @@ const webExample = "getting_started_web"
 var weightedCell = regexp.MustCompile(
 	`RegisteredCountry:</th> <td>[A-Z]{2} \([01]\.[0-9]{2}\)`)
 
+// registeredNameRow matches the row of the RegisteredName.
+var registeredNameRow = regexp.MustCompile(`RegisteredName:</th> <td>[^<]*`)
+
 // The web example starts on the free data file with no setting but a free
 // port. Its page shows the values for the address in the query, or else for
 // the address the proxy in front of the server gives, and what only the
@@ -51,6 +56,7 @@ var weightedCell = regexp.MustCompile(
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/ip-intelligence-specification/required-examples.md
 func TestGettingStartedWebFreeDataFile(t *testing.T) {
 	address := startWeb(t, webExample)
+	names := map[string]string{}
 	for _, c := range []struct {
 		name, url, want, key string
 	}{
@@ -59,10 +65,15 @@ func TestGettingStartedWebFreeDataFile(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			page := pageAt(t, c.url, "82.12.34.23")
+			name := registeredNameRow.FindString(page)
+			if other, ok := names[name]; ok {
+				t.Errorf("%s and %s both give %q", c.name, other, name)
+			}
+			names[name] = c.name
 			if !weightedCell.MatchString(page) {
 				t.Errorf("the page shows no RegisteredCountry with its weighting:\n%s", page)
 			}
-			for _, want := range []string{"Results for " + c.want, c.key,
+			for _, want := range []string{c.want, c.key,
 				"Town:</th> <td>needs the Enterprise data file"} {
 				if !strings.Contains(page, want) {
 					t.Errorf("the page lacks %q:\n%s", want, page)
@@ -83,14 +94,7 @@ func TestGettingStartedWebFreeDataFile(t *testing.T) {
 // running.
 func startWeb(t *testing.T, name string) string {
 	t.Helper()
-	program := filepath.Join(t.TempDir(), name)
-	if runtime.GOOS == "windows" {
-		program += ".exe"
-	}
-	build := exec.Command("go", "build", "-o", program, "./"+name)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("%s cannot be built: %v\n%s", name, err, output)
-	}
+	program := buildWeb(t, name)
 	listener, err := net.Listen("tcp", "localhost:0")
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +131,51 @@ func startWeb(t *testing.T, name string) string {
 	return ""
 }
 
+// buildWeb builds the web example in the folder name and gives the path of its
+// program.
+func buildWeb(t *testing.T, name string) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), name)
+	if runtime.GOOS == "windows" {
+		program += ".exe"
+	}
+	build := exec.Command("go", "build", "-o", program, "./"+name)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%s cannot be built: %v\n%s", name, err, output)
+	}
+	return program
+}
+
+// The last line of the web example gives the error when its port is in use.
+func TestGettingStartedWebWithItsPortInUse(t *testing.T) {
+	listener, err := net.Listen("tcp", "localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+
+	// The program ends by itself. The limit only ends one that does not.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, buildWeb(t, webExample))
+	command.Env = append(withoutSettings(os.Environ()),
+		"_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
+	command.WaitDelay = 10 * time.Second
+	output, err := command.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("the example did not end:\n%s", output)
+	}
+	if err == nil {
+		t.Fatalf("the example ended without an error:\n%s", output)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if !strings.Contains(lines[len(lines)-1], "listen tcp") ||
+		!strings.Contains(lines[len(lines)-1], port) {
+		t.Errorf("the example's last line is not the error:\n%s", output)
+	}
+}
+
 // pageAt gives the page at url with no escapes, asked for with forwarded as
 // the X-Forwarded-For header a proxy sends.
 func pageAt(t *testing.T, url, forwarded string) string {
@@ -147,6 +196,9 @@ func pageAt(t *testing.T, url, forwarded string) string {
 	}
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("%s answered %d:\n%s", url, response.StatusCode, body)
+	}
+	if got := response.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control is %q, want no-store", got)
 	}
 	return html.UnescapeString(string(body))
 }

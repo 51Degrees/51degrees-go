@@ -76,6 +76,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/51Degrees/51degrees-go/device-detection/v4/onpremise"
 	examples "github.com/51Degrees/51degrees-go/examples/device-detection/dd"
@@ -126,12 +127,20 @@ var properties = append([]string{
 }, examples.EnterpriseProperties...)
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run serves the page until the program ends.
+func run() error {
 	// The data file is the free Lite file, found or downloaded, unless the
 	// _51DEGREES_DD_PATH environment variable names another.
 	pipeline, err := buildPipeline(examples.DataFilePath())
 	if err != nil {
-		log.Fatalf("could not build the Pipeline: %v", err)
+		return fmt.Errorf("could not build the Pipeline: %w", err)
 	}
+	defer pipeline.Close()
 
 	// The Pipeline is made once and used for every request. The middleware
 	// runs it for each request before the handler.
@@ -139,10 +148,14 @@ func main() {
 
 	listener, port, err := examples.Listen()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Printf("Server listening on port: %d\n", port)
-	log.Fatal(http.Serve(listener, handler))
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return server.Serve(listener)
 }
 
 // buildPipeline builds the Pipeline from the options file, with dataFile in
@@ -213,6 +226,7 @@ func servePage(w http.ResponseWriter, r *http.Request) {
 	isMobile, _ := valueText(data, "ismobile")
 	go logVisit(r.URL.Path, isMobile)
 
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := pageTemplate.Execute(w, model); err != nil {
 		log.Printf("could not write the page: %v", err)

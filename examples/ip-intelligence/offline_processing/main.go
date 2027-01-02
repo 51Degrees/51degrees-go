@@ -28,8 +28,8 @@ This example demonstrates one possible use of the 51Degrees on-premise IP intell
 API and data for offline data processing. It also demonstrates that you can reuse the
 retrieved results for multiple uses and only then release it.
 
-It first compares the performance profiles, which trade the memory the engine
-uses for its speed, by looking up the same addresses with each.
+It first compares the performance profiles, by looking up the same addresses with
+each.
 
 This example is available in full on [GitHub](https://github.com/51Degrees/51degrees-go/tree/main/examples/ip-intelligence/offline_processing).
 
@@ -133,8 +133,9 @@ value, weight, found := result.GetValueWeightByProperty(property)
 ### 7. Compare the performance profiles
 
 InMemory loads the whole data file into memory. LowMemory reads what each
-lookup needs from the file, so it starts sooner and takes longer for each
-address. HighPerformance and Balanced keep part of the data file in memory.
+lookup needs from the file. HighPerformance and Balanced keep part of the data
+file in memory. The data file is read once before the comparison, and each
+profile looks up every address once before it is timed.
 The times depend on your computer, your disk, and your data file, so run the
 comparison with your own before you choose.
 
@@ -148,6 +149,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -328,8 +330,7 @@ func runOfflineProcessing(engine *ipi_onpremise.Engine, params *common.ExamplePa
 	}
 }
 
-// profiles are the performance profiles compared, from the one that uses the
-// most memory to the one that uses the least.
+// profiles are the performance profiles compared.
 var profiles = []struct {
 	name    string
 	profile ipi_interop.PerformanceProfile
@@ -344,12 +345,14 @@ var profiles = []struct {
 const comparedAddresses = 1000
 
 // compareProfiles looks up the same addresses with each performance profile,
-// one at a time, and prints how long each took.
+// one at a time, and prints how long each took. The data file is read first, so
+// that it is likely to be in the system's cache for every profile.
 func compareProfiles(params *common.ExampleParams) {
 	addresses := readAddresses(common.GetFilePathByPath(params.EvidenceYaml), comparedAddresses)
 	if len(addresses) == 0 {
 		return
 	}
+	readOnce(params.DataFile)
 	fmt.Printf("Comparison of performance profiles, with %d addresses:\n", len(addresses))
 	for _, p := range profiles {
 		start := time.Now()
@@ -365,13 +368,23 @@ func compareProfiles(params *common.ExampleParams) {
 		}
 		loaded := time.Since(start)
 
-		start = time.Now()
-		found := 0
+		// The first round fills the engine's caches and counts the results.
+		found, failed := 0, 0
 		for _, address := range addresses {
-			data, _, err := getIpi(engine, address)
-			if err == nil && data.RegisteredCountry != nil {
+			values, err := engine.Process(address)
+			if err != nil {
+				failed++
+				continue
+			}
+			if _, ok := values.GetValueByProperty("RegisteredCountry"); ok {
 				found++
 			}
+		}
+
+		// The second round times Process, which also copies the values out.
+		start = time.Now()
+		for _, address := range addresses {
+			engine.Process(address)
 		}
 		each := time.Since(start) / time.Duration(len(addresses))
 		// The engine is stopped before the next is made, so that only one
@@ -379,10 +392,22 @@ func compareProfiles(params *common.ExampleParams) {
 		engine.Stop()
 
 		fmt.Printf("\t%s: loaded in %d ms, %.1f microseconds for each address, "+
-			"%d with a RegisteredCountry\n", p.name, loaded.Milliseconds(),
-			float64(each.Nanoseconds())/1000, found)
+			"%d with a RegisteredCountry, %d failed\n", p.name, loaded.Milliseconds(),
+			float64(each.Nanoseconds())/1000, found, failed)
 	}
 	fmt.Println()
+}
+
+// readOnce reads the file at path to its end.
+func readOnce(path string) {
+	file, err := os.Open(path)
+	if err != nil {
+		log.Fatalf("Failed to open file \"%s\".\n", path)
+	}
+	defer file.Close()
+	if _, err := io.Copy(io.Discard, file); err != nil {
+		log.Fatalf("Error reading file: %s", err)
+	}
 }
 
 // readAddresses gives the first count addresses in the evidence file.

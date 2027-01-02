@@ -126,6 +126,9 @@ func pageAt(t *testing.T, url, forwarded string) string {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("%s answered %d:\n%s", url, response.StatusCode, body)
 	}
+	if got := response.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control is %q, want no-store", got)
+	}
 	return html.UnescapeString(string(body))
 }
 
@@ -148,7 +151,6 @@ func TestCloudWebExampleServesItsPage(t *testing.T) {
 	address := start(t, standInCloud(t, properties...))
 	page := pageAt(t, address+"/?client-ip=185.28.167.77", "203.0.113.9")
 	wantAll(t, page,
-		"Results for 185.28.167.77",
 		"asked about 185.28.167.77",
 		"Country:</th> <td>United Kingdom (1.00)<",
 		"query.client-ip",
@@ -158,7 +160,7 @@ func TestCloudWebExampleServesItsPage(t *testing.T) {
 		t.Error("the page links to contact us when no Property is missing")
 	}
 	wantAll(t, pageAt(t, address, "203.0.113.9"),
-		"Results for 203.0.113.9", "asked about 203.0.113.9", "server.client-ip")
+		"asked about 203.0.113.9", "server.client-ip")
 }
 
 // With a Resource Key that lacks the Properties that need a paid one, the

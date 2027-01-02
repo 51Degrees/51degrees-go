@@ -82,6 +82,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/dd_cloud"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
@@ -198,7 +199,11 @@ func run(resourceKey string, out io.Writer) error {
 	// The system chooses the port in use when listenPort gives 0.
 	port := listener.Addr().(*net.TCPAddr).Port
 	fmt.Fprintf(out, "Server listening on port: %d\n", port)
-	return http.Serve(listener, handler)
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return server.Serve(listener)
 }
 
 // buildPipeline builds the Pipeline from the options file, with resourceKey in
@@ -279,6 +284,7 @@ func servePage(w http.ResponseWriter, r *http.Request) {
 	deviceType, _ := valueText(data, "devicetype")
 	go logVisit(r.URL.Path, deviceType)
 
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := pageTemplate.Execute(w, model); err != nil {
 		log.Printf("could not write the page: %v", err)

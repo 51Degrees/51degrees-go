@@ -49,7 +49,7 @@ go env -w CGO_ENABLED=1
 ## Running the examples
 
 - All examples under `ipi_onpremise` directory are console program examples and are run using `go run`.
-- The web examples are run using `go run` too. Each listens on port 5151, or on the port `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
+- The web examples are run using `go run` too. `getting_started_web` and `getting_started_web_cloud` listen on port 5151, or on the port `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
 
 Below is a table that describes the examples:
 

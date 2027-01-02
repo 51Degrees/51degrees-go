@@ -124,7 +124,7 @@ func TestMetadataFreeDataFile(t *testing.T) {
 // profileLine matches the line the offline processing example prints for a
 // performance profile.
 var profileLine = regexp.MustCompile(`(?m)^\t([A-Za-z]+): loaded in \d+ ms, ` +
-	`\d+\.\d microseconds for each address, (\d+) with a RegisteredCountry\r?$`)
+	`\d+\.\d microseconds for each address, (\d+) with a RegisteredCountry, 0 failed\r?$`)
 
 // The offline processing example runs on the free data file, and compares the
 // performance profiles, each of which gives the same results.

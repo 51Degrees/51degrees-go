@@ -16,11 +16,11 @@ th, td { border: 1px solid #ccc; padding: 0.4rem 0.8rem; text-align: left; overf
 give here. A browser on the same computer as the server has a loopback address,
 which is not a public one, so try another, such as 185.28.167.77.</p>
 <form method="get" action="/">
-<label>IP address <input name="client-ip" value="{{.Address}}" required></label>
+<label>IP address <input name="client-ip" required></label>
 <button type="submit">Look up</button>
 </form>
 
-<h3>Results for {{.Address}}</h3>
+<h3>Results</h3>
 <p>A value with a number after it is weighted. The number, from 0 to 1, says
 how likely the value is.</p>
 <table>

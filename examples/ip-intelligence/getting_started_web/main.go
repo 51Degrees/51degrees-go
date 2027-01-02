@@ -79,6 +79,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/51Degrees/51degrees-go/examples/ip-intelligence/common"
 	"github.com/51Degrees/51degrees-go/ip-intelligence/v4/ipi_onpremise"
@@ -145,33 +146,45 @@ func main() {
 	// RunExample gives the free Lite file, found or downloaded, unless the
 	// _51DEGREES_IPI_PATH environment variable names another.
 	common.RunExample(func(params *common.ExampleParams) error {
-		// The Pipeline is made once and used for every request.
-		pipeline, err := buildPipeline(params.DataFile)
-		if err != nil {
-			return fmt.Errorf("could not build the Pipeline: %w", err)
+		if err := run(params.DataFile); err != nil {
+			log.Fatal(err)
 		}
-		defer pipeline.Close()
-
-		// The page says which Properties need the Enterprise data file when
-		// the data file is a free one.
-		engine := pipeline.GetElement(ipi_onpremise.DataKey).(*ipi_onpremise.PipelineEngine)
-		free := common.IsFreeDataFile(engine.Engine(), properties)
-
-		// The middleware runs the Pipeline for each request before the
-		// handler. It reads the X-Forwarded-For header only from the proxies
-		// named here, being those on this computer. Name your own in their
-		// place.
-		middleware := web.NewMiddleware(pipeline,
-			web.WithTrustedProxies("127.0.0.0/8", "::1/128"))
-		handler := middleware.Handler(servePage(free))
-
-		listener, port, err := common.Listen()
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Server listening on port: %d\n", port)
-		return http.Serve(listener, handler)
+		return nil
 	})
+}
+
+// run serves the page with the data file given until the program ends.
+func run(dataFile string) error {
+	// The Pipeline is made once and used for every request.
+	pipeline, err := buildPipeline(dataFile)
+	if err != nil {
+		return fmt.Errorf("could not build the Pipeline: %w", err)
+	}
+	defer pipeline.Close()
+
+	// The page says which Properties need the Enterprise data file when
+	// the data file is a free one.
+	engine := pipeline.GetElement(ipi_onpremise.DataKey).(*ipi_onpremise.PipelineEngine)
+	free := common.IsFreeDataFile(engine.Engine(), properties)
+
+	// The middleware runs the Pipeline for each request before the
+	// handler. It reads the X-Forwarded-For header only from the proxies
+	// named here, being those on this computer. Name your own in their
+	// place.
+	middleware := web.NewMiddleware(pipeline,
+		web.WithTrustedProxies("127.0.0.0/8", "::1/128"))
+	handler := middleware.Handler(servePage(free))
+
+	listener, port, err := common.Listen()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Server listening on port: %d\n", port)
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return server.Serve(listener)
 }
 
 // buildPipeline builds the Pipeline from the options file, with dataFile in
@@ -215,12 +228,10 @@ func servePage(free bool) http.HandlerFunc {
 		}
 
 		model := struct {
-			Address                           string
 			Properties, Evidence, FindOutMore []entry
 			NeedsEnterprise                   bool
 			ContactUs                         string
 		}{
-			Address:         address(fd),
 			Evidence:        evidenceUsed(fd),
 			FindOutMore:     findOutMore,
 			NeedsEnterprise: free,
@@ -240,6 +251,7 @@ func servePage(free bool) http.HandlerFunc {
 		country := valueText(data, "RegisteredCountry")
 		go logVisit(r.URL.Path, country)
 
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := pageTemplate.Execute(w, model); err != nil {
 			log.Printf("could not write the page: %v", err)
@@ -251,17 +263,6 @@ func servePage(free bool) http.HandlerFunc {
 // database.
 func logVisit(path, country string) {
 	log.Printf("%q was visited with the country %q", path, country)
-}
-
-// address gives the IP address the results are for, being the one in the query
-// or else the one the request came from.
-func address(fd core.FlowData) string {
-	for _, key := range []string{"query.client-ip", "server.client-ip"} {
-		if value, ok := fd.Evidence().Get(key); ok && value != "" {
-			return fmt.Sprint(value)
-		}
-	}
-	return ""
 }
 
 // evidenceUsed gives the evidence in fd that the engine uses, in the order of
