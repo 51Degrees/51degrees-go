@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -43,10 +43,9 @@ func TestMain(m *testing.M) {
 
 // onOwnDataFile runs tests with dataFileVariable naming a copy of the data
 // file the settings name, made by ownDataFile, and removes the copy
-// afterwards. The update example renames a new data file over its own and
-// the reload example sets its modification time, whilst the tests of other
-// packages read the file the settings name, so these tests must not reach
-// that file. The result is that of tests, or 1 when the file the settings
+// afterwards. The update example renames a new data file over its own,
+// whilst the tests of other packages read the file the settings name, so these
+// tests must not reach that file. The result is that of tests, or 1 when the file the settings
 // name changed size or modification time while they ran.
 func onOwnDataFile(tests func() int) int {
 	named := namedDataFile(os.Environ())
@@ -100,7 +99,7 @@ func namedDataFile(environment []string) string {
 // data file it names, with the same modification time, in a new folder
 // beside that file, with a function that
 // removes the folder. A copy and not a hard link, because a link shares the
-// modification time the reload example sets. Environment is returned as it
+// modification time and the content. Environment is returned as it
 // is when it names no data file.
 func ownDataFile(environment []string) ([]string, func(), error) {
 	named := namedDataFile(environment)

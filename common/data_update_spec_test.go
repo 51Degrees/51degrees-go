@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -160,8 +160,8 @@ func headerServer(status int, body string) (*httptest.Server, func() []string) {
 	}
 }
 
-// The specification asks for If-Modified-Since to be the publication date of
-// the data file, with the file system date only as the fall back.
+// If-Modified-Since is the published date of the loaded data, and not the
+// time the file was written.
 func TestPull_SendsPublishedDate(t *testing.T) {
 	server, seen := headerServer(http.StatusNotModified, "")
 	defer server.Close()
@@ -184,8 +184,9 @@ func TestPull_SendsPublishedDate(t *testing.T) {
 	}
 }
 
-func TestPull_FallsBackToModificationTime(t *testing.T) {
-	modTime := time.Date(2024, 3, 4, 5, 6, 7, 0, time.UTC)
+// With no published date for the loaded data the request has no
+// If-Modified-Since header, and the time the file was written is not sent.
+func TestPull_SendsNoDateWhenThePublishedDateIsNotKnown(t *testing.T) {
 	cases := map[string]func() time.Time{
 		"no function":        nil,
 		"zero date":          func() time.Time { return time.Time{} },
@@ -195,11 +196,8 @@ func TestPull_FallsBackToModificationTime(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			server, seen := headerServer(http.StatusNotModified, "")
 			defer server.Close()
-			updater, _, dataFile := newRecordingUpdater(t, server.URL)
+			updater, log, dataFile := newRecordingUpdater(t, server.URL)
 			if err := os.WriteFile(dataFile, []byte("current"), 0644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chtimes(dataFile, modTime, modTime); err != nil {
 				t.Fatal(err)
 			}
 			if published != nil {
@@ -208,9 +206,11 @@ func TestPull_FallsBackToModificationTime(t *testing.T) {
 
 			updater.pull(make(chan struct{}, 1))
 
-			got := seen()
-			if len(got) != 1 || got[0] != modTime.Format(http.TimeFormat) {
-				t.Errorf("If-Modified-Since = %v, want the modification time %q", got, modTime.Format(http.TimeFormat))
+			if got := seen(); len(got) != 1 || got[0] != "" {
+				t.Errorf("If-Modified-Since = %v, want one request with no date", got)
+			}
+			if !strings.Contains(log.String(), "No data newer than the current data found at") {
+				t.Error("no message says that there is no newer data")
 			}
 		})
 	}

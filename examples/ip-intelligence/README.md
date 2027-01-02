@@ -49,18 +49,21 @@ go env -w CGO_ENABLED=1
 ## Running the examples
 
 - All examples under `ipi_onpremise` directory are console program examples and are run using `go run`.
+- The web examples are run using `go run` too. `getting_started_web` and `getting_started_web_cloud` listen on port 5151, or on the port `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
 
 Below is a table that describes the examples:
 
 | Example                       | Description                                                                                                               |
 |-------------------------------|---------------------------------------------------------------------------------------------------------------------------|
 | getting_started               | An example showing how to initialize the IPI engine, minimum required parameters, calling the engine and printing the result |
-| offline_processing            | Example showing how to get values from the engine in weighted value format; writing the obtained values to a yaml file    |
+| offline_processing            | Example showing how to get values from the engine in weighted value format; writing the obtained values to a yaml file, and comparing the InMemory, HighPerformance, Balanced, and LowMemory performance profiles |
 | performance                   | A benchmarking example to measure the speed of data processing in single and multi-threaded modes                         |
 | reload_from_file              | An example that demonstrates how a data file can be reloaded while serving IP Intelligence requests                       |
 | update_polling_interval       | An example doing periodic polling for the updated data file                                                               |
 | metadata                      | An example listing the data file's dates, the Evidence keys the engine reads in the order it tries them, and each component with its properties and their descriptions |
 | getting_started_cloud         | The getting started example using the 51Degrees cloud service and a Resource Key, rather than a data file                 |
+| getting_started_web           | A web application that looks up each visitor's IP address, or one given in a form, with the on-premise engine, through the Pipeline's web middleware |
+| getting_started_web_cloud     | A web application that looks up each visitor's IP address, or one given in a form, with the 51Degrees cloud service, through the Pipeline's web middleware. It needs a Resource Key in `_51DEGREES_RESOURCE_KEY`. Run with no key, it says where to create one and ends without an error |
 | mixed/getting_started_console | A command line example featuring both device detection and IP intelligence                                                |
 | mixed/getting_started_web     | A web example featuring both device detection and IP intelligence                                                |
 

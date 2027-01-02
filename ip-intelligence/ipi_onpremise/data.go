@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -117,10 +117,11 @@ func (d *Data) HasValues() bool {
 
 // Values returns the values of the named Property, reading them from the
 // native results the first time the Property is requested. The name is one
-// of the Properties the Engine was created with. The Property's position is
-// found from the table of names the Engine made when it was created.
+// of the Properties the Engine was created with, in any case. The Property's
+// position is found from the table of names the Engine made when it was
+// created.
 func (d *Data) Values(property string) ([]*ipi_interop.WeightedValue, error) {
-	index, ok := d.positions[property]
+	_, index, ok := d.property(property)
 	if !ok {
 		return nil, fmt.Errorf(
 			"the Property '%s' is not one the Engine was created with", property)

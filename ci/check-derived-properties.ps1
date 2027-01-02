@@ -96,6 +96,6 @@ if ($problems) {
     foreach ($problem in $problems) {
         Write-Host "::error::$problem"
     }
-    throw "The copy of the derived property scripts is not the derived-properties submodule at $commit. Run ci/update-packages.ps1, or copy the files by hand, and commit the result."
+    throw "The copy of the derived property scripts is not the derived-properties submodule at $commit. Run ci/update-packages.ps1 with -Branch and the branch the change goes into, or copy the files by hand, and commit the result."
 }
 Write-Host "The copy of the derived property scripts matches derived-properties at $commit"

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -31,8 +31,14 @@ import (
 // errNoData is returned by the metadata of an engine with no data loaded.
 var errNoData = errors.New("the engine has no data loaded")
 
+// noProfileId is the id that stands for no profile, as in a device id where
+// no profile of a component matched.
+const noProfileId = 0
+
 // Components gives every component the data file in use defines, with the
-// names of its Properties and its default profile.
+// names of its Properties and its default profile. The Metrics component,
+// which holds the match metric Properties, follows them. It has no profiles,
+// so its default profile id is 0.
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/device-detection-specification/usage-examples.md?plain=1#L166-L184
 func (e *Engine) Components() ([]dd.ComponentMetadata, error) {
 	if !e.acquire() {
@@ -42,7 +48,11 @@ func (e *Engine) Components() ([]dd.ComponentMetadata, error) {
 	if e.manager == nil {
 		return nil, errNoData
 	}
-	return e.manager.Components()
+	components, err := e.manager.Components()
+	if err != nil {
+		return nil, err
+	}
+	return append(components, metricsComponent()), nil
 }
 
 // Profiles gives every profile the data file in use holds, in order of id.
@@ -70,7 +80,8 @@ func (e *Engine) Values() ([]dd.ValueMetadata, error) {
 }
 
 // ProfileValues gives the values the profile with the id holds, and an
-// error when the data file in use holds no such profile.
+// error when the data file in use holds no such profile. The id 0 stands for
+// no profile, which holds no values and gives no error.
 func (e *Engine) ProfileValues(profileId uint32) ([]dd.ValueMetadata, error) {
 	if !e.acquire() {
 		return nil, errEngineStopped
@@ -78,6 +89,9 @@ func (e *Engine) ProfileValues(profileId uint32) ([]dd.ValueMetadata, error) {
 	defer e.release()
 	if e.manager == nil {
 		return nil, errNoData
+	}
+	if profileId == noProfileId {
+		return nil, nil
 	}
 	return e.manager.ProfileValues(profileId)
 }

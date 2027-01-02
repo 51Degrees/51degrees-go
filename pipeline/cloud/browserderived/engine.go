@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -136,6 +136,13 @@ func holds(el core.FlowElement, e *Engine) bool {
 	}
 	return false
 }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
 
 // Process reads the browserderived section of the cloud response into Data.
 // If the accessible Properties give a Property the JavaScript type, with

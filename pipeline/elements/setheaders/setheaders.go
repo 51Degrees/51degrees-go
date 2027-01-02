@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -72,6 +72,13 @@ func (d *Data) ResponseHeaders() map[string]string {
 	}
 	return nil
 }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
 
 // Process scans the Property metadata of all Pipeline elements for Properties
 // named with the SetHeader convention, reads their values, and assembles the
@@ -171,3 +178,9 @@ func stringValue(raw any) (string, bool) {
 		return "", false
 	}
 }
+
+var _ core.ReadsElementData = (*Element)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Element) ReadsElementData() string { return "Set Headers Element" }

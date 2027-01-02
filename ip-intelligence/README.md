@@ -1,4 +1,4 @@
-# 51Degrees IP Intelligence API
+# 51Degrees IP Intelligence for Go
 
 ![51Degrees](https://raw.githubusercontent.com/51Degrees/51degrees-go/main/.github/images/logo-160.png "Data rewards the curious") **IP Intelligence in GO**
 
@@ -76,7 +76,9 @@ a value writes into its results, and it takes no lock, so the caller is responsi
 because a cached Data would be read after its results were released. Used on its own, `Engine.ProcessData` gives the
 same Data, and the caller calls `Close` on it when it has finished with it. To build a Pipeline from a configuration
 file, register `ipi_onpremise.Factory` under `ipi_onpremise.BuilderName` with `core.BuilderRegistry`. The build
-parameters are the options' names, such as `DataFile`, `AutoUpdate`, `PerformanceProfile` and `Properties`.
+parameters are the options' names, such as `DataFile`, `AutoUpdate`, `PerformanceProfile` and `Properties`. For the
+country translation engines, register `translation.CountryCodeFactory` under `translation.CountryCodeBuilderName` and
+`translation.CountriesFactory` under `translation.CountriesBuilderName`. Neither has build parameters.
 
 ```
 {"PipelineOptions": {"Elements": [{"BuilderName": "IpiOnPremiseEngine",

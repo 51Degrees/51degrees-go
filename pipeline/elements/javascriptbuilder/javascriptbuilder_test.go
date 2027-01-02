@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -28,9 +28,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
 func TestMustacheVariables(t *testing.T) {
@@ -167,11 +169,13 @@ func min(a, b int) int {
 	return b
 }
 
-// renderWith builds the standard sequence+json+javascript pipeline, applies the
-// given evidence, and returns the produced script.
+// renderWith builds the standard sequence+json+javascript pipeline after an
+// element that accepts every key, applies the given evidence, and returns the
+// produced script.
 func renderWith(t *testing.T, evidence map[string]string) string {
 	t.Helper()
 	p, err := core.NewPipelineBuilder().
+		AddFlowElement(acceptsEveryKey()).
 		AddFlowElement(sequence.New(nil)).
 		AddFlowElement(jsonbuilder.New(nil, nil)).
 		AddFlowElement(NewBuilder().SetEndpoint("/51dpipeline/json").Build()).
@@ -281,6 +285,71 @@ func TestFetchDefaultsToXHR(t *testing.T) {
 	}
 }
 
+// deviceElement stands in for a Device Detection engine, with the values given.
+type deviceElement struct {
+	*core.BaseElement
+	values map[string]any
+}
+
+func (d *deviceElement) Process(fd core.FlowData) error {
+	data := fd.GetOrAdd("device",
+		func(core.FlowData) core.ElementData { return core.NewBaseElementData() })
+	for name, value := range d.values {
+		data.Set(name, value)
+	}
+	return nil
+}
+
+// The script makes a promise where the promise Property is Full, and uses
+// fetch where the fetch Property is true. An engine holds each value in an
+// AspectPropertyValue, which can have no value.
+func TestPromiseAndFetchFromTheDeviceProperties(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		values         map[string]any
+		promise, fetch bool
+	}{
+		{"an engine's values", map[string]any{"promise": engines.NewAspectPropertyValue("Full"),
+			"fetch": engines.NewAspectPropertyValue(true)}, true, true},
+		{"an engine's other values", map[string]any{"promise": engines.NewAspectPropertyValue("None"),
+			"fetch": engines.NewAspectPropertyValue(false)}, false, false},
+		{"no value", map[string]any{"promise": engines.NoValue[string]("none"),
+			"fetch": engines.NoValue[bool]("none")}, false, false},
+		{"plain values", map[string]any{"promise": "full", "fetch": true}, true, true},
+		{"no Property", nil, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := core.NewPipelineBuilder().
+				AddFlowElement(acceptsEveryKey()).
+				AddFlowElement(sequence.New(nil)).
+				AddFlowElement(&deviceElement{core.NewBaseElement("device", nil, nil), c.values}).
+				AddFlowElement(jsonbuilder.New(nil, nil)).
+				AddFlowElement(NewBuilder().SetEndpoint("/51dpipeline/json").Build()).
+				Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			fd := p.CreateFlowData()
+			fd.AddEvidence("header.host", "example.com")
+			if err := fd.Process(); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := fd.Get(DataKey)
+			js := data.(*Data).JavaScript()
+			if got := strings.Contains(js, "this.promise = new Promise("); got != c.promise {
+				t.Errorf("the script makes a promise: %v, want %v", got, c.promise)
+			}
+			if got := strings.Contains(js, "fetch('https://example.com/51dpipeline/json"); got != c.fetch {
+				t.Errorf("the script uses fetch: %v, want %v", got, c.fetch)
+			}
+			if got := strings.Contains(js, "createCORSRequest"); got == c.fetch {
+				t.Errorf("the script uses XMLHttpRequest: %v, want %v", got, !c.fetch)
+			}
+		})
+	}
+}
+
 // TestParametersExcludeSessionAndSequence verifies the _parameters object omits
 // session-id and sequence (added explicitly by the template) and keeps others.
 func TestParametersExcludeSessionAndSequence(t *testing.T) {
@@ -295,6 +364,35 @@ func TestParametersExcludeSessionAndSequence(t *testing.T) {
 	}
 	if strings.Contains(line, "session-id") || strings.Contains(line, "1234567890ab") {
 		t.Fatalf("parameters should exclude the session id: %q", line)
+	}
+}
+
+// TestParametersExcludeSealedHumanConfidence verifies the script holds neither
+// a sealed Human Confidence result nor the page id sent beside it, in any
+// letter case, and keeps other query values.
+func TestParametersExcludeSealedHumanConfidence(t *testing.T) {
+	js := renderWith(t, map[string]string{
+		"header.host":               "example.com",
+		"query.HumanConfidence":     "a-made-up-sealed-value",
+		"query.humanconfidencepage": "a-made-up-page-id",
+		"query.myparam":             "myvalue",
+	})
+	line := grepLine(js, "var renderedParameters =")
+	if !strings.Contains(line, "myparam") {
+		t.Fatalf("parameters should include myparam: %q", line)
+	}
+	for _, text := range []string{"a-made-up-sealed-value", "a-made-up-page-id"} {
+		if strings.Contains(js, text) {
+			t.Errorf("the script should not hold %q: %q", text, line)
+		}
+	}
+	if strings.Contains(strings.ToLower(js), "humanconfidence") {
+		t.Errorf("the script should not name humanconfidence: %q", line)
+	}
+	// The fields left out are the ones the cloud request engine reads.
+	if core.PrefixQuery+"."+humanConfidenceField != requestengine.HumanConfidenceEvidence ||
+		core.PrefixQuery+"."+humanConfidencePageField != requestengine.PageEvidence {
+		t.Error("the fields left out differ from the cloud request engine's keys")
 	}
 }
 

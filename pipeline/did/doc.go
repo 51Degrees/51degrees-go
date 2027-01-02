@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -40,6 +40,12 @@
 // happened to it. [Client.VerifySignature] checks the signature here, with
 // the public keys the remote server publishes. No call follows a redirect, and
 // the License Key never goes in an address.
+//
+// [HumanConfidenceClient] redeems a sealed Human Confidence result outside a
+// Pipeline. Build one with [NewHumanConfidenceClientBuilder] and a License
+// Key. [HumanConfidenceClient.Redeem] gives a [HumanConfidenceRedeemResult],
+// with the same [RedemptionOutcome], and HumanConfidence Medium for every
+// outcome but success.
 //
 // The surface is the same in every language, as
 // https://github.com/51Degrees/specifications/blob/main/did-specification/package-surface.md

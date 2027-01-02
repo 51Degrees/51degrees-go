@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -351,7 +351,8 @@ func (h HumanConfidence) Value() (HumanConfidenceValue, bool) {
 func (h HumanConfidence) Word() string { return h.word }
 
 // NullReason returns why the answer held no Value, and false where it held
-// one or where the answer was not one that verified or redeemed a 51Did.
+// one or where the answer was not one that verified or redeemed a 51Did. What
+// the call sent is replaced in it by "(hidden)".
 func (h HumanConfidence) NullReason() (string, bool) {
 	return h.nullReason, h.hasReason
 }

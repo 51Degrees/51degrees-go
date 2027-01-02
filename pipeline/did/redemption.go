@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -28,9 +28,9 @@ import (
 )
 
 // RedemptionOutcome says what happened when a sealed result was redeemed.
-// The 51Did client and the Human Confidence class library both read it from
-// the status member of the remote server's answer, so the two share this
-// one type. See
+// Client.Redeem and HumanConfidenceClient.Redeem both read it from the
+// status member of the remote server's answer, so the two share this one
+// type. See
 // https://github.com/51Degrees/specifications/blob/main/did-specification/package-surface.md#the-redemption-outcome
 type RedemptionOutcome int
 

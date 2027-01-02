@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -34,7 +34,7 @@ import (
 // readTestData returns the bytes of the data file the tests use.
 func readTestData(t *testing.T) []byte {
 	t.Helper()
-	data, err := os.ReadFile(testDataFilePath)
+	data, err := os.ReadFile(testDataFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

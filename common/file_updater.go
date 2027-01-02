@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -66,6 +66,9 @@ type fileUpdater struct {
 	// engine has loaded. They are nil when the engine offers neither.
 	publishedDate func() time.Time
 	nextUpdate    func() time.Time
+	// filePublishedDate reads the published date from the header of a data
+	// file without loading it. It is nil when the engine offers none.
+	filePublishedDate func(path string) (time.Time, error)
 	// product names the product of the data file the engine has loaded. It
 	// is nil when the engine names none.
 	product func() string
@@ -75,6 +78,10 @@ type fileUpdater struct {
 
 	fileWatcher fileWatcher
 	logger      *LogWrapper
+
+	// pullMu makes each pull run on its own, whether update polling, the
+	// update on start-up, or an application asked for it.
+	pullMu sync.Mutex
 
 	// callbackMu guards onUpdateComplete, as a callback can be registered
 	// while a check reports.
@@ -169,10 +176,39 @@ func (e *FileUpdater) SetEngineName(engineName string) {
 
 // SetPublishedDateFunc sets the function that returns the publication date of
 // the data file the engine has loaded. The date is sent as If-Modified-Since,
-// and the file system modification time is used only when the function is
-// not set or returns no date.
+// and the header is not sent when the function is not set or returns no date.
 func (e *FileUpdater) SetPublishedDateFunc(publishedDate func() time.Time) {
 	e.publishedDate = publishedDate
+}
+
+// SetFilePublishedDateFunc sets the function that reads the published date
+// from the header of the data file at a path, without loading the file. With
+// it and the function SetPublishedDateFunc sets, a downloaded data file is
+// loaded only when it was published after the data the engine has loaded, and
+// a downloaded file whose header gives an error does not replace the data file.
+// See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/features/data-updates.md#newfileavailable-via-remote-or-file-watcher
+func (e *FileUpdater) SetFilePublishedDateFunc(filePublishedDate func(path string) (time.Time, error)) {
+	e.filePublishedDate = filePublishedDate
+}
+
+// PublishedAfterLoaded says whether the data file at path was published after
+// the data the engine has loaded, from the date in its header. known is false
+// when that cannot be told, because the engine cannot give either date or one
+// of them is not a valid date. The caller then loads the file, so that a
+// failure to load it is reported.
+func (e *FileUpdater) PublishedAfterLoaded(path string) (newer, known bool) {
+	if e.filePublishedDate == nil || e.publishedDate == nil {
+		return false, false
+	}
+	loaded := e.publishedDate()
+	if !validDate(loaded) {
+		return false, false
+	}
+	published, err := e.filePublishedDate(path)
+	if err != nil || !validDate(published) {
+		return false, false
+	}
+	return published.After(loaded), true
 }
 
 // SetNextUpdateFunc sets the function that returns the date after which the

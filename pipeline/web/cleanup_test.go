@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -88,10 +88,17 @@ func TestTheMiddlewareCleansUpElementDataThatNeedsIt(t *testing.T) {
 
 	requests := append([]struct{ method, path string }{
 		{http.MethodGet, "/page"}}, clientSideEndpoints...)
-	for _, r := range requests {
+	seen := make([]*closingData, len(requests))
+	for i, r := range requests {
 		fetch(t, srv, r.method, r.path, "")
-		data := <-engine.seen
-		if n := data.closed.Load(); n != 1 {
+		seen[i] = <-engine.seen
+	}
+	// The middleware calls core.CloseResources in a defer, which can run
+	// after the client has read the JavaScript. Close waits for every handler
+	// to return, defers included, so every close made in one is counted.
+	srv.Close()
+	for i, r := range requests {
+		if n := seen[i].closed.Load(); n != 1 {
 			t.Errorf("after %s %s the Element Data was closed %d times, "+
 				"want once", r.method, r.path, n)
 		}

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -130,9 +130,9 @@ func (e *CloudRequestEngine) HumanConfidencePage() (HumanConfidencePage, error) 
 	return e.transactions.issue(e.now())
 }
 
-// humanConfidenceFields sets the Human Confidence fields of the request's
-// Evidence, and gives the transaction to send and why a sealed result isn't
-// redeemed.
+// humanConfidenceFields sets the Human Confidence fields of evidence, being
+// what the request carries of all, the Evidence of fd, and gives the
+// transaction to send and why a sealed result isn't redeemed.
 //
 // The page id is only for the engine, so it's never sent. Without a sealed
 // result, a humanconfidence from any other Evidence, or a blank one, is left
@@ -142,27 +142,26 @@ func (e *CloudRequestEngine) HumanConfidencePage() (HumanConfidencePage, error) 
 // challenge are left out, and the transaction kept for the page is taken,
 // whether or not it's used, so it's used once. The request then redeems only
 // where the engine has a License Key and the page has a transaction kept.
-// Otherwise the sealed result is left out, and the message says why.
-func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, evidence map[string]string) (string, string) {
+// Otherwise the sealed result is left out, and the message says why. Where no
+// Flow Element in the Pipeline accepts the sealed result, the request doesn't
+// carry it, so nothing redeems it and the transaction stays kept.
+func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, all map[string]any, evidence map[string]string) (string, string) {
 	page := ""
 	if raw, ok := fd.Evidence().Get(PageEvidence); ok {
 		page = valueToString(raw)
 	}
-	deleteFields(evidence, pageField)
 	if !CarriesSealedResult(fd) {
-		stray := false
-		for field, value := range evidence {
-			if strings.EqualFold(field, sealedResultField) && !isBlank(value) {
-				stray = true
-			}
-		}
 		deleteFields(evidence, sealedResultField)
-		if stray {
+		if hasStraySealedResult(all) {
 			deleteFields(evidence, transactionFields...)
 		}
 		return "", ""
 	}
 	deleteFields(evidence, transactionFields...)
+	if !isAccepted(fd, HumanConfidenceEvidence) {
+		deleteFields(evidence, sealedResultField)
+		return "", msgNothingRedeems
+	}
 	transaction, kept := e.transactions.take(page, e.now())
 	switch {
 	case !e.HasLicenseKey():
@@ -173,6 +172,26 @@ func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, evidence ma
 		return "", msgNoTransaction
 	}
 	return transaction, ""
+}
+
+// isOtherResult reports whether key, in lower case, has the name of
+// sealedResultField and isn't HumanConfidenceEvidence.
+func isOtherResult(key string) bool {
+	return key != HumanConfidenceEvidence &&
+		isNamed(key, []string{sealedResultField})
+}
+
+// hasStraySealedResult reports whether all, the Evidence, holds a
+// humanconfidence that isn't blank under any key, whether or not the request
+// carries that key.
+func hasStraySealedResult(all map[string]any) bool {
+	for key, value := range all {
+		if isOtherResult(strings.ToLower(key)) &&
+			!isBlank(valueToString(value)) {
+			return true
+		}
+	}
+	return false
 }
 
 // deleteFields removes each field named, in any letter case.
@@ -187,10 +206,11 @@ func deleteFields(evidence map[string]string, names ...string) {
 }
 
 // unansweredMessage gives why a sealed result fd carries isn't redeemed
-// where its request isn't answered, the first that applies: no License Key,
-// no transaction kept for the page, then the request failed, or no request
-// made where made is false because a recovery period held it back. It gives
-// "" where fd carries no sealed result.
+// where its request isn't answered, the first that applies: no Flow Element
+// in the Pipeline accepts it, once the keys the service lists are known, no
+// License Key, no transaction kept for the page, then the request failed, or
+// no request made where made is false because a recovery period held it back.
+// It gives "" where fd carries no sealed result.
 func (e *CloudRequestEngine) unansweredMessage(fd core.FlowData, made bool) string {
 	if !CarriesSealedResult(fd) {
 		return ""
@@ -200,6 +220,9 @@ func (e *CloudRequestEngine) unansweredMessage(fd core.FlowData, made bool) stri
 		page = valueToString(raw)
 	}
 	switch {
+	case e.evidenceKeys.Load() != nil &&
+		!isAccepted(fd, HumanConfidenceEvidence):
+		return msgNothingRedeems
 	case !e.HasLicenseKey():
 		return msgNoLicenseKey
 	case !e.transactions.holds(page, e.now()):

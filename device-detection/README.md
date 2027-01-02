@@ -97,7 +97,8 @@ because reading a value writes into its results, and it takes no lock, so the ca
 access to one it shares. The engine refuses a results cache, and its `SetCache` returns an error, because a cached
 DeviceData would be read after its results were released. The engine's Property metadata lists the match metric
 Properties (`MatchedNodes`, `Difference`, `Drift`, `DeviceId`, `UserAgents`, `Iterations` and `Method`) after the
-data file's, and the DeviceData gives each of them. Used on its own, `Engine.ProcessData` gives the same DeviceData,
+data file's, and the DeviceData gives each of them. `Engine.Properties` lists them too, and `Engine.Components` ends
+with their component, `Metrics`, which has no profiles. Used on its own, `Engine.ProcessData` gives the same DeviceData,
 and the caller calls `Close` on it when it has finished with it. To build a Pipeline from a configuration file,
 register `onpremise.Factory` under `onpremise.BuilderName` with `core.BuilderRegistry`. The build parameters are the
 options' names, such as `DataFile`, `AutoUpdate`, `PerformanceProfile` and `Properties`.
@@ -116,6 +117,8 @@ The amalgamation is produced automatically and regularly by the [Nightly Package
 ## Test
 
 Unit tests can be run with `go test ./...` from the root dir.
+
+The tests that read the Lite data file look for it in `device-detection` and `cxx/data/device-detection`. Without it they are skipped, which `go test -v` shows. Where the environment variable `CI` is set they fail instead.
 
 ## APIs
 

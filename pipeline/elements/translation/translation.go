@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -47,6 +47,11 @@ const (
 	EvidenceQueryAcceptLanguage = "query.accept-language"
 	EvidenceAcceptLanguage      = "header.accept-language"
 )
+
+// languageEvidence lists the keys used for language selection, in order of
+// precedence.
+var languageEvidence = []string{EvidenceTranslation,
+	EvidenceQueryAcceptLanguage, EvidenceAcceptLanguage}
 
 // MissingBehavior controls what happens when a translation is unavailable.
 type MissingBehavior int
@@ -144,6 +149,13 @@ func GetAs[T any](d *Data, name string) (T, error) {
 	return v, nil
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process translates the configured Properties for the request's target
 // language. Every destination is written, even when the source element or
 // the source Property is absent.
@@ -185,3 +197,9 @@ func (e *Engine) missingSource(fd core.FlowData, propName string) string {
 	}
 	return ""
 }
+
+var _ core.ReadsElementData = (*Engine)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Engine) ReadsElementData() string { return "Translation Engine" }

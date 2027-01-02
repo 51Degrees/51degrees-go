@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -319,5 +319,24 @@ func TestBuildFromConfigurationClosesBuiltElementsOnFailure(t *testing.T) {
 	}
 	if first.closes != 1 {
 		t.Fatalf("the first element was closed %d times", first.closes)
+	}
+}
+
+// varyFilter gives the headers it is made of as unlisted ones.
+type varyFilter []string
+
+func (varyFilter) Include(string) bool          { return true }
+func (f varyFilter) UnlistedVaryKeys() []string { return f }
+
+// The unlisted headers of every filter are given together, also those of a
+// filter within a filter, and none of them is among the keys.
+func TestAnAggregateFilterGivesTheUnlistedVaryKeysOfItsFilters(t *testing.T) {
+	f := NewAggregateFilter(NewWhitelistFilter("header.listed"),
+		NewAggregateFilter(varyFilter{"header.b", "header.a"}), varyFilter{"header.a"})
+	if got, want := f.UnlistedVaryKeys(), []string{"header.a", "header.b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the unlisted keys are %v, want %v", got, want)
+	}
+	if got, want := f.Keys(), []string{"header.listed"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the keys are %v, want %v", got, want)
 	}
 }

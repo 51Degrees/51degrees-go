@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -49,13 +49,23 @@ const (
 	// published date.
 	reloadTestHeaderBytes = 512
 	// reloadTestMarkedYear is the published year given to the later good
-	// file, so a test can tell when the engine is using it.
-	reloadTestMarkedYear = 2001
+	// file, so a test can tell when the engine is using it. It is after the
+	// year of any data file, as a file is loaded only when it was published
+	// later, and a leap year, so the day of the data file is a valid date.
+	reloadTestMarkedYear = 2096
+	// reloadTestPastYear is the year withPastNextUpdate gives the next update.
+	// It is a leap year too.
+	reloadTestPastYear = 2000
 	reloadTestAddress    = "1.1.1.1"
 )
 
 // applyErrorLogged starts the message logged when a data file cannot be loaded.
 const applyErrorLogged = "Error during check for data update. An error occurred when applying a data update to engine 'IpiOnPremiseEngine' after 10 tries"
+
+// headerErrorLogged starts the message logged when the header of a downloaded
+// file cannot be read.
+const headerErrorLogged = "Error during check for data update. An error occurred when reading the header of a new data file for engine '" +
+	engineTypeName + "' after 10 tries."
 
 // unusableFile is a data file that a load must refuse, with part of the
 // message the refusal gives.
@@ -310,10 +320,25 @@ func checkReloadFailure(
 	})
 }
 
+// cutShortFile is the start of a data file published after the good one, so
+// its header can be read and a load must refuse it.
+func cutShortFile(t *testing.T, good []byte) unusableFile {
+	t.Helper()
+	published := readPublished(t, good)
+	later := datedGoodFile(t, good, published, published.AddDate(0, 0, 1))
+	return unusableFile{"cut short", later[:len(later)/2], "Error detail: "}
+}
+
+// A pull keeps the data in use when the header of the downloaded file cannot
+// be read, and when the engine will not load the file.
 func TestReloadFailureWhilePulling(t *testing.T) {
-	good := readGoodFile(t)
-	for _, bad := range unusableFiles(good) {
+	good := withPastNextUpdate(t, readGoodFile(t))
+	for _, bad := range append(unusableFiles(good), cutShortFile(t, good)) {
 		t.Run(bad.name, func(t *testing.T) {
+			logged := headerErrorLogged
+			if bad.name == "cut short" {
+				logged = applyErrorLogged
+			}
 			before := engineGoroutines()
 			server := newUpdateServer()
 			defer server.Close()
@@ -325,7 +350,7 @@ func TestReloadFailureWhilePulling(t *testing.T) {
 				WithRandomization(0),
 				WithFileWatch(false),
 				WithCustomLogger(logs))
-			checkReloadFailure(t, e, logs, applyErrorLogged,
+			checkReloadFailure(t, e, logs, logged,
 				bad, server.publish, good, before)
 		})
 	}

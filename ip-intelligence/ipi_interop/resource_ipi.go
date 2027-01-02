@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -167,6 +167,23 @@ func reloadError(s C.StatusCode, exp *Exception, fileName *C.char) error {
 		return messageError(C.StatusGetMessage(s, fileName))
 	}
 	return nil
+}
+
+// GetPublishedDateFromFile returns the date the IP Intelligence data file at
+// path was published, read from its header alone without loading the file,
+// so that an update can tell whether a new data file is newer before loading
+// it. It returns the zero time and an error when the file cannot be opened,
+// is not an IP Intelligence data file of the version this library reads, or
+// holds no valid date. This matches the C API
+// fiftyoneDegreesIpiGetPublishedFromFile.
+func GetPublishedDateFromFile(path string) (time.Time, error) {
+	cPath := C.CString(path)
+	defer C.free(unsafe.Pointer(cPath))
+	var date C.fiftyoneDegreesDate
+	if s := C.fiftyoneDegreesIpiGetPublishedFromFile(cPath, &date); s != C.SUCCESS {
+		return time.Time{}, messageError(C.StatusGetMessage(s, cPath))
+	}
+	return time.Date(int(date.year), time.Month(date.month), int(date.day), 0, 0, 0, 0, time.UTC), nil
 }
 
 // GetPublishedDate returns the date the loaded data file was published, from

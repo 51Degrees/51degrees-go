@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -52,7 +52,8 @@ type RedeemResult struct {
 // 200 or 503.
 func (r *RedeemResult) StatusCode() int { return r.statusCode }
 
-// Body returns the answer's body exactly as received.
+// Body returns the answer's body as received, except that the License Key is
+// hidden in it, and what the call sent is hidden in each null reason.
 func (r *RedeemResult) Body() string { return r.body }
 
 // Redemption returns what happened to the sealed result.

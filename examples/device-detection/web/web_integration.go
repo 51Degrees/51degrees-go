@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -63,6 +63,9 @@ used:
 ```
 curl -A [User-Agent string] localhost:5151
 ```
+
+To listen on another port, put it in the _51DEGREES_EXAMPLE_HTTP_PORTS
+environment variable.
 */
 
 import (
@@ -114,40 +117,50 @@ var templ = `<!DOCTYPE HTML>
 // if the device is a mobile device.
 func match(
 	results *dd.ResultsHash,
-	ua string) {
+	ua string) error {
 	// Perform detection
 	err := results.MatchUserAgent(ua)
 	if err != nil {
-		log.Fatalf("ERROR: Failed to perform detection on User-Agent \"%s\".\n", ua)
+		return fmt.Errorf("detecting the User-Agent %q: %w", ua, err)
 	}
+	return nil
 }
 
 // function getValue return a value results for a property
 func getValue(
 	results *dd.ResultsHash,
-	propertyName string) string {
+	propertyName string) (string, error) {
 	// Get the values in string
 	value, err := results.ValuesString(
 		propertyName,
 		",")
 	if err != nil {
-		log.Fatalln("ERROR: Failed to get results values string.")
+		return "", fmt.Errorf("getting the value of %s: %w", propertyName, err)
 	}
 
 	hasValues, err := results.HasValues(propertyName)
 	if err != nil {
-		log.Fatalf(
-			"ERROR: Failed to check if a matched value exists for property "+
-				"%s.\n", propertyName)
+		return "", fmt.Errorf(
+			"checking if %s has a value: %w", propertyName, err)
 	}
 
 	if !hasValues {
 		log.Printf("Property %s does not have a matched value.\n", propertyName)
-		return ""
+		return "", nil
 	}
 
-	return value
+	return value, nil
 }
+
+// function fail writes an error to the log and answers the request with a 500.
+func fail(w http.ResponseWriter, err error) {
+	log.Printf("ERROR: %v\n", err)
+	http.Error(w, "The device could not be detected.",
+		http.StatusInternalServerError)
+}
+
+// detect is match, unless a test sets another function.
+var detect = match
 
 // Handler for web request
 func handler(w http.ResponseWriter, r *http.Request) {
@@ -159,10 +172,25 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	defer results.Free()
 
 	// Perform detection on mobile User-Agent
-	match(results, r.UserAgent())
-	browserName := getValue(results, "BrowserName")
-	screenPixelWidth := getValue(results, "ScreenPixelsWidth")
-	enterprise, missing := examples.Enterprise(results)
+	if err := detect(results, r.UserAgent()); err != nil {
+		fail(w, err)
+		return
+	}
+	browserName, err := getValue(results, "BrowserName")
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	screenPixelWidth, err := getValue(results, "ScreenPixelsWidth")
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	enterprise, missing, err := examples.ReadEnterprise(results)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	p := &Page{
 		BrowserName:       browserName,
 		ScreenPixelsWidth: screenPixelWidth,
@@ -201,7 +229,10 @@ func main() {
 	defer manager.Free()
 
 	http.HandleFunc("/", handler)
-	const port = 5151
+	listener, port, err := examples.Listen()
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Printf("Server listening on port: %d\n", port)
-	log.Fatal(http.ListenAndServe(fmt.Sprintf("localhost:%d", port), nil))
+	log.Fatal(http.Serve(listener, nil))
 }

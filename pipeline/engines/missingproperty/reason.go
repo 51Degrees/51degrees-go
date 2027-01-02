@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -58,6 +58,9 @@ type Context struct {
 	// Accessors names the typed accessors of the Element Data, counting
 	// those its type inherits.
 	Accessors []string
+	// Pipeline is the Pipeline the Element Data is from, whose Property
+	// metadata decides for an Engine in several. It can be nil.
+	Pipeline core.Pipeline
 }
 
 // Decide gives the error for a Property the Element Data does not hold, with
@@ -83,7 +86,7 @@ func Decide(property string, engines []Engine, ctx Context) *core.PropertyMissin
 		if e == nil {
 			continue
 		}
-		result = decideForEngine(property, e, ctx.Accessors)
+		result = decideForEngine(property, e, ctx)
 		if result.Reason != ReasonUnknown {
 			return result
 		}
@@ -97,21 +100,16 @@ func Decide(property string, engines []Engine, ctx Context) *core.PropertyMissin
 // decideForEngine gives the error one Engine gives for the Property. Names
 // are compared ignoring case, as the Element Data compares them when a
 // value is read.
-func decideForEngine(property string, e Engine, accessors []string) *core.PropertyMissingError {
+func decideForEngine(property string, e Engine, ctx Context) *core.PropertyMissingError {
 	key := e.DataKey()
 	cloud, isCloud := e.(CloudEngine)
-	loaded := true
-	if l, ok := e.(core.PropertiesLoader); ok {
-		loaded = l.PropertiesLoaded()
-	}
+	properties, loaded := core.PropertiesIn(e, ctx.Pipeline)
 
 	// Metadata that lists the Property. An On-premise Engine whose data file
 	// tier is not among the Property's tiers needs another data file, and
 	// otherwise a Property that is not available was excluded.
-	var properties []core.PropertyMetadata
 	listed := false
 	if loaded {
-		properties = e.Properties()
 		for _, p := range properties {
 			if !strings.EqualFold(p.Name, property) {
 				continue
@@ -147,7 +145,7 @@ func decideForEngine(property string, e Engine, accessors []string) *core.Proper
 	// An On-premise Engine whose metadata does not list the Property, where
 	// the Element Data has a typed accessor for it. The data tiers are not
 	// known, so the message leaves them out.
-	if !listed && containsFold(accessors, property) {
+	if !listed && containsFold(ctx.Accessors, property) {
 		return ForDataFileUpgrade(property, key, typeName(e), nil)
 	}
 	return Generic(property, key)

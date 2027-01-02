@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -158,5 +158,139 @@ func TestJSONBuilderNilValueKeepsEvidenceProperties(t *testing.T) {
 	if delayed["javascriptdelayexecution"] != true {
 		t.Errorf("javascriptdelayexecution is %v, want true",
 			delayed["javascriptdelayexecution"])
+	}
+}
+
+// typedRecord is Element Data of a type of its own, as the profiles of the
+// hardware profile lookup are.
+type typedRecord struct{ *core.BaseElementData }
+
+// ownJSONRecord is Element Data that writes its own JSON.
+type ownJSONRecord struct{ *core.BaseElementData }
+
+func (ownJSONRecord) MarshalJSON() ([]byte, error) {
+	return []byte(`"its own JSON"`), nil
+}
+
+// pointerJSONRecord is Element Data whose pointer writes its own JSON.
+type pointerJSONRecord struct{ *core.BaseElementData }
+
+func (*pointerJSONRecord) MarshalJSON() ([]byte, error) {
+	return []byte(`"its pointer's JSON"`), nil
+}
+
+// valueEngine writes one Property, records, with the value it holds.
+type valueEngine struct {
+	*core.BaseElement
+	value any
+}
+
+func newValueEngine(value any) *valueEngine {
+	return &valueEngine{BaseElement: core.NewBaseElement("devices",
+		core.NewWhitelistFilter(), nil), value: value}
+}
+
+func (e *valueEngine) Process(fd core.FlowData) error {
+	fd.GetOrAdd("devices", func(core.FlowData) core.ElementData {
+		return core.NewBaseElementData()
+	}).Set("records", e.value)
+	return nil
+}
+
+// A list whose items are Element Data of any type is written as a list of
+// objects with the values of each item. An item that is nil is null, and an
+// item that writes its own JSON keeps that form.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/pipeline-elements/json-builder.md?plain=1#L75-L79
+func TestJSONBuilderListsOfElementData(t *testing.T) {
+	record := func() *core.BaseElementData {
+		d := core.NewBaseElementData()
+		d.Set("Model", engines.NewAspectPropertyValue("X1"))
+		return d
+	}
+	object := map[string]any{"model": "X1"}
+	for _, test := range []struct {
+		name  string
+		value any
+		want  []any
+	}{
+		{"pointers", []*typedRecord{{record()}, nil}, []any{object, nil}},
+		{"structs", []typedRecord{{record()}}, []any{object}},
+		{"Element Data", []core.ElementData{record(), nil}, []any{object, nil}},
+		{"an Aspect Property Value", engines.NewAspectPropertyValue(
+			[]*typedRecord{{record()}}), []any{object}},
+		{"no items", []*typedRecord{}, []any{}},
+		{"items with their own JSON", []ownJSONRecord{{record()}},
+			[]any{"its own JSON"}},
+		{"items whose pointer has its own JSON", []pointerJSONRecord{{record()}},
+			[]any{"its pointer's JSON"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			devices, _ := buildJSON(t, newValueEngine(test.value))["devices"].(map[string]any)
+			if got := devices["records"]; !reflect.DeepEqual(got, test.want) {
+				t.Errorf("records is %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// itemMetadataEngine writes a list of records whose Properties are described
+// by the ItemProperties of the list's own metadata.
+type itemMetadataEngine struct{ *core.BaseElement }
+
+func newItemMetadataEngine() *itemMetadataEngine {
+	e := &itemMetadataEngine{BaseElement: core.NewBaseElement("Hardware",
+		core.NewWhitelistFilter(), nil)}
+	e.SetProperties([]core.PropertyMetadata{
+		{Name: "Script", Element: e, Available: true, DelayExecution: true},
+		{Name: "Profiles", Element: e, Available: true,
+			ItemProperties: []core.PropertyMetadata{
+				{Name: "ItemScript", Element: e, Available: true,
+					DelayExecution: true},
+				{Name: "Delayed", Element: e, Available: true,
+					DelayExecution: true},
+				{Name: "Model", Element: e, Available: true,
+					EvidenceProperties: []string{"Script", "Plain"}},
+				{Name: "Vendor", Element: e, Available: true,
+					EvidenceProperties: []string{"hardware.profiles.itemscript"}},
+				{Name: "Plain", Element: e, Available: true},
+			}},
+	})
+	return e
+}
+
+func (e *itemMetadataEngine) Process(fd core.FlowData) error {
+	d := fd.GetOrAdd("Hardware", func(core.FlowData) core.ElementData {
+		return core.NewBaseElementData()
+	})
+	record := core.NewBaseElementData()
+	record.Set("ItemScript", core.JavaScript("item()"))
+	record.Set("Delayed", engines.NoValue[string]("not gathered yet"))
+	record.Set("Model", engines.NoValue[string]("no model"))
+	record.Set("Vendor", nil)
+	record.Set("Plain", "x")
+	d.Set("Script", core.JavaScript("script()"))
+	d.Set("Profiles", []core.ElementData{record})
+	return nil
+}
+
+// A Property of a record has delayexecution and evidenceproperties from its
+// own metadata, which is in the ItemProperties of the list, by the same rules
+// as a top-level Property.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/pipeline-elements/json-builder.md?plain=1#L68-L79
+func TestJSONBuilderRecordMetaProperties(t *testing.T) {
+	hardware, _ := buildJSON(t, newItemMetadataEngine())["hardware"].(map[string]any)
+	want := []any{map[string]any{
+		"itemscript":               "item()",
+		"itemscriptdelayexecution": true,
+		"delayed":                  nil,
+		"delayednullreason":        "not gathered yet",
+		"model":                    nil,
+		"modelnullreason":          "no model",
+		"modelevidenceproperties":  []any{"hardware.script"},
+		"vendorevidenceproperties": []any{"hardware.profiles.itemscript"},
+		"plain":                    "x",
+	}}
+	if got := hardware["profiles"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("profiles is %v, want %v", got, want)
 	}
 }

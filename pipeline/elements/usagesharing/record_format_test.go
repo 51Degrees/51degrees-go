@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -69,7 +69,7 @@ func TestRecordHasNoBadSchemaOrCDATA(t *testing.T) {
 	e := &Element{}
 	rec := &record{sessionID: "s", evidence: map[string]string{"header.x": "a\x01b"}}
 	var b strings.Builder
-	e.writeDevice(&b, rec, nil, true)
+	e.writeDevice(&b, rec, true)
 	out := b.String()
 	if strings.Contains(out, "BadSchema") || strings.Contains(out, "CDATA") ||
 		strings.Contains(out, "TRUNCATED BY USAGE SHARING") {

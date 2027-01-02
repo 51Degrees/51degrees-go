@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -66,8 +66,8 @@ func modified(t *testing.T, path string) time.Time {
 // An example is given its own data file, a copy of the one the settings name,
 // in a new folder beside it, and the folder is removed
 // afterwards. Other variables are kept. Setting the modification time of the
-// example's own file, as the reload example does, or renaming a file over it,
-// as an update does, leaves the named file as it was.
+// example's own file, or renaming a file over it, as an update does, leaves the
+// named file as it was.
 func TestAnExampleIsGivenItsOwnDataFile(t *testing.T) {
 	for _, name := range []string{dataFileVariable} {
 		t.Run(name, func(t *testing.T) {
@@ -95,8 +95,8 @@ func TestAnExampleIsGivenItsOwnDataFile(t *testing.T) {
 				t.Errorf("the example's own file holds %q", got)
 			}
 
-			// The reload example sets the modification time of its data
-			// file so that the engine reloads it.
+			// The example's own file is a copy, so its modification time is
+			// its own.
 			before := modified(t, shared)
 			later := before.Add(time.Hour)
 			if err := os.Chtimes(own, later, later); err != nil {

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -156,9 +156,9 @@ func metadataCloud() http.Handler {
 }
 
 // A cloud Property's metadata carries what the cloud service gives for it,
-// being whether it delays execution, the Properties that are its Evidence
-// and its item Properties, so the JSON Builder can write delayexecution and
-// evidenceproperties for it as .NET does.
+// being whether it delays execution, the Properties that are its Evidence,
+// its item Properties, and the data tier of its product, so the JSON Builder
+// can write delayexecution and evidenceproperties for it as .NET does.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/json-builder.md
 func TestCloudPropertiesCarryTheirMetadata(t *testing.T) {
 	srv := httptest.NewServer(metadataCloud())
@@ -186,11 +186,28 @@ func TestCloudPropertiesCarryTheirMetadata(t *testing.T) {
 		t.Fatalf("profiles has the item Properties %+v, want profileid",
 			profiles.ItemProperties)
 	}
+	for _, pm := range []core.PropertyMetadata{js, profiles,
+		profiles.ItemProperties[0]} {
+		if !reflect.DeepEqual(pm.DataTiersWherePresent, []string{"CloudV4"}) {
+			t.Errorf("%s has the data tiers %v, want [CloudV4]", pm.Name,
+				pm.DataTiersWherePresent)
+		}
+	}
 	item := profiles.ItemProperties[0]
 	if item.Name != "profileid" || item.Category != "Device" ||
 		!item.Available || item.Element != profiles.Element {
 		t.Errorf("the item Property is %+v, want profileid of the device "+
 			"engine", item)
+	}
+}
+
+// A product with no data tier gives its Properties no data tiers.
+func TestAProductWithNoDataTierGivesNone(t *testing.T) {
+	products := map[string]requestengine.ProductMeta{"device": {
+		Properties: []requestengine.PropertyMeta{{Name: "ismobile"}}}}
+	props := productMetadata(products, nil, "device")
+	if len(props) != 1 || len(props[0].DataTiersWherePresent) != 0 {
+		t.Errorf("the metadata is %+v, want ismobile with no data tiers", props)
 	}
 }
 

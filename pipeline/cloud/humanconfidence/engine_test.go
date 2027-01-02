@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,6 +29,7 @@ package humanconfidence_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
 	"log/slog"
 	"net/http"
@@ -44,6 +45,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/cloud/requestengine"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/derivedproperty"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/usagesharing"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/missingproperty"
 )
@@ -662,15 +664,17 @@ func TestTheEngineMustFollowTheCloudRequestEngine(t *testing.T) {
 	}
 }
 
-// The engine names the Evidence it reads, the sealed result and the page
-// id, so the web integration passes them on, and a cache key or an ETag made
-// from the Pipeline's filter changes with them.
-func TestTheEngineNamesTheEvidenceItReads(t *testing.T) {
+// The engine accepts no Evidence, as no Cloud Aspect Engine does. The Cloud
+// Request Engine accepts the sealed result and the page id.
+func TestTheEngineAcceptsNoEvidence(t *testing.T) {
 	filter := humanconfidence.New(nil).EvidenceKeyFilter()
 	for _, key := range []string{"query.humanconfidence", "query.humanconfidencepage"} {
-		if !filter.Include(key) {
-			t.Errorf("the filter leaves out %s", key)
+		if filter.Include(key) {
+			t.Errorf("the engine accepts %s", key)
 		}
+	}
+	if keys := filter.(interface{ Keys() []string }).Keys(); len(keys) != 0 {
+		t.Errorf("the engine lists the keys %v, want none", keys)
 	}
 }
 
@@ -694,6 +698,60 @@ func TestASealedResultRedeemsWithItsPagesTransaction(t *testing.T) {
 	for field := range form {
 		if strings.EqualFold(field, "challenge") || strings.EqualFold(field, "humanconfidencepage") {
 			t.Errorf("the call held %s", field)
+		}
+	}
+}
+
+// A sealed result redeems with a Usage Sharing Element in the Pipeline, which
+// shares neither it nor its page id.
+func TestASealedResultRedeemsWithUsageSharingInThePipeline(t *testing.T) {
+	var mu sync.Mutex
+	var shared strings.Builder
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, err := gzip.NewReader(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if _, err := io.Copy(&shared, body); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer receiver.Close()
+	c := newFakeCloud(t)
+	first, engine := build(t, c, io.Discard)
+	p, err := core.NewPipelineBuilder().
+		AddFlowElement(first.GetElement(requestengine.DataKey)).
+		AddFlowElement(engine).
+		AddFlowElement(usagesharing.NewBuilder().
+			SetSharePercentage(1).
+			SetMinimumEntriesPerMessage(1).
+			SetShareUsageURL(receiver.URL).
+			Build()).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := newPage(t, p)
+	fd := processFrom(t, p, sealedHigh, requestengine.PageEvidence, page.ID(),
+		"query.51D_answer", "the-answer")
+	want(t, fd, engine, "High", humanconfidence.Active)
+	if got := c.lastForm().Get("humanconfidence"); got != sealedHigh {
+		t.Errorf("the call held the sealed result %q", got)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(shared.String(), "the-answer") {
+		t.Errorf("the answer isn't shared: %s", shared.String())
+	}
+	for _, value := range []string{sealedHigh, page.ID()} {
+		if strings.Contains(shared.String(), value) {
+			t.Errorf("%s is shared", value)
 		}
 	}
 }

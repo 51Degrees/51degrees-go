@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // productTestKey is the made-up license key the product tests put in the
@@ -157,6 +158,9 @@ func TestPull_FollowsTheProductOfTheDataFile(t *testing.T) {
 			d := newFakeDistributor("IPIV4Enterprise", "V4TAC")
 			defer d.server.Close()
 			updater, log := productUpdater(t, d, product)
+			updater.SetPublishedDateFunc(func() time.Time {
+				return time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
+			})
 
 			_, downloaded, err := updater.pull(make(chan struct{}, 1))
 

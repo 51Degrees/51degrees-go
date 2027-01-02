@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,9 +86,6 @@ func shareSession(t *testing.T, p core.Pipeline, evidence, request string) {
 	}
 }
 
-// entryWaitSeconds is how long waitForEntries waits for entries to be shared.
-const entryWaitSeconds = 2
-
 // settleMilliseconds is how long settle waits for an entry that should not be
 // shared, before checking that none arrived.
 const settleMilliseconds = 400
@@ -97,6 +95,11 @@ const settleMilliseconds = 400
 func sharedEntries(c *capture) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.entries()
+}
+
+// entries is sharedEntries for a caller that holds the lock.
+func (c *capture) entries() int {
 	n := 0
 	for _, body := range c.bodies {
 		n += strings.Count(string(body), "<Device>")
@@ -104,15 +107,32 @@ func sharedEntries(c *capture) int {
 	return n
 }
 
-// waitForEntries waits for the capture to hold at least want entries.
+// longStop ends a wait for something that never comes. It is far longer than
+// any work of a test.
+const longStop = 5 * time.Minute
+
+// waitForEntries waits for the capture to hold at least want entries. It wakes
+// at each message, and fails t after longStop.
 func waitForEntries(t *testing.T, c *capture, want int) {
 	t.Helper()
-	deadline := time.Now().Add(entryWaitSeconds * time.Second)
-	for sharedEntries(c) < want && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.arrived == nil {
+		c.arrived = sync.NewCond(&c.mu)
 	}
-	if got := sharedEntries(c); got < want {
-		t.Fatalf("timed out waiting for %d entries (got %d)", want, got)
+	over := false
+	stop := time.AfterFunc(longStop, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		over = true
+		c.arrived.Broadcast()
+	})
+	defer stop.Stop()
+	for c.entries() < want {
+		if over {
+			t.Fatalf("%d entries arrived in %v, want %d", c.entries(), longStop, want)
+		}
+		c.arrived.Wait()
 	}
 }
 

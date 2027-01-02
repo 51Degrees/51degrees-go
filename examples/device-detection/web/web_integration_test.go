@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,6 +29,7 @@ User-Agent strings.
 
 import (
 	"bytes"
+	"errors"
 	"html/template"
 	"log"
 	"net/http"
@@ -143,5 +144,30 @@ func TestHandlerShowsEnterprise(t *testing.T) {
 	}
 	if err := examples.CheckEnterprise(rr.Body.String()); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestFailAnswers500 checks the answer when the device can't be detected.
+func TestFailAnswers500(t *testing.T) {
+	rr := httptest.NewRecorder()
+	fail(rr, errors.New("a made-up error"))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("ERROR: Expected status code %v but got %v",
+			http.StatusInternalServerError, rr.Code)
+	}
+}
+
+// TestHandlerAnswers500 checks the handler's answer when the detection gives
+// an error.
+func TestHandlerAnswers500(t *testing.T) {
+	detect = func(*dd.ResultsHash, string) error {
+		return errors.New("a made-up error")
+	}
+	defer func() { detect = match }()
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(handler).ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("ERROR: Expected status code %v but got %v",
+			http.StatusInternalServerError, rr.Code)
 	}
 }

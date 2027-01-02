@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -26,11 +26,13 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 // Builder constructs a CloudRequestEngine, which authenticates with a
@@ -98,6 +100,15 @@ func endpointFromEnvironment() string {
 	}
 	return DefaultEndpoint
 }
+
+// String shows the endpoint.
+func (b Builder) String() string {
+	return "Builder{endpoint: " + hide(b.endpoint,
+		hiding.New(hiding.LicenseKeys(b.licenseKey)...)) + "}"
+}
+
+// GoString shows the endpoint.
+func (b Builder) GoString() string { return b.String() }
 
 // SetLogger sets the engine's logger.
 func (b *Builder) SetLogger(l *slog.Logger) *Builder { b.logger = l; return b }
@@ -247,6 +258,7 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 		httpClient:              client,
 		resourceKey:             resourceKey,
 		licenseKey:              licenseKey,
+		licenseKeys:             hiding.New(hiding.LicenseKeys(licenseKey)...),
 		requestedProperties:     requested,
 		origin:                  b.origin,
 		dataEndpoint:            dataEndpoint,
@@ -260,10 +272,19 @@ func (b *Builder) Build() (*CloudRequestEngine, error) {
 		now:                     now,
 	}
 	// The engine accepts the Evidence keys the cloud service gives, which
-	// the filter reads from the engine as discovery completes.
+	// the filter reads from the engine as discovery completes, and the sealed
+	// Human Confidence result with its page id.
 	e.BaseAspectEngine = engines.NewBaseAspectEngine(DataKey,
 		acceptedEvidence{e}, b.logger)
 	e.SetDataSourceTier("cloud")
+	e.SetProperties([]core.PropertyMetadata{{
+		Name:                  JSONResponseProperty,
+		Element:               e,
+		Type:                  reflect.TypeOf(""),
+		Available:             true,
+		DataTiersWherePresent: []string{e.DataSourceTier()},
+		Description:           "The raw JSON response body from the HTTP request.",
+	}})
 
 	if b.state != nil {
 		e.useState(b.state)

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2025 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -24,9 +24,13 @@
 @example reload_from_file/main.go
 # Reload from file example of using 51Degrees IP intelligence.
 
-This example illustrates how to use a single reference to the resource manager
-to use 51Degrees on-premise IP intelligence and invoke the reload functionality
-instead of maintaining a reference to the dataset directly.
+This example shows the on-premise engine loading its data file again with
+RefreshData, as an application does after it has replaced the file, while other
+goroutines look up IP addresses.
+
+RefreshData loads the file whatever its published date. The file watcher and
+CheckForUpdate load a file put in place only when it was published after the
+data in use.
 
 This example is available in full on [GitHub](https://github.com/51Degrees/51degrees-go/tree/main/examples/ip-intelligence/reload_from_file).
 
@@ -59,8 +63,9 @@ engine, err := ipi_onpremise.New(
 	ipi_onpremise.WithDataFile(params.DataFile),
 	// Enable automatic updates.
 	Ipi_onpremise.WithAutoUpdate(false),
-	// File System Watcher is by default enabled
-	ipi_onpremise.WithFileWatch(true),
+	// The example loads the data file again itself, so it does not need the
+	// file watcher, which is on by default
+	ipi_onpremise.WithFileWatch(false),
 	// Every property the data file has, which an empty list asks for
 	ipi_onpremise.WithProperties([]string{}),
 )
@@ -87,7 +92,7 @@ ipi_onpremise.WithAutoUpdate(false),
 <b>WithFileWatch</b> enables or disables file watching in case 3rd party updates the data file
 
 ```
-ipi_onpremise.WithFileWatch(true),
+ipi_onpremise.WithFileWatch(false),
 ```
 <br/>
 <b>WithProperties</b> (Optional) Configures the list of properties to be returned. An empty list, as here, returns every property the data file has, so the engine is made whatever free data file the example is given. The network properties the example reports are listed afterwards as needing the Enterprise data file when the file has no values for them.
@@ -299,9 +304,7 @@ func runReloadFromFile(engine *ipi_onpremise.Engine, params *common.ExampleParam
 	go performDetectionIterations(engine, &wg, actReport, params)
 
 	for actReport.EvidenceProcessed < actReport.EvidenceCount {
-		currentTime := time.Now().Local()
-
-		if err := os.Chtimes(params.DataFile, currentTime, currentTime); err != nil {
+		if err := engine.RefreshData(); err != nil {
 			reloadFails++
 		} else {
 			reloads++
@@ -347,8 +350,9 @@ func main() {
 				// Enable automatic updates.
 				ipi_onpremise.WithAutoUpdate(false),
 				ipi_onpremise.WithTempDataCopy(false),
-				// File System Watcher is by default enabled
-				ipi_onpremise.WithFileWatch(true),
+				// The example loads the data file again itself, so it does
+				// not need the file watcher, which is on by default
+				ipi_onpremise.WithFileWatch(false),
 				// Every property the data file has, which is what an empty
 				// list asks for. The C library will not make an engine for a
 				// data file that has none of the properties a list names, so

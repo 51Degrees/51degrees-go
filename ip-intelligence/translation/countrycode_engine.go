@@ -1,10 +1,10 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2025 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
- * This Original Work is licensed under the European Union Public Licence (EUPL)
- * v.1.2 and is subject to its terms as set out below.
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
  *
  * If a copy of the EUPL was not distributed with this file, You can obtain
  * one at https://opensource.org/licenses/EUPL-1.2.
@@ -25,6 +25,7 @@ package translation
 import (
 	"log/slog"
 
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	pltranslation "github.com/51Degrees/51degrees-go/pipeline/v4/elements/translation"
 )
 
@@ -63,4 +64,21 @@ func (b *CountryCodeTranslationEngineBuilder) Build() (*pltranslation.Engine, er
 		builder.AddSourceContent(name, content)
 	}
 	return builder.Build()
+}
+
+// CountryCodeBuilderName is the name a configuration file gives the engine's
+// builder. Registered under it, CountryCodeFactory also builds an element
+// named CountryCodeTranslationEngine.
+const CountryCodeBuilderName = "CountryCodeTranslationEngineBuilder"
+
+// CountryCodeFactory builds the engine CountryCodeTranslationEngineBuilder
+// builds from configuration for core.BuilderRegistry. It reads no build
+// parameters.
+// See https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/features/pipeline-configuration.md?plain=1#L8-L10
+func CountryCodeFactory(_ map[string]any, logger *slog.Logger) (core.FlowElement, error) {
+	engine, err := NewCountryCodeTranslationEngineBuilder(logger).Build()
+	if err != nil {
+		return nil, err
+	}
+	return engine, nil
 }

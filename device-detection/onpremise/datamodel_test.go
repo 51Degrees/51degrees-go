@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,7 +29,7 @@ import "testing"
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/device-detection-specification/usage-examples.md?plain=1#L166-L184
 func TestEngineGivesTheDataModel(t *testing.T) {
 	engine, err := New(
-		WithDataFile("../51Degrees-LiteV4.1.hash"),
+		WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false),
 		WithProperties([]string{"IsMobile"}),
 	)

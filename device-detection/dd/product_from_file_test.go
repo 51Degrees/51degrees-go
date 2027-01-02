@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -32,13 +32,14 @@ import (
 // is V4 followed by the name the loaded data file gives itself, and the
 // manager's own memory tracking finds nothing allocated by the read.
 func TestGetProductFromFile(t *testing.T) {
+	dataFile := testDataFilePath(t)
 	var product string
 	var err error
 	left := allocatedDuring(func() {
-		product, err = GetProductFromFile(testDataFilePath)
+		product, err = GetProductFromFile(dataFile)
 	})
 	if err != nil {
-		t.Fatalf("the product of %s could not be read: %v", testDataFilePath, err)
+		t.Fatalf("the product of %s could not be read: %v", dataFile, err)
 	}
 	if left != 0 {
 		t.Errorf("%d bytes of native memory were not freed", left)
@@ -48,7 +49,7 @@ func TestGetProductFromFile(t *testing.T) {
 			t.Errorf("the header names the product %q, want %q", product, want)
 		}
 	}, t)
-	if filepath.Base(testDataFilePath) == testLiteDataFile && product != "V4Lite" {
+	if filepath.Base(dataFile) == testLiteDataFile && product != "V4Lite" {
 		t.Errorf("the free data file is of the product %q, want V4Lite", product)
 	}
 }

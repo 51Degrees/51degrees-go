@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -148,7 +148,7 @@ func (p *pipeline) currentProperties() []PropertyMetadata {
 	defer p.propertiesMu.Unlock()
 	if !p.propertiesLoaded.Load() {
 		var loaded bool
-		p.properties, loaded = gatherProperties(p.elements)
+		p.properties, loaded = gatherProperties(p.elements, p)
 		p.propertiesLoaded.Store(loaded)
 	}
 	return p.properties
@@ -164,16 +164,49 @@ type PropertiesLoader interface {
 	PropertiesLoaded() bool
 }
 
-// gatherProperties returns the Property metadata of elements, and whether
-// every element has loaded its Properties.
-func gatherProperties(elements []FlowElement) ([]PropertyMetadata, bool) {
+// PipelineProperties is implemented by a Flow Element whose Property metadata
+// depends on the Pipeline it is in, such as a Cloud Aspect Engine, which has
+// the Properties of the Cloud Request Engine before it.
+type PipelineProperties interface {
+	// PropertiesIn gives the element's Property metadata in p and whether it
+	// is known yet. given is what the element's Properties gives. The last
+	// result is false where that and PropertiesLoaded are right for p.
+	PropertiesIn(p Pipeline, given []PropertyMetadata) (props []PropertyMetadata,
+		loaded, differs bool)
+}
+
+// PropertiesIn returns the Property metadata that e, a Flow Element, has in p,
+// and whether e has loaded it. An element that is not a PipelineProperties has
+// the same metadata in every Pipeline.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/advanced-features/multi-pipeline-elements.md?plain=1#L16-L19
+func PropertiesIn(e interface{ Properties() []PropertyMetadata },
+	p Pipeline) ([]PropertyMetadata, bool) {
+	if group, ok := e.(*ParallelElements); ok {
+		return gatherProperties(group.children, p)
+	}
+	loaded := true
+	if l, ok := e.(PropertiesLoader); ok {
+		loaded = l.PropertiesLoaded()
+	}
+	given := e.Properties()
+	if in, ok := e.(PipelineProperties); ok && p != nil {
+		if props, known, differs := in.PropertiesIn(p, given); differs {
+			return props, known
+		}
+	}
+	return given, loaded
+}
+
+// gatherProperties returns the Property metadata elements have in p, and
+// whether every element has loaded its Properties. With no p it is the
+// metadata each element's Properties gives.
+func gatherProperties(elements []FlowElement, p Pipeline) ([]PropertyMetadata, bool) {
 	var props []PropertyMetadata
 	loaded := true
 	for _, e := range elements {
-		props = append(props, e.Properties()...)
-		if l, ok := e.(PropertiesLoader); ok && !l.PropertiesLoaded() {
-			loaded = false
-		}
+		in, known := PropertiesIn(e, p)
+		props = append(props, in...)
+		loaded = loaded && known
 	}
 	return props, loaded
 }
@@ -218,11 +251,11 @@ func (p *pipeline) process(fd *flowData) error {
 			if fe.Element != nil {
 				key = fe.Element.DataKey()
 			}
-			p.logger.Error("error during flow element processing", "element", key, "error", fe.Err)
+			p.logger.Error("error during flow element processing", "element", key, "error", ErrorLogText(fmt.Sprint(fe.Err), fd))
 		}
 		return nil
 	}
-	return &ProcessError{Errors: fd.Errors()}
+	return newProcessError(fd.Errors(), fd)
 }
 
 // processElement runs a single element, converting any panic into a collected
@@ -230,7 +263,7 @@ func (p *pipeline) process(fd *flowData) error {
 func (p *pipeline) processElement(e FlowElement, fd *flowData) {
 	defer func() {
 		if r := recover(); r != nil {
-			fd.AddError(fmt.Errorf("panic processing element '%s': %v", e.DataKey(), r), e)
+			fd.AddError(panicError(e, r, fd), e)
 		}
 	}()
 	if err := e.Process(fd); err != nil {

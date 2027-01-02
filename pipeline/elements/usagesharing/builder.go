@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -143,7 +143,8 @@ func (b *Builder) SetShareUsageURL(url string) *Builder { b.shareURL = url; retu
 
 // SetRepeatEvidenceInterval sets how long after Evidence is shared that
 // identical Evidence is not shared again. A repeat after that is shared and
-// starts a new interval.
+// starts a new interval. Evidence that is never shared isn't compared, so
+// requests that differ only in it count as identical.
 func (b *Builder) SetRepeatEvidenceInterval(d time.Duration) *Builder {
 	b.repeatInterval = d
 	return b
@@ -283,7 +284,7 @@ func (b *Builder) Build() *Element {
 	e := &Element{
 		BaseElement: core.NewBaseElement(DataKey, nil, b.logger),
 		cfg:         cfg,
-		httpClient:  client,
+		httpClient:  sendingClient(client),
 		queue:       make(chan *record, queueSize),
 		stop:        make(chan struct{}),
 		tracker:     tr,
@@ -309,12 +310,22 @@ func (b *Builder) Build() *Element {
 const prefixSession = "session"
 
 // neverShared lists the keys that are never shared, matched as the whole key
-// or after a ".".
+// or after a ".". "humanconfidence" is a sealed Human Confidence result and
+// "humanconfidencepage" the page id it is sent back with, which only the
+// server that served the page may use.
 var neverShared = []string{"id.email", "id.salt", "request-query",
-	"request-path", "header.cookie"}
+	"request-path", "header.cookie", "humanconfidence",
+	"humanconfidencepage"}
 
-// isNeverShared reports whether key is one of the neverShared keys.
+// isNeverShared reports whether key is one of the neverShared keys, one
+// core.IsNeverPassedOn gives, or one core.PassedOnValue leaves out.
 func isNeverShared(key string) bool {
+	if core.IsNeverPassedOn(key) {
+		return true
+	}
+	if _, ok := core.PassedOnValue(key, ""); !ok {
+		return true
+	}
 	key = strings.ToLower(key)
 	for _, n := range neverShared {
 		if key == n || strings.HasSuffix(key, "."+n) {

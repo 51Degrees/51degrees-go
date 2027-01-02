@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -62,11 +62,7 @@ func buildFromFile(t *testing.T, path string) (core.Pipeline, error) {
 // file as JSON.
 func dataFileParameter(t *testing.T) string {
 	t.Helper()
-	path, err := filepath.Abs(aspectDataFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return `"DataFile": "` + filepath.ToSlash(path) + `"`
+	return `"DataFile": "` + filepath.ToSlash(liteDataFile(t)) + `"`
 }
 
 // A Pipeline holding the engine is built from a configuration file, with the
@@ -126,11 +122,14 @@ func TestBuiltWithTheNamesUsedInCode(t *testing.T) {
 // that says why, and builds no engine.
 // See https://github.com/51Degrees/specifications/blob/dbaf099c712e2bd3a2a80bfb4eaf284b079f05eb/pipeline-specification/features/pipeline-configuration.md?plain=1#L8-L10
 func TestARefusedConfiguration(t *testing.T) {
+	// The options are checked before the data file is read, so this one need not
+	// exist.
+	const unreadFile = `"DataFile": "51Degrees-LiteV4.1.hash"`
 	for _, c := range []struct{ name, parameters, says string }{
 		{"no data file", `"AutoUpdate": false`, "DataFile"},
-		{"an unknown option", dataFileParameter(t) +
+		{"an unknown option", unreadFile +
 			`, "AutoUpdate": false, "DataFiel": "x"`, "DataFiel"},
-		{"an unknown performance profile", dataFileParameter(t) +
+		{"an unknown performance profile", unreadFile +
 			`, "AutoUpdate": false, "PerformanceProfile": "Fastest"`, "Fastest"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

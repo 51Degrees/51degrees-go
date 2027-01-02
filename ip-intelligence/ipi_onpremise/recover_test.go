@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -79,7 +79,7 @@ func TestPanicInAPullIsLoggedAndPullingCarriesOn(t *testing.T) {
 	defer server.Close()
 	logs := &panicLog{trigger: pullingLine}
 	e := newReloadTestEngine(t,
-		WithDataFile(writeDataFile(t, readGoodFile(t))),
+		WithDataFile(writeDataFile(t, withPastNextUpdate(t, readGoodFile(t)))),
 		WithDataUpdateUrl(server.URL),
 		WithPollingInterval(1),
 		WithRandomization(0),
@@ -105,7 +105,7 @@ func TestPanicInAPullIsLoggedAndPullingCarriesOn(t *testing.T) {
 // and a later pulled file is loaded.
 func TestPanicInAPulledReloadIsLoggedAndReloadingCarriesOn(t *testing.T) {
 	before := engineGoroutines()
-	good := readGoodFile(t)
+	good := withPastNextUpdate(t, readGoodFile(t))
 	server := newUpdateServer()
 	defer server.Close()
 	logs := &panicLog{trigger: loadedLine}
@@ -118,9 +118,12 @@ func TestPanicInAPulledReloadIsLoggedAndReloadingCarriesOn(t *testing.T) {
 		WithCustomLogger(logs))
 	answer := e.asnName(t)
 	marked := markedGoodFile(t, good, e.published())
+	// A file published a day later is loaded, so its reload logs the line
+	// that panics.
+	nextDay := datedGoodFile(t, good, e.published(), e.published().AddDate(0, 0, 1))
 	logs.armed.Store(true)
 
-	server.publish(good)
+	server.publish(nextDay)
 	waitFor(t, "the panic to be logged", func() bool {
 		return logs.has("An unhandled error occurred while checking for automatic updates for engine 'IpiOnPremiseEngine'", recoverTestPanic)
 	})
@@ -152,9 +155,12 @@ func TestPanicInAWatchedReloadIsLoggedAndWatchingCarriesOn(t *testing.T) {
 		WithTempDataCopy(true),
 		WithCustomLogger(logs))
 	marked := markedGoodFile(t, good, e.published())
+	// A file published a day later is loaded, so its reload logs the line
+	// that panics.
+	nextDay := datedGoodFile(t, good, e.published(), e.published().AddDate(0, 0, 1))
 	logs.armed.Store(true)
 
-	replaceFile(t, data, good)
+	replaceFile(t, data, nextDay)
 	waitFor(t, "the panic to be logged", func() bool {
 		return logs.has("An unhandled error occurred while checking for automatic updates for engine 'IpiOnPremiseEngine'",
 			recoverTestPanic)

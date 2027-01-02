@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -22,7 +22,10 @@
 
 package core
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // EvidenceKeyFilter describes the Evidence keys that a Flow Element (or
 // Pipeline) can make use of. All Flow Elements MUST be able to describe their
@@ -125,4 +128,27 @@ func (f *AggregateFilter) Keys() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// UnlistedVaryLister is implemented by filters whose element's result can
+// change with a header that Keys leaves out. The Vary header names such a
+// header as well.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/advertize-accepted-evidence.md#vary-header
+type UnlistedVaryLister interface {
+	// UnlistedVaryKeys returns the header Evidence keys, in lowercase, that the
+	// Vary header names beside those of Keys.
+	UnlistedVaryKeys() []string
+}
+
+// UnlistedVaryKeys returns the union of the keys that the constituent filters
+// give, sorted and de-duplicated.
+func (f *AggregateFilter) UnlistedVaryKeys() []string {
+	var out []string
+	for _, sub := range f.filters {
+		if lister, ok := sub.(UnlistedVaryLister); ok {
+			out = append(out, lister.UnlistedVaryKeys()...)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
 }

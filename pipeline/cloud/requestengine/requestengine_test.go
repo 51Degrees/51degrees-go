@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,9 +25,11 @@ package requestengine
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +37,7 @@ import (
 	"time"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines/missingproperty"
 )
 
 // cloudServer is a fake 51Degrees cloud service for tests. It keeps what the
@@ -45,7 +48,9 @@ type cloudServer struct {
 	jsonBody   string
 	// products, if not empty, replaces the default answer to the accessible
 	// Properties.
-	products     string
+	products string
+	// evidenceKeys, if not empty, replaces the default accepted Evidence.
+	evidenceKeys string
 	mu           sync.Mutex
 	lastForm     url.Values
 	lastOrigin   string
@@ -62,6 +67,10 @@ func (c *cloudServer) handler() http.Handler {
 		w.Write([]byte(`{"Products":{"device":{"DataTier":"CloudV4","Properties":[{"Name":"ismobile","Type":"Bool","Category":"Device"}]}}}`))
 	})
 	mux.HandleFunc("/evidencekeys", func(w http.ResponseWriter, r *http.Request) {
+		if c.evidenceKeys != "" {
+			w.Write([]byte(c.evidenceKeys))
+			return
+		}
 		w.Write([]byte(`["header.user-agent","query.user-agent"]`))
 	})
 	mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +116,7 @@ func TestCloudRequestSuccess(t *testing.T) {
 	fd := p.CreateFlowData()
 	fd.AddEvidence("query.user-agent", "ua-query")
 	fd.AddEvidence("header.user-agent", "ua-header")
-	fd.AddEvidence("query.extra", "extra-value") // not in evidencekeys
+	fd.AddEvidence("header.extra", "extra-value") // not in evidencekeys
 	if err := fd.Process(); err != nil {
 		t.Fatalf("process: %v", err)
 	}
@@ -135,6 +144,59 @@ func TestCloudRequestSuccess(t *testing.T) {
 	// Evidence the cloud service does not list is sent too.
 	if got := cs.lastForm.Get("extra"); got != "extra-value" {
 		t.Fatalf("evidence not in evidencekeys was sent as %q, want extra-value", got)
+	}
+}
+
+// The engine lists json-response, so the Pipeline's Property metadata holds it.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/properties.md#property-metadata
+func TestTheEngineListsItsJSONResponse(t *testing.T) {
+	srv := httptest.NewServer((&cloudServer{jsonBody: `{}`}).handler())
+	defer srv.Close()
+	e := buildEngine(t, srv)
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	props := p.Properties()
+	if len(props) != 1 {
+		t.Fatalf("the Pipeline lists %+v, want json-response alone", props)
+	}
+	got := props[0]
+	if got.Name != JSONResponseProperty || got.Element != core.FlowElement(e) ||
+		got.Type != reflect.TypeOf("") || !got.Available ||
+		got.Description == "" ||
+		!reflect.DeepEqual(got.DataTiersWherePresent, []string{e.DataSourceTier()}) {
+		t.Errorf("the Pipeline lists %+v, want json-response of the engine, "+
+			"a string that is available", got)
+	}
+}
+
+// With no request made, a read of json-response gives the reason Unknown, as
+// the Property is in the engine's own data tier.
+func TestAReadWithNoRequestNamesNoDataFile(t *testing.T) {
+	srv := httptest.NewServer((&cloudServer{jsonBody: `{}`}).handler())
+	defer srv.Close()
+	e := buildEngine(t, srv)
+	e.recoveryUntil = time.Now().Add(time.Hour)
+	p, err := core.NewPipelineBuilder().AddFlowElement(e).Build()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	defer p.Close()
+	fd := p.CreateFlowData()
+	if err := fd.Process(); err == nil {
+		t.Fatal("the engine made a request in its recovery period")
+	}
+	data, err := fd.Get(DataKey)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	_, err = data.Get(JSONResponseProperty)
+	var missing *core.PropertyMissingError
+	if !errors.As(err, &missing) || missing.Reason != missingproperty.ReasonUnknown {
+		t.Errorf("the read gives %v, want the reason %s", err,
+			missingproperty.ReasonUnknown)
 	}
 }
 
@@ -182,6 +244,64 @@ func TestCloudRequestNon200(t *testing.T) {
 	err := processAndRead(p.CreateFlowData())
 	if err == nil || !strings.Contains(err.Error(), "status code '500'") {
 		t.Fatalf("expected status code error, got %v", err)
+	}
+}
+
+// The message of a 429 gives the value of its Retry-After header, whatever the
+// answer's content is, and any other answer's message is without it.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/exception-handling.md#cloud-request-exception
+func TestTheMessageOfA429GivesItsRetryAfter(t *testing.T) {
+	const given = " (Retry-After: 60)"
+	for _, tc := range []struct {
+		name, body, retryAfter string
+		status                 int
+		want                   string
+	}{
+		{"content", "slow down", "60", 429,
+			"returned status code '429' with content slow down" + given},
+		{"no content", "", "60", 429, "No data in response" + given},
+		{"one error", `{"errors":["slow down"]}`, "60", 429,
+			"cloud request error: slow down" + given},
+		{"two errors", `{"errors":["slow down","later"]}`, "60", 429,
+			"cloud request error: slow down; later" + given},
+		{"a date", "slow down", "Fri, 01 Jan 2027 00:00:00 GMT", 429,
+			"slow down (Retry-After: Fri, 01 Jan 2027 00:00:00 GMT)"},
+		{"no header", "slow down", "", 429, "with content slow down"},
+		{"a 503", "slow down", "60", 503, "with content slow down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					io.WriteString(w, tc.body)
+				}))
+			defer srv.Close()
+			e, err := NewBuilder().SetResourceKey("test-key").
+				SetEndpoint(srv.URL + "/").SetHTTPClient(srv.Client()).
+				SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil))).Build()
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			_, postErr := e.makeDataRequest(url.Values{})
+			_, getErr := e.fetchEvidenceKeys()
+			for name, err := range map[string]error{"a data request": postErr,
+				"a discovery request": getErr} {
+				var cre *CloudRequestError
+				if !errors.As(err, &cre) || cre.StatusCode != tc.status {
+					t.Fatalf("%s gives %v, want a cloud request error", name, err)
+				}
+				got := strings.ReplaceAll(err.Error(),
+					" from cloud service at '"+srv.URL+"/json'", "")
+				got = strings.ReplaceAll(got,
+					" from cloud service at '"+srv.URL+"/evidencekeys'", "")
+				if !strings.HasSuffix(got, tc.want) {
+					t.Errorf("%s gives %q, want it to end %q", name, got, tc.want)
+				}
+			}
+		})
 	}
 }
 

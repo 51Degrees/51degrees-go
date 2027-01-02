@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -49,7 +49,8 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 					reached.Add(1)
 					io.WriteString(w, `{"derived":{"humanconfidence":"High"}}`)
 				}))
-			cs := &cloudServer{}
+			cs := &cloudServer{
+				evidenceKeys: `["query.humanconfidence"]`}
 			mux := http.NewServeMux()
 			mux.Handle("/", cs.handler())
 			mux.HandleFunc("/json", func(w http.ResponseWriter, r *http.Request) {
