@@ -368,6 +368,25 @@ goes back to a pool.
 This follows the Pipeline specification's
 [thread-safety page](https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md).
 
+## Package name and version
+
+Each Flow Element in a 51Degrees package has the methods `PackageName` and
+`PackageVersion`, which give the path of its Go module and the version of it
+in use, such as `github.com/51Degrees/51degrees-go/pipeline/v4` and `v4.6.2`.
+Both come from the build information Go puts in a program. The version is
+`(devel)` where the module is built from its folder.
+
+The methods are in the optional interface `core.PackageInfo`. Your own Flow
+Elements build and run without it, and have no package name, even where they
+embed a type from this module. To give yours a name and version, add the two
+methods. `core.ElementPackage` reads both from any Flow Element.
+
+Both methods can return what `core.ModulePath` and `core.ModuleVersion` give when
+called with the Flow Element.
+
+This follows the Pipeline specification's
+[package name and version](https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/conceptual-overview.md#package-name-and-version).
+
 ## Design notes
 
 This implementation follows a "hybrid" approach: public concepts and package

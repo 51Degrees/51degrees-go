@@ -76,6 +76,13 @@ func New(logger *slog.Logger) *Element {
 	return e
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process generates or increments the session id and sequence counter, and
 // writes both to Element Data and to Evidence.
 func (e *Element) Process(fd core.FlowData) error {

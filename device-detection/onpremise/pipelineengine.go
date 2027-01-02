@@ -121,6 +121,13 @@ func (p *PipelineEngine) Properties() []core.PropertyMetadata {
 // data file updates it offers.
 func (p *PipelineEngine) Engine() *Engine { return p.engine }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (p *PipelineEngine) PackageName() string { return core.ModulePath(p) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (p *PipelineEngine) PackageVersion() string { return core.ModuleVersion(p) }
+
 // Process detects the device from the evidence in the Flow Data that the
 // engine accepts, and adds the results as DeviceData, which reads no value
 // until one is requested.

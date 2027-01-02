@@ -355,6 +355,13 @@ func (e *CloudRequestEngine) PublicProperties() (map[string]ProductMeta, error) 
 	return cloneProducts(*e.products.Load()), nil
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *CloudRequestEngine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *CloudRequestEngine) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process builds the cloud request from the Evidence, starts it, and adds
 // Element Data whose json-response is a lazy property whose task is that
 // request, returning without waiting for the response. The task holds only

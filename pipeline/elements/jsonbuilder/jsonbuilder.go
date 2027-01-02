@@ -100,6 +100,13 @@ func (d *Data) JSON() string {
 	return ""
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process builds the JSON representation of the Flow Data. It fails and sets
 // no JSON when the query.sequence Evidence holds no integer, which means no
 // Sequence Element has run before it.

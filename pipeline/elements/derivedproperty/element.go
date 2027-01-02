@@ -139,6 +139,13 @@ func (e *Element) Scripts() []ScriptMetaData {
 	return out
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process evaluates every script and writes one value, or one value with no
 // value carrying a message, per script.
 func (e *Element) Process(fd core.FlowData) error {
