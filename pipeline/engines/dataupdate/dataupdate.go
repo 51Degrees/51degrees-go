@@ -247,7 +247,8 @@ type Service struct {
 }
 
 // New creates a Data Update Service. If logger is nil, slog.Default is used; if
-// client is nil, a client with a sensible timeout is used.
+// client is nil, a client with a sensible timeout is used. A check follows up
+// to 20 redirects. A client with its own CheckRedirect keeps it.
 func New(logger *slog.Logger, client *http.Client) *Service {
 	if logger == nil {
 		logger = slog.Default()
@@ -821,21 +822,49 @@ func (r *registration) httpUpdate() (Status, error) {
 	r.svc.logger.Info("Checking for update")
 	r.svc.logger.Info(fmt.Sprintf("Checking for update from '%s' for Engine '%s'", url, r.engineName))
 
-	req, err := http.NewRequest(http.MethodGet, target, nil)
-	if err != nil {
-		return StatusHTTPSError, core.MaskLicenseKeysInError(err, keys)
-	}
 	// When enabled, send If-Modified-Since so a server that honors it returns
 	// 304 instead of re-sending an unchanged file.
+	modifiedSince := ""
 	if r.cfg.UseIfModifiedSince {
 		if since, ok := r.conditionalSince(); ok {
-			req.Header.Set("If-Modified-Since", since.UTC().Format(http.TimeFormat))
+			modifiedSince = since.UTC().Format(http.TimeFormat)
 		}
 	}
 
-	resp, err := r.svc.httpClient.Do(req)
+	client := r.svc.checkClient()
+	resp, err := r.request(client, target, modifiedSince, url, keys)
 	if err != nil {
-		return StatusHTTPSError, r.accessError(url, err, keys)
+		return StatusHTTPSError, err
+	}
+	// The Distributor answers 300 for license keys that hold several products.
+	// The request is then made again for the product of the data file, unless
+	// it already names one.
+	// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/features/data-updates.md#license-keys-with-several-products
+	if resp.StatusCode == http.StatusMultipleChoices {
+		first := answeredBy(resp, target)
+		url, keys = shownAddress(first, keys)
+		var offered []string
+		if !namesProduct(target) && !namesProduct(first) {
+			offered = productsOffered(resp)
+		}
+		if len(offered) > 0 {
+			resp.Body.Close()
+			product, err := r.chooseProduct(offered, url, keys)
+			if err != nil {
+				return StatusHTTPSError, err
+			}
+			second, err := urlWithProduct(first, product)
+			if err != nil {
+				return StatusHTTPSError, requestError(err, keys)
+			}
+			r.svc.logger.Info(fmt.Sprintf("Requesting product '%s' from '%s' for Engine '%s'",
+				product, url, r.engineName))
+			url, keys = shownAddress(second, keys)
+			r.svc.logger.Info(fmt.Sprintf("Checking for update from '%s' for Engine '%s'", url, r.engineName))
+			if resp, err = r.request(client, second, modifiedSince, url, keys); err != nil {
+				return StatusHTTPSError, err
+			}
+		}
 	}
 	defer resp.Body.Close()
 
@@ -912,6 +941,25 @@ func (r *registration) httpUpdate() (Status, error) {
 
 	r.svc.logger.Info(fmt.Sprintf("Downloaded new data from '%s' for Engine '%s'", url, r.engineName))
 	return StatusSuccess, nil
+}
+
+// request makes one GET request of a check, with If-Modified-Since when
+// modifiedSince is given. shown is target as messages show it, and keys are its
+// license keys. The caller closes the body of the response.
+func (r *registration) request(client *http.Client, target, modifiedSince, shown string,
+	keys []string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, requestError(err, keys)
+	}
+	if modifiedSince != "" {
+		req.Header.Set("If-Modified-Since", modifiedSince)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, r.accessError(shown, err, keys)
+	}
+	return resp, nil
 }
 
 // distributorHost is the host of the 51Degrees Distributor.
@@ -1162,7 +1210,7 @@ var gzipMagic = []byte{0x1f, 0x8b}
 func (r *registration) accessError(url string, err error, keys []string) error {
 	return &CheckError{fmt.Sprintf(
 		"Error accessing data update service at '%s' for engine '%s'",
-		url, r.engineName), core.MaskLicenseKeysInError(err, keys)}
+		url, r.engineName), requestError(err, keys)}
 }
 
 // verifyContentMD5 checks the downloaded bytes against the server's Content-MD5

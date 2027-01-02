@@ -572,7 +572,7 @@ func withProduct(dataFileUrl, product string) (string, error) {
 	}
 	urlParsed, err := url.Parse(dataFileUrl)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse data file url: %w", err)
+		return "", fmt.Errorf("failed to parse data file url: %w", updateURLError(err, dataFileUrl))
 	}
 	if namesProduct(urlParsed.RawQuery) {
 		return dataFileUrl, nil
@@ -786,7 +786,7 @@ func (e *Engine) appendLicenceKey() error {
 func withLicenseKey(dataFileUrl, licenseKey string) (string, error) {
 	urlParsed, err := url.Parse(dataFileUrl)
 	if err != nil {
-		return "", err
+		return "", updateURLError(err, dataFileUrl)
 	}
 	query := urlParsed.Query()
 	query.Set("LicenseKeys", licenseKey)
