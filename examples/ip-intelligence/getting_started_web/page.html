@@ -31,7 +31,9 @@ file. <a href="{{.ContactUs}}">Contact us</a> for a copy.</p>
 {{end}}
 <h3>Evidence used</h3>
 <p>These are the values from your request that the engine uses. The
-address in the query is used before the one the connection came from.</p>
+address in the query is used before the one the connection came from. A value
+has to be one IP address, with or without a port. Any other value is passed
+over, and the next one is used if there is one.</p>
 <table>
 {{range .Evidence}}<tr><th>{{.Name}}</th> <td>{{.Value}}</td></tr>
 {{end}}</table>

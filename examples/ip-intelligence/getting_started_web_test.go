@@ -73,7 +73,7 @@ func TestGettingStartedWebFreeDataFile(t *testing.T) {
 			if !weightedCell.MatchString(page) {
 				t.Errorf("the page shows no RegisteredCountry with its weighting:\n%s", page)
 			}
-			for _, want := range []string{c.want, c.key,
+			for _, want := range []string{c.key + "</th> <td>" + c.want + "<",
 				"Town:</th> <td>needs the Enterprise data file"} {
 				if !strings.Contains(page, want) {
 					t.Errorf("the page lacks %q:\n%s", want, page)
@@ -155,10 +155,11 @@ func TestGettingStartedWebWithItsPortInUse(t *testing.T) {
 	defer listener.Close()
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 
+	program := buildWeb(t, webExample)
 	// The program ends by itself. The limit only ends one that does not.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, buildWeb(t, webExample))
+	command := exec.CommandContext(ctx, program)
 	command.Env = append(withoutSettings(os.Environ()),
 		"_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
 	command.WaitDelay = 10 * time.Second
