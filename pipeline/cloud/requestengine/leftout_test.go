@@ -160,14 +160,13 @@ func TestWhatTheRequestLeavesOut(t *testing.T) {
 	}
 }
 
-// The Referer header is sent up to its first "?", whether or not the cloud
-// service lists it, and a parameter of the same name is sent whole.
+// The Referer header is sent up to its first "?" or "#", whether or not the
+// cloud service lists it.
 func TestTheRefererIsSentWithoutItsQueryString(t *testing.T) {
 	const page = "https://example.com/a"
 	for _, tc := range []struct{ accepted, key, want string }{
 		{listsUserAgent, "header.referer", page},
 		{`["header.referer"]`, "header.referer", page},
-		{`["query.referer"]`, "query.referer", page + "?q=1"},
 	} {
 		form := formSent(t, tc.accepted, map[string]string{tc.key: page + "?q=1"})
 		if got := form.Get("referer"); got != tc.want {

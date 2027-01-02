@@ -150,7 +150,6 @@ func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, all map[str
 	if raw, ok := fd.Evidence().Get(PageEvidence); ok {
 		page = valueToString(raw)
 	}
-	deleteFields(evidence, pageField)
 	if !CarriesSealedResult(fd) {
 		deleteFields(evidence, sealedResultField)
 		if hasStraySealedResult(all) {
@@ -175,13 +174,19 @@ func (e *CloudRequestEngine) humanConfidenceFields(fd core.FlowData, all map[str
 	return transaction, ""
 }
 
+// isOtherResult reports whether key, in lower case, has the name of
+// sealedResultField and isn't HumanConfidenceEvidence.
+func isOtherResult(key string) bool {
+	return key != HumanConfidenceEvidence &&
+		isNamed(key, []string{sealedResultField})
+}
+
 // hasStraySealedResult reports whether all, the Evidence, holds a
 // humanconfidence that isn't blank under any key, whether or not the request
 // carries that key.
 func hasStraySealedResult(all map[string]any) bool {
 	for key, value := range all {
-		_, field := core.SplitEvidenceKey(key)
-		if strings.EqualFold(field, sealedResultField) &&
+		if isOtherResult(strings.ToLower(key)) &&
 			!isBlank(valueToString(value)) {
 			return true
 		}
