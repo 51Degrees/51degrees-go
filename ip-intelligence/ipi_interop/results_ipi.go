@@ -82,7 +82,7 @@ func (r *ResultsIpi) ResultsIpiFromIpAddress(ipAddress string) error {
 	exception := NewException()
 	defer exception.Free()
 
-	char := C.CString(ipAddress)
+	char := C.CString(addressText(ipAddress))
 	defer C.free(unsafe.Pointer(char))
 
 	C.ResultsIpiFromIpAddressString(

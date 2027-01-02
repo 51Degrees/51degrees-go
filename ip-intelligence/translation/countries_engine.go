@@ -105,6 +105,22 @@ func (b *CountriesTranslationEngineBuilder) Build() (*CountriesTranslationEngine
 	return newCountriesTranslationEngine(b.logger, sources, allCountries), nil
 }
 
+// CountriesBuilderName is the name a configuration file gives the engine's
+// builder. Registered under it, CountriesFactory also builds an element named
+// CountriesTranslationEngine.
+const CountriesBuilderName = "CountriesTranslationEngineBuilder"
+
+// CountriesFactory builds a CountriesTranslationEngine from configuration for
+// core.BuilderRegistry. It reads no build parameters.
+// See https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/features/pipeline-configuration.md?plain=1#L8-L10
+func CountriesFactory(_ map[string]any, logger *slog.Logger) (core.FlowElement, error) {
+	engine, err := NewCountriesTranslationEngineBuilder(logger).Build()
+	if err != nil {
+		return nil, err
+	}
+	return engine, nil
+}
+
 // newCountriesTranslationEngine builds the engine from country name sources,
 // each keyed by a file name that names its locale, and the known countries.
 // The English names are added as a source of their own, so that a request

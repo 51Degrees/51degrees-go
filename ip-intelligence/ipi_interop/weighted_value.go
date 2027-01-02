@@ -21,6 +21,8 @@
  * ********************************************************************* */
 package ipi_interop
 
+import "strings"
+
 // WeightedValue represents a returned value together with its confidence weight
 // (0.0-1.0). Unweighted properties report a weight of 1.0 (full confidence).
 // Weighted properties (whose values carry an intrinsic weight, e.g. Mcc and the
@@ -33,20 +35,33 @@ type WeightedValue struct {
 // Values is a map where each key is a string representing a property, and the value is a slice of WeightedValue pointers.
 type Values map[string][]*WeightedValue
 
-// GetValueByProperty retrieves the first value for the specified property (ignoring weight).
+// named gives the values of the property, whose name is matched as it is given first and then in any case.
+func (v Values) named(property string) []*WeightedValue {
+	if val, ok := v[property]; ok {
+		return val
+	}
+	for name, val := range v {
+		if strings.EqualFold(name, property) {
+			return val
+		}
+	}
+	return nil
+}
+
+// GetValueByProperty retrieves the first value for the specified property, by its name in any case (ignoring weight).
 // Use GetValueWeightByProperty, or range over the property's slice, when the weight is needed.
 // Returns the value and a boolean indicating success or failure.
 func (v Values) GetValueByProperty(property string) (interface{}, bool) {
-	if val, ok := v[property]; ok && len(val) > 0 {
+	if val := v.named(property); len(val) > 0 {
 		return val[0].Value, true
 	}
 	return "", false
 }
 
-// GetValueWeightByProperty retrieves the first value and its weight for the specified property.
+// GetValueWeightByProperty retrieves the first value and its weight for the specified property, by its name in any case.
 // Returns the value, weight, and a boolean indicating success or failure.
 func (v Values) GetValueWeightByProperty(property string) (interface{}, float64, bool) {
-	if val, ok := v[property]; ok && len(val) > 0 {
+	if val := v.named(property); len(val) > 0 {
 		return val[0].Value, val[0].Weight, true
 	}
 	return "", 0, false
