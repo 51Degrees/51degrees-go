@@ -197,10 +197,15 @@ settings (`TestGettingStartedCloudWithNoResourceKey`) and with the cloud
 service only when a key is set. The second,
 `examples/device-detection/cloud/getting_started`, does the same for Device
 Detection with no key, and builds its Pipeline from the options file
-`getting_started.json` beside it, so run it from its own folder. Its two
-tests never call the cloud service, as one runs it with no key and the other
-builds its Pipeline from the options file against a stand-in for the
-service. The third, `examples/device-detection/cloud/tac_lookup`, lists the
+`getting_started.json` beside it, which it finds from any folder, such as
+its module's folder, where an IDE runs it (`optionsPath` in `main.go`). A
+program built with `-trimpath`, or run where its source is not present, reads
+the file from the folder it runs in instead, and the example prints which file
+it reads. Its tests never call the cloud service,
+as one runs it with no key and the rest build its Pipeline from the options
+file against a stand-in for the service, three of them running the built
+example from another folder. The third,
+`examples/device-detection/cloud/tac_lookup`, lists the
 devices that match two TACs through the Hardware Profile Lookup Cloud Engine.
 TAC lookup needs a paid subscription, so with no key, or with a key that does
 not include it, the example says what is missing and ends without an error.

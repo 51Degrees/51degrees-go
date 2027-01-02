@@ -38,7 +38,7 @@ go env -w CGO_ENABLED=1
 
 - All examples under `dd` / `onpremise` directories are console program examples and are run using `go run`, except `onpremise/getting_started_web`, which is a web application and listens on the same port as `web` and `uach`.
 - Example under the `web` and `uach` directories are Go web applications that can also be run using `go run`. Each listens on port 5151, or on the port `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
-- The examples under `cloud` call the 51Degrees cloud service. `getting_started` and `tac_lookup` are console programs. Run each with `go run .` from its own folder, because `getting_started` reads the options file `getting_started.json` from the folder it runs in. `getting_started_web` is a web application that listens on the same port as `web` and `uach`.
+- The examples under `cloud` call the 51Degrees cloud service. `getting_started` and `tac_lookup` are console programs. `getting_started` reads the options file `getting_started.json` from beside its source, so it runs from any folder, such as this one, where an IDE runs it. A copy of the file in the folder it runs in is not read. A program built with `-trimpath`, or run where its source is not present, reads the file from the folder it runs in instead. It prints which file it reads. `getting_started_web` is a web application that listens on the same port as `web` and `uach`.
 
 Below is a table that describes the examples:
 
