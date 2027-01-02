@@ -1,0 +1,36 @@
+{
+  "PipelineOptions": {
+    "Elements": [
+      {
+        "BuilderName": "SequenceElement"
+      },
+      {
+        "BuilderName": "DeviceDetectionHashEngineBuilder",
+        "BuildParameters": {
+          "DataFile": "!!YOUR_DATA_FILE!!",
+          "AutoUpdate": false,
+          "CreateTempDataCopy": false,
+          "PerformanceProfile": "MaxPerformance"
+        }
+      },
+      {
+        "BuilderName": "SetHeadersElement"
+      },
+      {
+        "BuilderName": "JsonBuilderElement"
+      },
+      {
+        "BuilderName": "JavaScriptBuilderElement",
+        "BuildParameters": {
+          "Endpoint": "/51dpipeline/json"
+        }
+      },
+      {
+        "BuilderName": "ShareUsageElement"
+      }
+    ],
+    "BuildParameters": {
+      "SuppressProcessExceptions": true
+    }
+  }
+}

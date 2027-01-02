@@ -1,0 +1,24 @@
+{
+  "PipelineOptions": {
+    "Elements": [
+      {
+        "BuilderName": "SequenceElement"
+      },
+      {
+        "BuilderName": "CloudRequestEngine",
+        "BuildParameters": {
+          "ResourceKey": "!!YOUR_RESOURCE_KEY!!"
+        }
+      },
+      {
+        "BuilderName": "IpiCloudEngine"
+      },
+      {
+        "BuilderName": "ShareUsageElement"
+      }
+    ],
+    "BuildParameters": {
+      "SuppressProcessExceptions": true
+    }
+  }
+}

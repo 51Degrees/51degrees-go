@@ -188,7 +188,7 @@ describes.
 
 ### Cloud examples
 
-Three examples call the 51Degrees cloud service. The first,
+Five examples call the 51Degrees cloud service. The first,
 `examples/ip-intelligence/getting_started_cloud`, needs a Resource Key in
 the `_51DEGREES_RESOURCE_KEY` environment variable or as its first argument.
 Run with none, it says where to create one and which variable to put it in,
@@ -207,7 +207,12 @@ not include it, the example says what is missing and ends without an error.
 Its tests run it against a stand-in for the service, and
 `TestTACLookupAgainstTheCloud` runs it against the cloud service with
 `_51DEGREES_RESOURCE_KEY_BESPOKE`, which
-`.github/workflows/cloud-tac-lookup.yml` sets. The other examples work
+`.github/workflows/cloud-tac-lookup.yml` sets. The last two,
+`examples/device-detection/cloud/getting_started_web` and
+`examples/ip-intelligence/getting_started_web_cloud`, are web applications
+with their options file and page built in, so they run from any folder. With
+no key they end as the first does, and their tests run them against a
+stand-in for the service. The other examples work
 on-premise, with a data file. The Pipeline
 API's `examples/pipeline/4_cloud_engine` shows a cloud engine against a
 stand-in for the service that the example starts itself, with the
