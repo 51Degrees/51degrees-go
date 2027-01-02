@@ -164,7 +164,7 @@ func TestAWatchedFileNotPublishedLaterIsNotLoaded(t *testing.T) {
 
 // A downloaded file published after the loaded data is loaded.
 func TestADownloadedFileWithALaterPublishedDateIsLoaded(t *testing.T) {
-	good := readGoodFile(t)
+	good := withPastNextUpdate(t, readGoodFile(t))
 	server := newUpdateServer()
 	defer server.Close()
 	reports := &reportLog{}
@@ -209,7 +209,7 @@ func newCountingServer(file []byte) *countingServer {
 // leaves the data file and the engine as they are, and the check is reported
 // as not needed.
 func TestADownloadedFileNotPublishedLaterIsNotLoaded(t *testing.T) {
-	good := readGoodFile(t)
+	good := withPastNextUpdate(t, readGoodFile(t))
 	for name, date := range notLaterDates(readPublished(t, good)) {
 		t.Run(name, func(t *testing.T) {
 			published := readPublished(t, good)

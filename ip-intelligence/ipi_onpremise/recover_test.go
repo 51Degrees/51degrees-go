@@ -79,7 +79,7 @@ func TestPanicInAPullIsLoggedAndPullingCarriesOn(t *testing.T) {
 	defer server.Close()
 	logs := &panicLog{trigger: pullingLine}
 	e := newReloadTestEngine(t,
-		WithDataFile(writeDataFile(t, readGoodFile(t))),
+		WithDataFile(writeDataFile(t, withPastNextUpdate(t, readGoodFile(t)))),
 		WithDataUpdateUrl(server.URL),
 		WithPollingInterval(1),
 		WithRandomization(0),
@@ -105,7 +105,7 @@ func TestPanicInAPullIsLoggedAndPullingCarriesOn(t *testing.T) {
 // and a later pulled file is loaded.
 func TestPanicInAPulledReloadIsLoggedAndReloadingCarriesOn(t *testing.T) {
 	before := engineGoroutines()
-	good := readGoodFile(t)
+	good := withPastNextUpdate(t, readGoodFile(t))
 	server := newUpdateServer()
 	defer server.Close()
 	logs := &panicLog{trigger: loadedLine}
