@@ -148,12 +148,12 @@ func main() {
 // bare file name is not found. Go records this file's folder when it builds
 // the program, so the file beside it is found from any folder, as
 // examples/pipeline/7_derived_property finds its own. Go records no folder
-// when the program is built with -trimpath, and the folder is not there when
-// the program runs on another machine, so then the options file must be in
-// the folder the example runs in.
+// when the program is built with -trimpath, and the folder may not be there
+// when the program runs on another machine, so then the options file must be
+// in the folder the example runs in.
 func optionsPath() string {
 	_, file, _, ok := runtime.Caller(0)
-	if ok == false {
+	if ok == false || filepath.IsAbs(file) == false {
 		return optionsFile
 	}
 	path := filepath.Join(filepath.Dir(file), optionsFile)
@@ -186,6 +186,7 @@ func run(path, resourceKey string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("could not read the options file %s: %w", path, err)
 	}
+	fmt.Fprintf(out, "Options file: %s\n", path)
 	for _, element := range options.Elements {
 		if element.BuildParameters["ResourceKey"] == resourceKeyPlaceholder {
 			element.BuildParameters["ResourceKey"] = resourceKey

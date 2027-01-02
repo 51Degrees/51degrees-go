@@ -23,6 +23,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -243,11 +244,18 @@ func TestCloudExampleWithNoResourceKey(t *testing.T) {
 
 // The built example, started from a folder that does not hold its options
 // file, still finds the file and detects the device. An IDE starts it from
-// the module's folder, two folders above this one. It used to read the file
-// from the folder it runs in only, so there it stopped with "could not read
-// the options file".
+// the module's folder, two folders above this one. It prints which file it
+// reads.
 func TestCloudExampleRunsFromAnotherFolder(t *testing.T) {
-	checkDetects(t, runBuilt(t, nil, t.TempDir()))
+	output := runBuilt(t, false, t.TempDir())
+	checkDetects(t, output)
+	path, err := filepath.Abs(optionsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Options file: " + filepath.ToSlash(path) + "\n"; !strings.Contains(filepath.ToSlash(output), want) {
+		t.Errorf("the output lacks %q:\n%s", want, output)
+	}
 }
 
 // The options file beside the source wins over one in the folder the
@@ -260,7 +268,7 @@ func TestCloudExampleUsesItsOwnOptionsFileFirst(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, optionsFile), []byte(stray), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	checkDetects(t, runBuilt(t, nil, dir))
+	checkDetects(t, runBuilt(t, false, dir))
 }
 
 // Built with -trimpath, the program records no folder for its source, so it
@@ -274,12 +282,16 @@ func TestCloudExampleBuiltWithTrimpathUsesTheFolderItRunsIn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, optionsFile), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	checkDetects(t, runBuilt(t, []string{"-trimpath"}, dir))
+	output := runBuilt(t, true, dir)
+	checkDetects(t, output)
+	if want := "Options file: " + optionsFile + "\n"; !strings.Contains(output, want) {
+		t.Errorf("the output lacks %q:\n%s", want, output)
+	}
 }
 
-// runBuilt builds the example with the build flags given and runs it in dir
-// against a stand-in for the cloud service, and gives its output.
-func runBuilt(t *testing.T, flags []string, dir string) string {
+// runBuilt builds the example, with -trimpath where trimpath, and runs it in
+// dir against a stand-in for the cloud service, and gives its output.
+func runBuilt(t *testing.T, trimpath bool, dir string) string {
 	t.Helper()
 	srv := standInCloud()
 	defer srv.Close()
@@ -287,8 +299,8 @@ func runBuilt(t *testing.T, flags []string, dir string) string {
 	if runtime.GOOS == "windows" {
 		program += ".exe"
 	}
-	args := append(append([]string{"build"}, flags...), "-o", program, ".")
-	if output, err := exec.Command("go", args...).CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", fmt.Sprintf("-trimpath=%t", trimpath), "-o", program, ".")
+	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("the example did not build: %v\n%s", err, output)
 	}
 	example := exec.Command(program)
