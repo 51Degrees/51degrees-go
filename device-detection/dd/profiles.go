@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -26,7 +26,10 @@ package dd
 // #include <string.h>
 // #include "device-detection-cxx.h"
 import "C"
-import "unsafe"
+import (
+	"strings"
+	"unsafe"
+)
 
 // InitManagerFromFileWithIndexedProperties initializes a resource manager as
 // InitManagerFromFile does, and indexes the profiles holding each value of the
@@ -93,6 +96,9 @@ func InitManagerFromFileWithIndexedProperties(
 // fiftyoneDegreesHashGetProfileIdsForPropertyAndValue.
 func (manager *ResourceManager) ProfileIdsForPropertyValue(
 	property, value string) ([]uint32, error) {
+	if strings.ContainsRune(property, 0) || strings.ContainsRune(value, 0) {
+		return []uint32{}, nil
+	}
 	cProperty := C.CString(property)
 	defer C.free(unsafe.Pointer(cProperty))
 	cValue := C.CString(value)

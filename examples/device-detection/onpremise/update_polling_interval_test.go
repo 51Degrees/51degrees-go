@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -110,19 +110,60 @@ func dataFileProduct(t *testing.T, path string) string {
 	return productPrefix + tier
 }
 
-// runUpdateExample runs the update example on a copy of the data file, with
-// its updates pointed at a stand-in for the Distributor that lists
-// otherProduct and product, and returns the requests the stand-in received.
-// The stand-in serves another copy whose published date is a day later, so
-// the update has completed when the example's data file holds that date.
-// The example is given productArgument as its product unless that is "".
+// The update example that starts from the free data file, and downloads one
+// with every property it shows, gives no link to ask for a copy. It needs a
+// data file other than the free one, which the settings name.
+func TestUpdatePollingIntervalToTheEnterpriseFile(t *testing.T) {
+	free := dd_example.GetDataFile(dd_example.LiteDataFile)
+	update := updateDataFile()
+	product := dataFileProduct(t, update)
+	if product == dataFileProduct(t, free) {
+		t.Skip("the settings name no data file but the free one")
+	}
+	output, _ := runUpdate(t, free, update, product, product)
+	if !strings.Contains(output, dd_example.NeedsEnterprise) {
+		t.Error("no property needs the Enterprise data file at first")
+	}
+	if strings.Contains(output, enterpriseCopyTerm) {
+		t.Error("the example gives the link to ask for a copy of the " +
+			"Enterprise data file it has downloaded")
+	}
+}
+
+// enterpriseCopyTerm is in the link to ask for a copy of the Enterprise data
+// file.
+const enterpriseCopyTerm = "&utm_term=enterprise-data-file"
+
+// runUpdateExample runs the update example as runUpdate does, from the data
+// file updateDataFile gives to another copy of it, and returns the requests
+// the stand-in received.
 func runUpdateExample(t *testing.T, product, productArgument string) []dataUpdateRequest {
 	source := updateDataFile()
+	output, requests := runUpdate(t, source, source, product, productArgument)
+	// With a License Key, the example gives the link to ask for a copy of the
+	// Enterprise data file where a property needs it.
+	needs := strings.Contains(output, dd_example.NeedsEnterprise)
+	if strings.Contains(output, enterpriseCopyTerm) != needs {
+		t.Errorf("a property needs the Enterprise data file is %t, and the "+
+			"example gives the link to ask for a copy is %t", needs, !needs)
+	}
+	return requests
+}
+
+// runUpdate runs the update example on a copy of the data file source, with
+// its updates pointed at a stand-in for the Distributor that lists
+// otherProduct and product, and returns the example's output and the requests
+// the stand-in received.
+// The stand-in serves a copy of update whose published date is a day later, so
+// the update has completed when the example's data file holds that date.
+// The example is given productArgument as its product unless that is "".
+func runUpdate(t *testing.T, source, update, product, productArgument string) (string, []dataUpdateRequest) {
+	t.Helper()
 	folder := t.TempDir()
 	own := filepath.Join(folder, filepath.Base(source))
 	served := filepath.Join(folder, "served"+filepath.Ext(source))
-	for _, path := range []string{own, served} {
-		if err := copyFile(source, path); err != nil {
+	for path, from := range map[string]string{own: source, served: update} {
+		if err := copyFile(from, path); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,12 +183,11 @@ func runUpdateExample(t *testing.T, product, productArgument string) []dataUpdat
 	if productArgument != "" {
 		arguments = append(arguments, "-product", productArgument)
 	}
-	run(t, "update_polling_interval", environment, arguments...)
-
+	output := run(t, "update_polling_interval", environment, arguments...)
 	if got := readDate(t, own, publishedOffset); !got.Equal(newer) {
 		t.Errorf("the example's data file was published on %s, want %s, "+
 			"the date of the newer data file the stand-in served",
 			got.Format("2006-01-02"), newer.Format("2006-01-02"))
 	}
-	return standIn.received()
+	return output, standIn.received()
 }

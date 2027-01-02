@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -53,7 +53,7 @@ func TestAFailedPullWaitsForThePollingInterval(t *testing.T) {
 	defer server.Close()
 	logs := &reloadTestLog{}
 	e := newReloadTestEngine(t,
-		WithDataFile(writeDataFile(t, readGoodFile(t))),
+		WithDataFile(writeDataFile(t, withPastNextUpdate(t, readGoodFile(t)))),
 		WithDataUpdateUrl(server.URL),
 		WithPollingInterval(failedPullIntervalSeconds),
 		WithRandomization(0),

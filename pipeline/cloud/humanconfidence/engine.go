@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -79,7 +79,8 @@ const NotRedeemed = requestengine.NotRedeemed
 
 // Engine is the Human Confidence Engine. Add it after the Cloud Request
 // Engine, and after any Derived Property Element, whose Element Data it
-// shares.
+// shares. It accepts no Evidence, as no Cloud Aspect Engine does, because the
+// Cloud Request Engine accepts the sealed result and its page id.
 type Engine struct {
 	*core.BaseElement
 }
@@ -87,8 +88,7 @@ type Engine struct {
 // New creates the engine. A nil logger leaves the default.
 func New(logger *slog.Logger) *Engine {
 	e := &Engine{BaseElement: core.NewBaseElement(derivedproperty.DataKey,
-		core.NewWhitelistFilter(requestengine.HumanConfidenceEvidence,
-			requestengine.PageEvidence), logger)}
+		core.NewWhitelistFilter(), logger)}
 	text := reflect.TypeOf(engines.AspectPropertyValue[string]{})
 	e.SetProperties([]core.PropertyMetadata{
 		{Name: HumanConfidence, Element: e, Type: text, Available: true,
@@ -154,6 +154,24 @@ func holds(el core.FlowElement, e *Engine) bool {
 	}
 	return false
 }
+
+// ErrorLogText returns text, which is about an error of any Flow Element,
+// with the sealed result and the transaction of fd hidden, where the Pipeline
+// has no Cloud Request Engine. That engine hides them itself, after the
+// License Key.
+func (e *Engine) ErrorLogText(text string, fd core.FlowData) string {
+	if _, ok := fd.Pipeline().GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine); ok {
+		return text
+	}
+	return requestengine.SealedErrorLogText(text, fd)
+}
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Engine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Engine) PackageVersion() string { return core.ModuleVersion(e) }
 
 // Process gives the two Properties. On a request that carries a sealed
 // result it gives what requestengine.SealedHumanConfidence gives: the

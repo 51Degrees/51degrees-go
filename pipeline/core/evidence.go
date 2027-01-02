@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/requesthost"
 )
 
 // Evidence is the set of input values added to a Flow Data instance, stored as
@@ -109,6 +111,70 @@ const (
 	EvidenceRequestQuery  = PrefixServer + ".request-query"
 )
 
+// EvidenceRequestScheme is the Evidence key of the scheme of the connection the
+// request came over, http or https in lowercase. It never comes from a header
+// or from the request target. The value is empty where the server cannot tell,
+// and the key is missing where there was no connection. The web integration
+// adds it when an element in the Pipeline accepts it.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/web-integration.md#populating-evidence
+const EvidenceRequestScheme = PrefixServer + ".request-scheme"
+
+// neverPassedOn lists the Evidence keys that IsNeverPassedOn gives.
+var neverPassedOn = map[string]bool{
+	PrefixQuery + ".signature":       true,
+	PrefixQuery + ".signature-input": true,
+	PrefixQuery + ".signature-agent": true,
+	PrefixQuery + ".host":            true,
+	PrefixQuery + ".protocol":        true,
+	PrefixQuery + ".request-method":  true,
+	PrefixQuery + ".request-path":    true,
+	PrefixQuery + ".request-query":   true,
+}
+
+// IsNeverPassedOn reports whether key is one of the eight query Evidence keys
+// that the Cloud Request Engine, the Usage Sharing Element, and the
+// JavaScript Builder Element leave out of what they pass on, whichever
+// Element accepts them. It compares the whole key, without regard to case. A
+// Flow Element that accepts one of them for its own use still gets it.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/advertize-accepted-evidence.md#passing-evidence-on
+func IsNeverPassedOn(key string) bool { return neverPassedOn[strings.ToLower(key)] }
+
+// credentialNames lists the names of the Evidence that holds the credentials
+// of the request.
+var credentialNames = []string{"authorization", "proxy-authorization"}
+
+// refererName is the name of the Evidence that holds the address of the page
+// before.
+const refererName = "referer"
+
+// isKeyOrEndsWith reports whether key is name, as the whole key or after a
+// ".", without regard to case.
+func isKeyOrEndsWith(key, name string) bool {
+	rest := len(key) - len(name)
+	return rest >= 0 && strings.EqualFold(key[rest:], name) &&
+		(rest == 0 || key[rest-1] == '.')
+}
+
+// PassedOnValue gives what the Cloud Request Engine and the Usage Sharing
+// Element pass on of value, the value of the Evidence key, and false where
+// they leave it out. The values of authorization and proxy-authorization are
+// left out. A referer is passed on without its query string and fragment.
+// Every other value is unchanged.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared
+func PassedOnValue(key, value string) (string, bool) {
+	for _, name := range credentialNames {
+		if isKeyOrEndsWith(key, name) {
+			return "", false
+		}
+	}
+	if isKeyOrEndsWith(key, refererName) {
+		if i := strings.IndexAny(value, "?#"); i >= 0 {
+			value = value[:i]
+		}
+	}
+	return value, true
+}
+
 // webRequestPlaceholder is what formatting a WebRequest prints.
 const webRequestPlaceholder = "[web request]"
 
@@ -150,8 +216,8 @@ func (w WebRequest) Headers() http.Header {
 	if h == nil {
 		h = http.Header{}
 	}
-	if w.request.Host != "" {
-		h.Set("Host", w.request.Host)
+	if host := requesthost.Of(w.request); host != "" {
+		h.Set("Host", host)
 	}
 	return h
 }
@@ -215,8 +281,9 @@ func (w WebRequest) RawQuery() string {
 
 // requestTarget splits the request line's target into its path and query
 // string. An absolute-form target, which a client sends to a proxy, gives the
-// path after its authority. The asterisk form is its own path and the
-// authority form has none (RFC 9112 section 3.2).
+// path after its authority, and an http or https one with no authority gives
+// all that follows its scheme. The asterisk form is its own path and the
+// authority form of a CONNECT request has none (RFC 9112 section 3.2).
 func (w WebRequest) requestTarget() (path, query string) {
 	if w.request == nil {
 		return "", ""
@@ -228,11 +295,16 @@ func (w WebRequest) requestTarget() (path, query string) {
 	if strings.HasPrefix(target, "/") || target == "*" {
 		return target, query
 	}
-	if i := strings.Index(target, "://"); i >= 0 {
-		authorityAndPath := target[i+len("://"):]
-		if j := strings.IndexByte(authorityAndPath, '/'); j >= 0 {
-			return authorityAndPath[j:], query
+	scheme, rest, _ := strings.Cut(target, ":")
+	if authorityAndPath, ok := strings.CutPrefix(rest, "//"); ok {
+		if i := strings.IndexByte(authorityAndPath, '/'); i >= 0 {
+			return authorityAndPath[i:], query
 		}
+		return "", query
+	}
+	if w.request.Method != http.MethodConnect &&
+		(strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
+		return rest, query
 	}
 	return "", query
 }

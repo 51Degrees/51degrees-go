@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -106,11 +106,32 @@ func (t propertyValueType) goType(isList bool) reflect.Type {
 // and a property the C library cannot read, all give nil.
 func (results *ResultsHash) PropertyType(
 	requiredPropertyIndex int) reflect.Type {
+	valueType, isList, ok := results.valueTypeOf(requiredPropertyIndex)
+	if !ok {
+		return nil
+	}
+	return valueType.goType(isList)
+}
+
+// PropertyIsList returns whether the property at the required property index
+// can have more than one value, in the data set the results were made from.
+// An index PropertyType gives nil for gives false.
+func (results *ResultsHash) PropertyIsList(requiredPropertyIndex int) bool {
+	_, isList, _ := results.valueTypeOf(requiredPropertyIndex)
+	return isList
+}
+
+// valueTypeOf reads the value type of the property at the required property
+// index, and whether it holds a list of values, from the data set the results
+// were made from. It gives false where there is no such property or the C
+// library cannot read it.
+func (results *ResultsHash) valueTypeOf(
+	requiredPropertyIndex int) (propertyValueType, bool, bool) {
 	dataSet := (*C.DataSetHash)(results.CPtr.b.b.dataSet)
 	propertyIndex := C.PropertiesGetPropertyIndexFromRequiredIndex(
 		dataSet.b.b.available, C.int(requiredPropertyIndex))
 	if propertyIndex < 0 {
-		return nil
+		return 0, false, false
 	}
 	var valueType, isList C.uint8_t
 	exp := NewException()
@@ -121,7 +142,7 @@ func (results *ResultsHash) PropertyType(
 		&isList,
 		exp.CPtr)
 	if !bool(read) || !exp.IsOkay() {
-		return nil
+		return 0, false, false
 	}
-	return propertyValueType(valueType).goType(isList != 0)
+	return propertyValueType(valueType), isList != 0, true
 }

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -30,6 +30,9 @@ package aspectengine
 import (
 	"encoding/json"
 	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -54,14 +57,16 @@ type BaseCloudAspectEngine struct {
 	cacheIgnoredLogged   sync.Once
 
 	// requestEngine is the Cloud Request Engine of the first Pipeline the
-	// engine was added to, which its Properties come from.
+	// engine was added to, which Properties reads. PropertiesIn reads that of
+	// the Pipeline it is given.
 	requestEngine atomic.Pointer[requestengine.CloudRequestEngine]
 	// noRequestEngine is set when that Pipeline has no Cloud Request Engine,
 	// so there are no Properties to wait for.
 	noRequestEngine atomic.Bool
-	// cloudProperties is the Property metadata of the engine's product, kept
-	// once the Cloud Request Engine knows it.
-	cloudProperties atomic.Pointer[[]core.PropertyMetadata]
+	// cloudProperties is the Property metadata of the engine's product, as
+	// []core.PropertyMetadata by Cloud Request Engine, kept once that engine
+	// knows it.
+	cloudProperties sync.Map
 	// element is the engine that embeds this base, as the Pipeline holds it,
 	// which each of the product's Properties names.
 	element atomic.Pointer[core.FlowElement]
@@ -76,8 +81,8 @@ func (e *BaseCloudAspectEngine) OnPipelineAdded(p core.Pipeline) error {
 	if el := p.GetElement(e.DataKey()); el != nil {
 		e.element.CompareAndSwap(nil, &el)
 	}
-	cre, ok := p.GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine)
-	if !ok {
+	cre := requestEngineIn(p)
+	if cre == nil {
 		if e.requestEngine.Load() == nil {
 			e.noRequestEngine.Store(true)
 		}
@@ -86,7 +91,7 @@ func (e *BaseCloudAspectEngine) OnPipelineAdded(p core.Pipeline) error {
 	e.requestEngine.CompareAndSwap(nil, cre)
 	// The Cloud Request Engine normally knows the products by now, so a
 	// missing product is logged as the Pipeline is built.
-	e.loadCloudProperties()
+	e.loadCloudProperties(cre)
 	return nil
 }
 
@@ -94,11 +99,19 @@ func (e *BaseCloudAspectEngine) OnPipelineAdded(p core.Pipeline) error {
 // that of its product as the Cloud Request Engine reports it. The product's
 // Properties are absent until the Cloud Request Engine knows them, which is
 // when it was built or, after a transient failure then, once a request has
-// fetched them.
+// fetched them. An engine in several Pipelines gives the Properties it has in
+// the first. PropertiesIn gives those it has in any of them.
 // See https://github.com/51Degrees/specifications/blob/706de1f0cb3edd560eb7fd7ef3bb19b93a4883dc/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#start-up-activity
 func (e *BaseCloudAspectEngine) Properties() []core.PropertyMetadata {
+	cloud, _ := e.loadCloudProperties(e.requestEngine.Load())
+	return e.withOwnProperties(cloud)
+}
+
+// withOwnProperties returns the Property metadata the engine was given,
+// followed by cloud.
+func (e *BaseCloudAspectEngine) withOwnProperties(
+	cloud []core.PropertyMetadata) []core.PropertyMetadata {
 	own := e.BaseAspectEngine.Properties()
-	cloud := e.loadCloudProperties()
 	if len(cloud) == 0 {
 		return own
 	}
@@ -106,12 +119,45 @@ func (e *BaseCloudAspectEngine) Properties() []core.PropertyMetadata {
 	return append(append(out, own...), cloud...)
 }
 
+// PropertiesIn gives the Property metadata the engine has in p, from the Cloud
+// Request Engine of p, and whether it is known. It makes the engine a
+// core.PipelineProperties. Where the engine that embeds this base has a
+// Properties method of its own that gives another list, that list stands in
+// every Pipeline.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/advanced-features/multi-pipeline-elements.md?plain=1#L16-L19
+func (e *BaseCloudAspectEngine) PropertiesIn(p core.Pipeline,
+	given []core.PropertyMetadata) (props []core.PropertyMetadata, loaded, differs bool) {
+	cre := requestEngineIn(p)
+	if cre == e.requestEngine.Load() || !sameNames(given, e.Properties()) {
+		return nil, false, false
+	}
+	if cre == nil {
+		return e.withOwnProperties(nil), true, true
+	}
+	cloud, loaded := e.loadCloudProperties(cre)
+	return e.withOwnProperties(cloud), loaded, true
+}
+
+// requestEngineIn returns the Cloud Request Engine of p, or nil.
+func requestEngineIn(p core.Pipeline) *requestengine.CloudRequestEngine {
+	cre, _ := p.GetElement(requestengine.DataKey).(*requestengine.CloudRequestEngine)
+	return cre
+}
+
+// sameNames reports whether a and b hold Properties of the same names in the
+// same order.
+func sameNames(a, b []core.PropertyMetadata) bool {
+	return slices.EqualFunc(a, b, func(a, b core.PropertyMetadata) bool {
+		return a.Name == b.Name
+	})
+}
+
 // PropertiesLoaded reports whether the product's Properties are known, or
 // there is no Cloud Request Engine to give them, so a Pipeline stops
 // gathering the metadata again.
 func (e *BaseCloudAspectEngine) PropertiesLoaded() bool {
-	e.loadCloudProperties()
-	return e.cloudProperties.Load() != nil || e.noRequestEngine.Load()
+	_, loaded := e.loadCloudProperties(e.requestEngine.Load())
+	return loaded || e.noRequestEngine.Load()
 }
 
 // PropertyListRequestFailed reports whether the Cloud Request Engine's
@@ -136,26 +182,27 @@ func (e *BaseCloudAspectEngine) CloudRequestFailed(fd core.FlowData) bool {
 }
 
 // loadCloudProperties returns the product's Property metadata, building it
-// once the Cloud Request Engine knows the Properties, and logs the missing
+// once cre knows the Properties, and whether it is known. It logs the missing
 // product when the Resource Key includes none for this engine.
-func (e *BaseCloudAspectEngine) loadCloudProperties() []core.PropertyMetadata {
-	if props := e.cloudProperties.Load(); props != nil {
-		return *props
-	}
-	cre, el := e.requestEngine.Load(), e.element.Load()
+func (e *BaseCloudAspectEngine) loadCloudProperties(
+	cre *requestengine.CloudRequestEngine) ([]core.PropertyMetadata, bool) {
+	el := e.element.Load()
 	if cre == nil || el == nil {
-		return nil
+		return nil, false
+	}
+	if props, ok := e.cloudProperties.Load(cre); ok {
+		return props.([]core.PropertyMetadata), true
 	}
 	products, ok := cre.KnownPublicProperties()
 	if !ok {
-		return nil
+		return nil, false
 	}
 	props := productMetadata(products, *el, e.DataKey())
 	if len(props) == 0 {
 		e.logMissingProduct()
 	}
-	e.cloudProperties.CompareAndSwap(nil, &props)
-	return *e.cloudProperties.Load()
+	kept, _ := e.cloudProperties.LoadOrStore(cre, props)
+	return kept.([]core.PropertyMetadata), true
 }
 
 // productMetadata returns the Property metadata of the product aspectKey in
@@ -165,16 +212,23 @@ func productMetadata(products map[string]requestengine.ProductMeta,
 	product := products[aspectKey]
 	out := make([]core.PropertyMetadata, 0, len(product.Properties))
 	for _, p := range product.Properties {
-		out = append(out, propertyMetadata(p, element))
+		out = append(out, propertyMetadata(p, product.DataTier, element))
 	}
 	return out
 }
 
+// javaScriptType is the type name of a JavaScript Property in the accessible
+// Properties.
+const javaScriptType = "JavaScript"
+
 // propertyMetadata returns the metadata of a cloud Property, naming element,
 // with what the cloud service gives for it, as the .NET Cloud Aspect Engine
-// does. Type is left nil, meaning unknown, because the cloud service names
-// its types in its own terms, not as Go types.
-func propertyMetadata(p requestengine.PropertyMeta,
+// does. Its one data tier is tier, the tier of its product, and it has none
+// where tier is empty. Type is JavaScript for a Property the cloud service
+// gives that type, so the JSON Builder lists it as a script to run. It is nil,
+// meaning unknown, for any other, because the cloud service names its types in
+// its own terms, not as Go types.
+func propertyMetadata(p requestengine.PropertyMeta, tier string,
 	element core.FlowElement) core.PropertyMetadata {
 	pm := core.PropertyMetadata{
 		Name:               p.Name,
@@ -184,9 +238,15 @@ func propertyMetadata(p requestengine.PropertyMeta,
 		DelayExecution:     p.DelayExecution,
 		EvidenceProperties: p.EvidenceProperties,
 	}
+	if tier != "" {
+		pm.DataTiersWherePresent = []string{tier}
+	}
+	if strings.EqualFold(p.Type, javaScriptType) {
+		pm.Type = reflect.TypeOf(core.JavaScript(""))
+	}
 	for _, item := range p.ItemProperties {
 		pm.ItemProperties = append(pm.ItemProperties,
-			propertyMetadata(item, element))
+			propertyMetadata(item, tier, element))
 	}
 	return pm
 }

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -35,7 +35,7 @@ import (
 // A write to the on-premise Device Detection Pipeline engine's data once it
 // has processed goes ahead, and logs a warning.
 func TestPipelineEngineDataWrittenLate(t *testing.T) {
-	engine, err := NewPipelineEngine(WithDataFile(aspectDataFile),
+	engine, err := NewPipelineEngine(WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false))
 	if err != nil {
 		t.Fatal(err)

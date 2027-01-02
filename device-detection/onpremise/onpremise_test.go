@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -239,7 +239,7 @@ func TestNoDataFileProvided(t *testing.T) {
 
 func testProperties(t *testing.T, properties []string, values []string, noValueProps []string) {
 	engine, err := New(
-		WithDataFile("../51Degrees-LiteV4.1.hash"),
+		WithDataFile(liteDataFile(t)),
 		WithAutoUpdate(false),
 		WithProperties(properties),
 	)

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -82,7 +82,7 @@ func (r *ResultsIpi) ResultsIpiFromIpAddress(ipAddress string) error {
 	exception := NewException()
 	defer exception.Free()
 
-	char := C.CString(ipAddress)
+	char := C.CString(addressText(ipAddress))
 	defer C.free(unsafe.Pointer(char))
 
 	C.ResultsIpiFromIpAddressString(

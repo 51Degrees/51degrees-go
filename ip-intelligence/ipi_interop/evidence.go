@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,7 +25,10 @@ package ipi_interop
 //#include <string.h>
 //#include "ip-intelligence-cxx.h"
 import "C"
-import "unsafe"
+import (
+	"strings"
+	"unsafe"
+)
 
 type EvidencePrefix C.fiftyoneDegreesEvidencePrefix
 
@@ -84,6 +87,17 @@ func (evidence *Evidence) Count() int {
 	return int(evidence.CPtr.count)
 }
 
+// noAddress is a text that holds no IP address.
+const noAddress = "unknown"
+
+// addressText gives the text the C library reads an IP address from.
+func addressText(value string) string {
+	if strings.ContainsRune(value, 0) {
+		return noAddress
+	}
+	return value
+}
+
 // Add adds a new evidence to the object. This matches the C API
 // fiftyoneDegreesEvidenceAddString
 func (evidence *Evidence) Add(
@@ -91,7 +105,7 @@ func (evidence *Evidence) Add(
 	key string,
 	value string) error {
 	cKey := C.CString(key)
-	cValue := C.CString(value)
+	cValue := C.CString(addressText(value))
 	// Add it to the tracked map
 	evidence.cEvidence = append(evidence.cEvidence, CEvidence{cKey, cValue})
 	C.EvidenceAddString(

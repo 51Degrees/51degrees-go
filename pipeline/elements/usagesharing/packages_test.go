@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -26,18 +26,22 @@ package usagesharing
 // See https://github.com/51Degrees/specifications/blob/e36d54620caa31745059208b9c09d0ae91e86f05/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L199-L207
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"strings"
 	"testing"
 
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
 )
 
 const (
 	pipelineModule = "github.com/51Degrees/51degrees-go/pipeline/v4"
 	ipiModule      = "github.com/51Degrees/51degrees-go/ip-intelligence/v4"
 	commonModule   = "github.com/51Degrees/51degrees-go/common/v4"
+	ddModule       = "github.com/51Degrees/51degrees-go/device-detection/v4"
 )
 
 // The packages are the 51Degrees modules the program was built with, each
@@ -81,9 +85,79 @@ func TestTheProgramIsNotAPackageItUses(t *testing.T) {
 	}
 }
 
-// Each record names every 51Degrees module in use and its version, after
-// the FlowElement elements and before Language, as the specification's
-// record does.
+// The packages in use are the module that holds the Pipeline, those that hold
+// its Flow Elements, and those they require. Where a Flow Element is from a
+// module that is not one of the 51Degrees modules built in, such as a
+// customer's own, what it requires is not known and every module is named.
+// See https://github.com/51Degrees/specifications/blob/ab2583952/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L354-L371
+func TestPackagesAreThoseThePipelineUses(t *testing.T) {
+	linked := []packageVersion{{commonModule, "v4.6.3"}, {ddModule, "v4.6.5"},
+		{ipiModule, "v4.6.4"}, {pipelineModule, "v4.6.2"}}
+	const sharing = pipelineModule + "/elements/usagesharing"
+	for name, test := range map[string]struct {
+		elements []string
+		want     []string
+	}{
+		"the Pipeline's own module": {[]string{sharing}, []string{pipelineModule}},
+		"an engine and what it requires": {
+			[]string{ddModule + "/onpremise", sharing},
+			[]string{commonModule, ddModule, pipelineModule}},
+		"both engines": {
+			[]string{ddModule + "/onpremise", ipiModule + "/ipi_onpremise", sharing},
+			[]string{commonModule, ddModule, ipiModule, pipelineModule}},
+		"a module with the same start": {
+			[]string{ddModule + "extra/engine", sharing},
+			[]string{commonModule, ddModule, ipiModule, pipelineModule}},
+		"a customer's element": {[]string{"example.com/app", sharing},
+			[]string{commonModule, ddModule, ipiModule, pipelineModule}},
+		"an element with no package": {[]string{"", sharing},
+			[]string{commonModule, ddModule, ipiModule, pipelineModule}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, p := range packagesUsed(linked, test.elements) {
+				got = append(got, p.path)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Errorf("packages %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// requires lists what the go.mod file of each module in this repository
+// requires, apart from the pipeline module, which every Pipeline uses.
+func TestRequiresMatchesTheModules(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "*", "go.mod"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no go.mod files: %v", err)
+	}
+	got := map[string][]string{}
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		module := ""
+		for _, line := range strings.Split(string(content), "\n") {
+			fields := strings.Fields(strings.TrimPrefix(line, "require "))
+			if len(fields) == 2 && fields[0] == "module" {
+				module = fields[1]
+			} else if len(fields) >= 2 && strings.HasPrefix(fields[0], modulePrefix) &&
+				fields[0] != pipelineModule {
+				got[module] = append(got[module], fields[0])
+			}
+		}
+	}
+	if !reflect.DeepEqual(got, requires) {
+		t.Errorf("the modules require %v, and requires is %v", got, requires)
+	}
+}
+
+// Each record names every 51Degrees module its Pipeline uses and its version,
+// after the FlowElement elements and before Language, as the specification's
+// record does. A module that no Flow Element comes from is not named, and the
+// members of a parallel group count.
 func TestEachRecordNamesEveryPackageInUse(t *testing.T) {
 	c := &capture{}
 	srv := c.server()
@@ -93,7 +167,9 @@ func TestEachRecordNamesEveryPackageInUse(t *testing.T) {
 		return []packageVersion{
 			{ipiModule, "v4.5.174"}, {pipelineModule, "v4.5.174"}}
 	}
-	p, err := core.NewPipelineBuilder().AddFlowElement(b.Build()).Build()
+	p, err := core.NewPipelineBuilder().
+		AddFlowElement(core.NewParallelElements(nil, sequence.New(nil))).
+		AddFlowElement(b.Build()).Build()
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -108,7 +184,6 @@ func TestEachRecordNamesEveryPackageInUse(t *testing.T) {
 	body := string(c.bodies[0])
 	c.mu.Unlock()
 	want := "</FlowElement>" +
-		`<Package Name="` + ipiModule + `">v4.5.174</Package>` +
 		`<Package Name="` + pipelineModule + `">v4.5.174</Package>` +
 		"<Language>Go</Language>"
 	if !strings.Contains(body, want) {

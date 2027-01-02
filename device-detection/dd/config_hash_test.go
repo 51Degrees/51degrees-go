@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -175,7 +175,7 @@ func TestNewConfigHashSetGetBoolean(t *testing.T) {
 func TestSizeManagerFromFile(t *testing.T) {
 	testFunc := func(perf PerformanceProfile, t *testing.T) {
 		config := NewConfigHash(perf)
-		s, err := config.SizeManagerFromFile("", testDataFilePath)
+		s, err := config.SizeManagerFromFile("", testDataFilePath(t))
 		if err != nil {
 			t.Errorf("Failed to size manager from file")
 		}

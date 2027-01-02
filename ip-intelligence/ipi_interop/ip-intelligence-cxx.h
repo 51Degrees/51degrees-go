@@ -1,4 +1,4 @@
-/* Generated from 51degrees-cxx 4918ab925ec88046c85d396664c56e416b67c2c7 by ci/update-amalgamation.ps1. Do not edit by hand. */
+/* Generated from 51degrees-cxx 4.6.5 (35b0a93d6d6491eededec676b19acf5f1729707c) by ci/update-amalgamation.ps1. Do not edit by hand. */
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
  * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
@@ -192,6 +192,7 @@
 #define fiftyoneDegreesDataSetRelease ipi_fiftyoneDegreesDataSetRelease
 #define fiftyoneDegreesDataSetReloadManagerFromFile ipi_fiftyoneDegreesDataSetReloadManagerFromFile
 #define fiftyoneDegreesDataSetReloadManagerFromMemory ipi_fiftyoneDegreesDataSetReloadManagerFromMemory
+#define fiftyoneDegreesDataSetCopyTempDirs ipi_fiftyoneDegreesDataSetCopyTempDirs
 #define fiftyoneDegreesDataSetReset ipi_fiftyoneDegreesDataSetReset
 #define fiftyoneDegreesDateIsValid ipi_fiftyoneDegreesDateIsValid
 #define fiftyoneDegreesEvidenceAddPair ipi_fiftyoneDegreesEvidenceAddPair
@@ -202,6 +203,8 @@
 #define fiftyoneDegreesEvidenceIterateForHeaders ipi_fiftyoneDegreesEvidenceIterateForHeaders
 #define fiftyoneDegreesEvidenceMapPrefix ipi_fiftyoneDegreesEvidenceMapPrefix
 #define fiftyoneDegreesEvidencePrefixString ipi_fiftyoneDegreesEvidencePrefixString
+#define fiftyoneDegreesEvidenceTextLength ipi_fiftyoneDegreesEvidenceTextLength
+#define fiftyoneDegreesEvidenceTextToInteger ipi_fiftyoneDegreesEvidenceTextToInteger
 #define fiftyoneDegreesExceptionCheckAndExit ipi_fiftyoneDegreesExceptionCheckAndExit
 #define fiftyoneDegreesExceptionGetMessage ipi_fiftyoneDegreesExceptionGetMessage
 #define fiftyoneDegreesFileAddTempFileName ipi_fiftyoneDegreesFileAddTempFileName
@@ -268,6 +271,7 @@
 #define fiftyoneDegreesMemoryTrackingGetMax ipi_fiftyoneDegreesMemoryTrackingGetMax
 #define fiftyoneDegreesMemoryTrackingMalloc ipi_fiftyoneDegreesMemoryTrackingMalloc
 #define fiftyoneDegreesMemoryTrackingMallocAligned ipi_fiftyoneDegreesMemoryTrackingMallocAligned
+#define fiftyoneDegreesMemoryTrackingMeasuringStarted ipi_fiftyoneDegreesMemoryTrackingMeasuringStarted
 #define fiftyoneDegreesMemoryTrackingReset ipi_fiftyoneDegreesMemoryTrackingReset
 #define fiftyoneDegreesMemoryTrackingStartMeasuring ipi_fiftyoneDegreesMemoryTrackingStartMeasuring
 #define fiftyoneDegreesMemoryTrackingStopMeasuring ipi_fiftyoneDegreesMemoryTrackingStopMeasuring
@@ -403,13 +407,15 @@
 #define fiftyoneDegreesWeightedItemListInit ipi_fiftyoneDegreesWeightedItemListInit
 #define fiftyoneDegreesWeightedItemListRelease ipi_fiftyoneDegreesWeightedItemListRelease
 #define fiftyoneDegreesWriteWkbAsWktToStringBuilder ipi_fiftyoneDegreesWriteWkbAsWktToStringBuilder
+#define fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder ipi_fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder
 #define fiftyoneDegreesYamlFileIterate ipi_fiftyoneDegreesYamlFileIterate
 #define fiftyoneDegreesYamlFileIterateWithLimit ipi_fiftyoneDegreesYamlFileIterateWithLimit
 
-/* Memory only builds define these three names as NULL. */
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 #define fiftyoneDegreesProfileGetFinalSize ipi_fiftyoneDegreesProfileGetFinalSize
 #define fiftyoneDegreesStringGetFinalSize ipi_fiftyoneDegreesStringGetFinalSize
+
+/* Memory only builds define this name as NULL. */
+#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 #define fiftyoneDegreesThrowUnsupportedStoredValueType ipi_fiftyoneDegreesThrowUnsupportedStoredValueType
 #endif
 
@@ -851,7 +857,8 @@ typedef enum e_fiftyone_degrees_status_code {
  * @param status code to get the message for
  * @param fileName the source file used for initialisation, or NULL if not
  * applicable to the status code
- * @return pointer to the newly allocated message string
+ * @return pointer to the newly allocated message string, or NULL if there was
+ * not enough memory for it
  */
 EXTERNAL const char* fiftyoneDegreesStatusGetMessage(
 	fiftyoneDegreesStatusCode status,
@@ -980,7 +987,8 @@ FIFTYONE_DEGREES_EXCEPTION_CLEAR
  * the status and the file name gets a message naming the file from
  * #fiftyoneDegreesStatusGetMessage.
  * @param exception to get a string message from
- * @return pointer to the newly allocated message string
+ * @return pointer to the newly allocated message string, or NULL if there was
+ * not enough memory for it
  */
 EXTERNAL const char* fiftyoneDegreesExceptionGetMessage(
 	fiftyoneDegreesException *exception);
@@ -1901,7 +1909,8 @@ typedef struct fiftyone_degrees_memory_reader_t {
  * Used to read continuous memory checking for buffer over or under runs.
  * @param reader structure used to check for last byte
  * @param advanceBy number of bytes to advance current by
- * @return true if the advance succeeded, otherwise false
+ * @return true if the advance succeeded, otherwise false and the reader stays
+ * where it was
  */
 bool fiftyoneDegreesMemoryAdvance(
 	fiftyoneDegreesMemoryReader *reader,
@@ -2017,14 +2026,35 @@ EXTERNAL size_t fiftyoneDegreesUnsetMemoryTracking();
  * functions do. Resets the counts and points the allocation and free functions
  * at the tracking ones. Until #fiftyoneDegreesMemoryTrackingStopMeasuring is
  * called, memory that any other thread allocates is neither counted nor
- * recorded, and memory another thread frees is not taken from the count.
+ * recorded, and memory another thread frees is not taken from the count. More
+ * than one thread can measure at the same time, each with its own count, which
+ * #fiftyoneDegreesMemoryTrackingGetMax and
+ * #fiftyoneDegreesMemoryTrackingGetAllocated give to that thread. While only
+ * one thread measures, any thread can read, reset, and stop its count. With
+ * more than one, each thread has to do so for its own. A thread whose
+ * measurement another thread stopped ends no other with its next stop. With no
+ * memory for its own count, nothing starts, and the counts and the allocation
+ * functions are left as they were. Setting tracking up, or unsetting it, also
+ * resets the count while only one thread measures. A thread that ends without
+ * stopping leaves its measurement running, so stop it first.
+ * @return true if the measurement started, or false if there was no memory
+ * for the calling thread's count
  */
-EXTERNAL void fiftyoneDegreesMemoryTrackingStartMeasuring();
+EXTERNAL bool fiftyoneDegreesMemoryTrackingStartMeasuring();
+
+/**
+ * Called by the measuring thread as soon as each measurement has started, or
+ * NULL, the default, to call nothing. For the tests, which have another thread
+ * allocate while a size function measures. Set it only while no thread
+ * measures.
+ */
+EXTERNAL_VAR void (FIFTYONE_DEGREES_CALL_CONV
+	*fiftyoneDegreesMemoryTrackingMeasuringStarted)(void);
 
 /**
  * Stops the measurement #fiftyoneDegreesMemoryTrackingStartMeasuring started.
- * Points the allocation and free functions at the standard ones and resets
- * the counts, so read them first.
+ * Points the allocation and free functions at the standard ones, unless another
+ * thread still measures, and resets the counts, so read them first.
  */
 EXTERNAL void fiftyoneDegreesMemoryTrackingStopMeasuring();
 
@@ -2525,6 +2555,7 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesFileOpen(
 
 /**
  * Writes binary data to the file path provided, closing the file once finished.
+ * A new file has the permissions the process gives the files it creates.
  * @param fileName full path to the file to write to
  * @param data binary data to write
  * @param length the number of bytes in the data to be written
@@ -2540,6 +2571,9 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesFileWrite(
  * creating or copying the file, then the appropriate status code will be
  * returned. If the status code is anything other than
  * #FIFTYONE_DEGREES_STATUS_SUCCESS then the new file will not exist.
+ *
+ * Except on Windows, only the owner of the new file can write to it. Others
+ * can read it if the umask of the process lets them.
  * @param source path to the file to copy
  * @param destination path to the file to create
  * @return the result of the copy operation
@@ -2757,8 +2791,9 @@ EXTERNAL void fiftyoneDegreesFilePoolReset(fiftyoneDegreesFilePool *filePool);
 
 /**
  * Gets the last, file name, segment of the full file path.
- * @param filePath full path to the file.
- * @return the file name from the file path.
+ * @param filePath path to the file.
+ * @return the file name from the file path, which is the whole path if it has
+ * no separator.
  */
 EXTERNAL const char* fiftyoneDegreesFileGetFileName(const char *filePath);
 
@@ -3376,7 +3411,8 @@ typedef struct fiftyone_degrees_cache_shard_t {
 } fiftyoneDegreesCacheShard;
 
 /**
- * Method used to load data into the cache.
+ * Method used to load data into the cache. An item that is given no used bytes
+ * is one that couldn't be loaded, and the cache doesn't keep it.
  * @param state information used for the load operation.
  * @param data structure to be used to store the data loaded.
  * @param key for the item in the collection to be loaded.
@@ -3422,7 +3458,8 @@ typedef struct fiftyone_degrees_cache_t {
  * every shard holds at least one node for each operation that can use the
  * cache at the same time. The cache has as many shards as the concurrency,
  * or fewer where that is needed, and a capacity below the concurrency is
- * raised to it.
+ * raised to it. The most a cache can hold is INT32_MAX items, or fewer where
+ * their size does not fit in a size_t.
  * @param capacity number of items that the cache should store
  * @param concurrency the expected number of parallel operations, where 0 is
  * taken as 1
@@ -3430,7 +3467,7 @@ typedef struct fiftyone_degrees_cache_t {
  * @param hash pointer to a method used to hash the key into a int64_t
  * @param state pointer to state information to pass to the load method
  * @return a pointer to the cache created, or NULL if the memory could not be
- * allocated.
+ * allocated or the capacity is more than a cache can hold.
  */
 EXTERNAL fiftyoneDegreesCache *fiftyoneDegreesCacheCreate(
 	uint32_t capacity,
@@ -3944,7 +3981,8 @@ fiftyoneDegreesCollectionHeaderFromMemory(
  * and the comparer are used to compare the current index with the value
  * being sought. If an item is found in the collection the item parameter
  * will contain that item when the method completes. The caller will therefore
- * need to release the item when it's finished with it.
+ * need to release the item when it's finished with it. If the comparer sets the
+ * exception, the item has already been released.
  * @param collection to be searched
  * @param item memory to be used to store the current value being compared. 
  * Will have a lock on the item at the index returned if an item is found.
@@ -4150,7 +4188,8 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesCollectionHeldApply(
  * @param buffer of at least the scan buffer size
  * @param position in the data file of the first record
  * @param count number of records
- * @param recordBytes size of each record
+ * @param recordBytes size of each record. Corrupt data is returned when there
+ * are records and the size is zero or larger than the scan buffer.
  * @param method called for each record
  * @param state provided to the method
  * @return the status of reading the records
@@ -4786,7 +4825,7 @@ typedef fiftyoneDegreesFloatInternal fiftyoneDegreesFloat;
  * String structure containing its value and size which maps to the string 
  * byte format used in data files.
  *
- * @example
+ * @par Example
  * String:
  * 			Unsigned short – length – 10
  * 			Byte value – first character of string – '5'
@@ -4803,13 +4842,9 @@ typedef struct fiftyone_degrees_string_t {
  * @param initial pointer to string "head"
  * @return full (with tail) struct size
  */
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 EXTERNAL uint32_t fiftyoneDegreesStringGetFinalSize(
 	const void *initial,
 	fiftyoneDegreesException *exception);
-#else
-#define fiftyoneDegreesStringGetFinalSize NULL
-#endif
 
 
 #ifndef FIFTYONE_DEGREES_MEMORY_ONLY
@@ -5729,7 +5764,8 @@ EXTERNAL void fiftyoneDegreesEvidenceFree(
  * @param prefix enum indicating the category the entry belongs to
  * @param key string with null terminator
  * @param value string with null terminator
- * @returns the new evidence key value pair instance
+ * @returns the new evidence key value pair instance, or NULL if there was not
+ * enough memory for another array
  */
 EXTERNAL fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddString(
 	fiftyoneDegreesEvidenceKeyValuePairArray *evidence,
@@ -5746,13 +5782,38 @@ EXTERNAL fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddString(
  * array passed.
  * @param evidence pointer to the evidence array to add the entry to
  * @param prefix enum indicating the category the entry belongs to
- * @param pair used as the key and value for the new entry
- * @returns the new evidence key value pair instance
+ * @param pair used as the key and value for the new entry. Each is read up to
+ * its length.
+ * @returns the new evidence key value pair instance, or NULL if there was not
+ * enough memory for another array
  */
 EXTERNAL fiftyoneDegreesEvidenceKeyValuePair* fiftyoneDegreesEvidenceAddPair(
 	fiftyoneDegreesEvidenceKeyValuePairArray* evidence,
 	fiftyoneDegreesEvidencePrefix prefix,
 	fiftyoneDegreesKeyValuePair pair);
+
+/**
+ * Gets the number of characters in the text of a key or value.
+ * @param text to measure, or NULL
+ * @param length number of characters that can be read
+ * @return the number of characters before the first null, or the length if
+ * there is no null
+ */
+EXTERNAL size_t fiftyoneDegreesEvidenceTextLength(
+	const char *text,
+	size_t length);
+
+/**
+ * Reads the integer at the start of the text as atoi does, up to
+ * the length. A number outside the range of an int is read as INT_MAX, or as
+ * INT_MIN if it's negative.
+ * @param text to read, or NULL
+ * @param length number of characters that can be read
+ * @return the integer, or 0 if the text doesn't start with one
+ */
+EXTERNAL int fiftyoneDegreesEvidenceTextToInteger(
+	const char *text,
+	size_t length);
 
 /**
  * Determines the evidence map prefix from the key. Evidence keys are
@@ -5976,6 +6037,7 @@ EXTERNAL bool fiftyoneDegreesEvidenceIterateForHeaders(
 #endif
 
 #include <stdlib.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <assert.h>
 
@@ -6108,13 +6170,18 @@ EXTERNAL int32_t fiftyoneDegreesResourceHandleGetUse(
  * the replaced handle itself, a few tens of bytes, is kept until the manager
  * is freed, because a thread can still be reading it. If there is not enough
  * memory for the new handle, it is set to NULL and the manager is unchanged.
+ *
+ * The value returned, and not the handle, shows whether the resource was
+ * replaced.
  * @param manager the resource manager to initialise with the resource
  * @param newResource pointer to the resource which the manager should manage
  * access to
  * @param newResourceHandle points to the location the new handle should be
  * stored
+ * @return true if the resource was replaced, or false if there is not enough
+ * memory and the new resource stays with the caller
  */
-EXTERNAL void fiftyoneDegreesResourceReplace(
+EXTERNAL bool fiftyoneDegreesResourceReplace(
 	fiftyoneDegreesResourceManager *manager,
 	void *newResource,
 	fiftyoneDegreesResourceHandle **newResourceHandle);
@@ -7404,19 +7471,19 @@ EXTERNAL uint32_t fiftyoneDegreesPropertyGetValueCount(
 /**
  * Structure containing raw bytes and size from data files.
  *
- * @example
+ * @par Example
  * String:
  * 			Short – length – 10
  * 			Byte value – first character of string – '5'
- * @example
+ * @par Example
  * Byte array:
  * 			Short – length – 3
  * 			Byte[] – bytes – [ 1, 2 ]
- * @example
+ * @par Example
  * IP (v4) address:
  * 			Short – length – 5
  * 			Byte[] – IP – [ 1, 2, 3, 4 ]
- * @example
+ * @par Example
  * WKB (value of  POINT(2.0 4.0)):
  * 			Unsigned short – length - 21
  * 			Byte[] – value – [
@@ -7940,15 +8007,12 @@ typedef bool(*fiftyoneDegreesProfileIterateValueIndexesMethod)(
 /**
  * Gets size of Profile with trailing values.
  * @param initial pointer to profile "head"
- * @return full (with tail) struct size
+ * @return full (with tail) struct size, or the largest uint32_t when the size
+ * is more
  */
-#ifndef FIFTYONE_DEGREES_MEMORY_ONLY
 EXTERNAL uint32_t fiftyoneDegreesProfileGetFinalSize(
 	const void *initial,
 	fiftyoneDegreesException * const exception);
-#else
-#define fiftyoneDegreesProfileGetFinalSize NULL
-#endif
 
 /**
  * Gets the profile associated with the profileId or NULL if there is no
@@ -8096,7 +8160,11 @@ EXTERNAL uint32_t fiftyoneDegreesProfileIterateProfilesForPropertyWithTypeAndVal
  * @param profiles collection containing the profiles referenced by the profile
  * offsets
  * @param profileOffsets collection containing all profile offsets (any form)
- * @param offsetValueExtractor converts `profileOffsets` value to "pure" offset
+ * @param offsetValueExtractor converts `profileOffsets` value to "pure" offset.
+ * #fiftyoneDegreesProfileOffsetToPureOffset needs values that are at least the
+ * size of a #fiftyoneDegreesProfileOffset, and smaller ones are corrupt data.
+ * Any other extractor needs at least 4 bytes, and must read only the first 4 of
+ * a value that is smaller than a #fiftyoneDegreesProfileOffset
  * @param propertyName name of the property the value relates to
  * @param valueName name of the value to iterate the profiles for
  * @param state pointer to data needed by the callback method
@@ -8689,7 +8757,8 @@ FIFTYONE_DEGREES_ARRAY_TYPE(
 	fiftyoneDegreesOverrideValue,
 	fiftyoneDegreesStatusCode status; /**< Success until a value cannot be
 									  stored, then insufficient capacity
-									  where the array was full, or
+									  where the array was full or the
+									  value was too long for a string, or
 									  insufficient memory where the value
 									  could not be copied */
 );
@@ -8805,7 +8874,9 @@ uint32_t fiftyoneDegreesOverrideValuesAdd(
  * free item and therefore works whether or not the array is full. Where the
  * property is new to the array and the array is full nothing is stored, the
  * values already held are left as they are, and the status of the array is
- * set to insufficient capacity for the caller to read.
+ * set to insufficient capacity for the caller to read. The same happens with
+ * a value that doesn't fit in a string, whether or not the array already holds
+ * a value for the property.
  * @param values the override values array to add the value to
  * @param requiredPropertyIndex the index in the dataset's required properties
  * of the property to override the value of
@@ -9280,15 +9351,32 @@ EXTERNAL void fiftyoneDegreesDataSetRelease(fiftyoneDegreesDataSetBase *dataSet)
 
 /**
  * Closes the data set by freeing anything which has been initialised at
- * creation. This does not free the data set structure itself.
+ * creation. This does not free the data set structure itself. It frees the temp
+ * directories in the configuration, so an engine that sets them must first
+ * call #fiftyoneDegreesDataSetCopyTempDirs.
  * @param dataSet pointer to the data set to complete
  */
 void fiftyoneDegreesDataSetFree(fiftyoneDegreesDataSetBase *dataSet);
 
 /**
+ * Replaces the temp directories in the configuration of the data set with a
+ * copy that belongs to the data set. An engine calls this as soon as it has
+ * copied the configuration, and #fiftyoneDegreesDataSetFree frees them.
+ * @param dataSet pointer to the data set with its config member set
+ * @return #FIFTYONE_DEGREES_STATUS_SUCCESS, or
+ * #FIFTYONE_DEGREES_STATUS_INSUFFICIENT_MEMORY with no temp directories
+ */
+fiftyoneDegreesStatusCode fiftyoneDegreesDataSetCopyTempDirs(
+	fiftyoneDegreesDataSetBase *dataSet);
+
+/**
  * Reload the data set being used by the resource manager using a data file
  * loaded into contiguous memory. When initialising the data, the configuration
  * that manager was first created with is used.
+ *
+ * If the configuration has freeData set, the memory is freed with the new data
+ * set, or before this returns if the reload fails. Otherwise it stays with the
+ * caller.
  *
  * If the data passed in is successfully initialised, the current data set is
  * replaced The old data will remain in memory until the last reference to it
@@ -9367,6 +9455,10 @@ fiftyoneDegreesStatusCode fiftyoneDegreesDataSetReloadManagerFromFile(
  * Reload the data set being used by the resource manager using a data file \
  * loaded into contiguous memory. When initialising the data, the configuration \
  * that manager was first created with is used. \
+ * \
+ * If the configuration has freeData set, the memory is freed with the new data \
+ * set, or before this returns if the reload fails. Otherwise it stays with the \
+ * caller. \
  * \
  * If the data passed in is successfully initialised, the current data set is \
  * replaced The old data will remain in memory until the last reference to it \
@@ -10939,6 +11031,10 @@ EXTERNAL fiftyoneDegreesStatusCode fiftyoneDegreesIpiReloadManagerFromFile(
  * loaded into contiguous memory. When initialising the data, the configuration
  * that manager was first created with is used.
  *
+ * If the configuration has freeData set, the memory is freed with the new data
+ * set, or before this returns if the reload fails. Otherwise it stays with the
+ * caller.
+ *
  * If the data passed in is successfully initialised, the current data set is
  * replaced The old data will remain in memory until the last
  * #fiftyoneDegreesResultsIpi which contain a reference to it are released.
@@ -12371,6 +12467,10 @@ typedef enum {
 
 /**
  * Converts WKB geometry bytes to WKT string and writes it to string builder.
+ * The bytes must hold the whole geometry, as its size isn't given. Where the
+ * size is known, use
+ * #fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder instead. Geometries more
+ * than 32 deep inside each other set the exception to corrupt data.
  * @param wellKnownBinary bytes of WKB geometry.
  * @param reductionMode type/value reduction applied to decrease WKB size.
  * @param decimalPlaces precision for numbers (places after the decimal dot).
@@ -12387,7 +12487,31 @@ fiftyoneDegreesWriteWkbAsWktToStringBuilder
  fiftyoneDegreesException *exception);
 
 /**
+ * Converts WKB geometry bytes to WKT string and writes it to string builder,
+ * reading no more than the size given. Writing stops at the first part of the
+ * geometry that can't be read. A geometry that needs more bytes than the size,
+ * or that has geometries more than 32 deep inside each other, sets the
+ * exception to corrupt data.
+ * @param wellKnownBinary bytes of WKB geometry.
+ * @param size number of bytes in the geometry.
+ * @param reductionMode type/value reduction applied to decrease WKB size.
+ * @param decimalPlaces precision for numbers (places after the decimal dot).
+ * @param builder string builder to write WKT into.
+ * @param exception pointer to the exception struct.
+ */
+EXTERNAL void
+fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder
+(const unsigned char *wellKnownBinary,
+ size_t size,
+ fiftyoneDegreesWkbtotReductionMode reductionMode,
+ uint8_t decimalPlaces,
+ fiftyoneDegreesStringBuilder *builder,
+ fiftyoneDegreesException *exception);
+
+/**
  * Converts WKB geometry bytes to WKT string written into provided buffer.
+ * The bytes must hold the whole geometry, as its size isn't given. Geometries
+ * more than 32 deep inside each other set the exception to corrupt data.
  * @param wellKnownBinary bytes of WKB geometry.
  * @param reductionMode type/value reduction applied to decrease WKB size.
  * @param buffer buffer to write WKT geometry into.
@@ -12751,6 +12875,8 @@ MAP_TYPE(WeightedItemList)
 #define StringCompare fiftyoneDegreesStringCompare /**< Synonym for #fiftyoneDegreesStringCompare function. */
 #define StringSubString fiftyoneDegreesStringSubString /**< Synonym for #fiftyoneDegreesSubString function. */
 #define OverridesExtractFromEvidence fiftyoneDegreesOverridesExtractFromEvidence /**< Synonym for #fiftyoneDegreesOverridesExtractFromEvidence function. */
+#define EvidenceTextLength fiftyoneDegreesEvidenceTextLength /**< Synonym for #fiftyoneDegreesEvidenceTextLength function. */
+#define EvidenceTextToInteger fiftyoneDegreesEvidenceTextToInteger /**< Synonym for #fiftyoneDegreesEvidenceTextToInteger function. */
 #define EvidenceIterate fiftyoneDegreesEvidenceIterate /**< Synonym for #fiftyoneDegreesEvidenceIterate function. */
 #define EvidenceIterateForHeaders fiftyoneDegreesEvidenceIterateForHeaders /**< Synonym for #fiftyoneDegreesEvidenceIterateForHeaders function. */
 #define CacheRelease fiftyoneDegreesCacheRelease /**< Synonym for #fiftyoneDegreesCacheRelease function. */
@@ -12886,6 +13012,7 @@ MAP_TYPE(WeightedItemList)
 #define ResultsGetOverrideValues fiftyoneDegreesResultsGetOverrideValues /**< Synonym for #fiftyoneDegreesResultsGetOverrideValues function. */
 #define PropertiesGetPropertyIndexFromRequiredIndex fiftyoneDegreesPropertiesGetPropertyIndexFromRequiredIndex /**< Synonym for #fiftyoneDegreesPropertiesGetPropertyIndexFromRequiredIndex function. */
 #define DataSetRelease fiftyoneDegreesDataSetRelease /**< Synonym for #fiftyoneDegreesDataSetRelease function. */
+#define DataSetCopyTempDirs fiftyoneDegreesDataSetCopyTempDirs /**< Synonym for #fiftyoneDegreesDataSetCopyTempDirs function. */
 #define DataSetReset fiftyoneDegreesDataSetReset /**< Synonym for #fiftyoneDegreesDataSetReset function. */
 #define DataSetInitProperties fiftyoneDegreesDataSetInitProperties /**< Synonym for #fiftyoneDegreesDataSetInitProperties function. */
 #define DataSetInitHeaders fiftyoneDegreesDataSetInitHeaders /**< Synonym for #fiftyoneDegreesDataSetInitHeaders function. */
@@ -12956,6 +13083,7 @@ MAP_TYPE(WeightedItemList)
 #define IpAddressesCompare fiftyoneDegreesIpAddressesCompare /**< Synonym for fiftyoneDegreesIpAddressesCompare */
 #define ConvertWkbToWkt fiftyoneDegreesConvertWkbToWkt /**< Synonym for fiftyoneDegreesConvertWkbToWkt */
 #define WriteWkbAsWktToStringBuilder fiftyoneDegreesWriteWkbAsWktToStringBuilder /**< Synonym for fiftyoneDegreesWriteWkbAsWktToStringBuilder */
+#define WriteWkbOfSizeAsWktToStringBuilder fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder /**< Synonym for fiftyoneDegreesWriteWkbOfSizeAsWktToStringBuilder */
 #define WeightedItemListInit fiftyoneDegreesWeightedItemListInit /**< Synonym for fiftyoneDegreesWeightedItemListInit */
 #define WeightedItemListRelease fiftyoneDegreesWeightedItemListRelease /**< Synonym for fiftyoneDegreesWeightedItemListRelease */
 #define WeightedItemListFree fiftyoneDegreesWeightedItemListFree /**< Synonym for fiftyoneDegreesWeightedItemListFree */

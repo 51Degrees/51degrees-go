@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -35,7 +35,7 @@ func TestGetDataSetName(t *testing.T) {
 		if name == "" {
 			t.Error("the data file gave no name")
 		}
-		if filepath.Base(testDataFilePath) == testLiteDataFile && name != "Lite" {
+		if filepath.Base(testDataFilePath(t)) == testLiteDataFile && name != "Lite" {
 			t.Errorf("the free data file gave the name %q, want Lite", name)
 		}
 	}, t)

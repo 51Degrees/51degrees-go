@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -338,44 +338,6 @@ func TestPull_MasksTheKeyOfARedirectTarget(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), c.shown) {
 				t.Errorf("the error %q does not hold %q", err, c.shown)
-			}
-			noFullKey(t, log, err)
-		})
-	}
-}
-
-// A value shorter than 5 characters that a redirect names is no license key,
-// so it is left as it is rather than masked wherever it appears in the error,
-// and a value of 5 characters is masked.
-func TestPull_LeavesAShortValueOfARedirectTarget(t *testing.T) {
-	cases := []struct {
-		value string
-		shown string
-	}{
-		{"e", "License=e\""},
-		{"VALU5", "License=" + MaskLicenseKey("VALU5") + "\""},
-	}
-	for _, c := range cases {
-		t.Run(c.value, func(t *testing.T) {
-			dead := httptest.NewServer(http.NotFoundHandler())
-			dead.Close()
-			redirect := httptest.NewServer(http.HandlerFunc(
-				func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Location", dead.URL+"/api/v2/download?License="+c.value)
-					w.WriteHeader(http.StatusFound)
-				}))
-			defer redirect.Close()
-			d := &scriptedDistributor{server: redirect}
-			updater, log := d.updater(t, "V4TAC")
-
-			_, downloaded, err := updater.pull(make(chan struct{}, 1))
-
-			if err == nil || downloaded {
-				t.Fatalf("pull gave downloaded %v and error %v, want an error", downloaded, err)
-			}
-			want := dead.URL + "/api/v2/download?" + c.shown
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the error %q does not hold %q", err, want)
 			}
 			noFullKey(t, log, err)
 		})

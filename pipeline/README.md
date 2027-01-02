@@ -8,7 +8,8 @@
 ## Introduction
 
 This repository contains the Go implementation of the 51Degrees Pipeline API.
-The Device Detection and IP Intelligence modules in this repository don't use it yet.
+The Device Detection and IP Intelligence modules in this repository use it, and each
+has an on-premise engine that you can add to a Pipeline.
 
 The [specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/README.md)
 is also available on GitHub and is recommended reading if you wish to understand
@@ -59,6 +60,13 @@ fine against other versions, but additional caution should be applied.
   - *elements/usagesharing* - Shares anonymized usage data with 51Degrees.
   - *elements/translation* - Translates values using YAML translation sources.
   - *elements/derivedproperty* - Derives new properties from other elements' properties, following the rules in YAML or JSON scripts, such as HumanConfidence and IsGdpr.
+  - *elements/agentsignature* - Checks the HTTP Message Signature an automated
+    agent sends under the IETF Web Bot Auth protocol. Its own client
+    fetches key directories directly and uses no proxy from the environment.
+    Where outbound HTTPS must go through a proxy, give it a client of your
+    own in code with `SetHTTPClient`. With a client of your own, a host name
+    that resolves to an address that may not be fetched counts as a failed
+    fetch, so it is logged as a warning.
 - **did** - Reads a 51Did, the 51Degrees identifier, and exposes each of its
   fields by name. Its client verifies a 51Did with the remote server and
   redeems a sealed creator context result, and its Human Confidence client
@@ -99,7 +107,7 @@ device detection, then these are available in this repository's
 | [5. Usage Sharing](../examples/pipeline/5_usage_sharing)              | Shows how to share usage with 51Degrees, configured from an options file. This helps us to keep our products up to date and accurate. |
 | [6. Result Caching](../examples/pipeline/6_caching)                   | Shows how the result caching feature works. |
 | [7. Derived Property](../examples/pipeline/7_derived_property)        | Shows how the Derived Property Element computes a property from properties other elements have produced, with a script held in code, a script file beside the example and the same Pipeline built from a configuration file, and what a script gives when a source property is missing. |
-| [Human Confidence gate](../examples/pipeline/human_confidence_gate) | Shows a Human Confidence gate in front of product pages and a price API, using only the standard library. A holding page gets a sealed value from the cloud, and the server redeems it with the License Key. With `_51DEGREES_GA4_MEASUREMENT_ID` and `_51DEGREES_GA4_API_SECRET` set, the holding page sends its GA4 client ID and session ID with the sealed value, and the server sends the level to GA4 as `derived_humanconfidence` on the page's `fod` event, through the Measurement Protocol. |
+| [Human Confidence gate](../examples/pipeline/human_confidence_gate) | Shows a Human Confidence gate in front of product pages and a price API, using only the standard library. A holding page gets a sealed value from the cloud, and the server redeems it with the License Key. With `_51DEGREES_GA4_MEASUREMENT_ID` and `_51DEGREES_GA4_API_SECRET` set, the holding page sends its GA4 client ID and session ID with the sealed value, and the server sends the level to GA4 as `derived_humanconfidence` on the page's `fod` event, through the Measurement Protocol. With no Resource Key, it says where to create one and ends without an error. |
 | [Human Confidence JA4 gate](../examples/pipeline/human_confidence_ja4_gate) | Shows a Human Confidence gate for a host whose TLS terminator reports the visitor's JA4 and HTTP/2 settings. The server sends them to the cloud, with no holding page. |
 
 Each example is a runnable program in [examples/pipeline](../examples/pipeline), a module of its own that uses
@@ -108,6 +116,16 @@ the published Pipeline module. For example, from that folder:
 ```
 go run ./1_simple_element
 ```
+
+The two Human Confidence gates take their keys from environment variables or as options. An option is used in
+place of its variable, `_51DEGREES_RESOURCE_KEY` or `_51DEGREES_LICENSE_KEY`. The JA4 gate takes `-license-key` only.
+
+```
+go run ./human_confidence_gate -resource-key YOUR_RESOURCE_KEY -license-key YOUR_LICENSE_KEY
+```
+
+Other users of the computer may be able to see the options a program was started with, so use the variables on a
+computer you share.
 
 ## Tests
 
@@ -129,6 +147,22 @@ specification (each can be disabled). The `Middleware` then populates Evidence
 from each request, processes it, applies any response headers requested by the
 Set Headers Element, exposes the result via `web.FromContext`, and serves the
 intercepted client-side endpoints `/51Degrees.core.js` and `/51dpipeline/json`.
+The script's callbacks carry a value from the script's address, such as
+`?tenant=acme`, only where a Flow Element in the Pipeline accepts its key,
+which is `query.tenant`. If you add a JavaScript Builder of your own, put it
+after the Cloud Request Engine, which learns from the cloud service which keys
+it accepts.
+
+The Cloud Request Engine sends a cookie if its name starts with `51D_`, and a
+parameter if its name starts with `51D_` or a Flow Element in the Pipeline
+accepts its key. It leaves out your site's other cookies and parameters, the
+Cookie and Request-Method headers, and the `authorization` and
+`proxy-authorization` values. A `referer` goes without its query string and
+fragment. The eight keys that `core.IsNeverPassedOn`
+gives, such as `query.host`, aren't sent, whatever accepts them. The scheme of
+the connection and the Forwarded, X-Origin-Proto, and X-Forwarded-Proto headers
+are sent if the cloud service lists them. The engine accepts
+the listed keys that it can send.
 
 ```go
 pipeline, err := web.AssemblePipeline(web.PipelineConfig{}, myElements...)
@@ -193,23 +227,41 @@ browser tests to run. Otherwise HumanConfidenceSource stays `Passive`.
 | `connect-src` | The cloud service's host |
 | `worker-src` | `blob:` |
 
-Each sealed result is bound to the page that asked for it by a transaction.
-When your server serves a page, it asks the Cloud Request Engine for a
+Some Device Detection Properties hold a script too, such as
+`JavascriptHardwareProfile`. The client script runs these on the page, keeps
+what they find in cookies whose names begin with `51D_`, and sends it back in a
+second request where the JavaScript Builder has an endpoint.
+`SetEnableCookies(false)` keeps it in session storage instead. These scripts
+need `'unsafe-eval'` as well. Without it, a page gets its results and one
+logged error where the `Promise` Property is `Full`, and no `fod` object where
+it isn't.
+
+Each sealed result is bound to the page that asked for it by a transaction. When
+your server serves a page, it asks the Cloud Request Engine for a
 `HumanConfidencePage`, which holds a new page id and a transaction the engine
 keeps. The page loads the client script from the page's `ScriptURL`, which
-carries the transaction, and sends the page's `ID` back beside its sealed
-result as the `humanconfidencepage` parameter, the Evidence
-`query.humanconfidencepage`. The engine redeems with the transaction it kept
-for that page, once, and then lets it go. A transaction is kept for 10
-minutes, for at most 10,000 pages, the oldest let go first, and your code
-never reads it. A sealed result with no transaction kept for its page isn't
-sent, and isn't redeemed. The transactions are kept in the process that
-served the page, so the request with the sealed result has to reach it. See
-the Human Confidence example in `examples/pipeline/human_confidence`.
+carries the transaction, and sends the page's `ID` back beside its sealed result
+as the `humanconfidencepage` parameter, the Evidence
+`query.humanconfidencepage`. The engine redeems with the transaction it kept for
+that page, and it can't be used again. A transaction is kept for 10 minutes, for
+at most 10,000 pages, the oldest let go first, and your code never reads it. The
+engine writes asterisks for a used one too, for 10 minutes more. A sealed
+result with no transaction kept for its page isn't sent, and isn't redeemed. The
+transactions are kept in the process that served the page, so the request with
+the sealed result has to reach it. See the Human Confidence example in
+`examples/pipeline/human_confidence`.
 
-No error or log entry the Cloud Request Engine writes holds the License Key,
-a sealed result or a transaction, in whole or in part. The engine never
-follows a redirect.
+The Cloud Request Engine writes asterisks for the License Key, and for the
+sealed result and the transaction of the request, in its log entries and in the
+messages of its errors. The same goes for the entries the Pipeline writes about
+an error of any Flow Element, the entries the Agent Signature Element writes
+about a request, and the reason a Property has no value. The Evidence fields
+`humanconfidence`, `transaction`, and `challenge` are read as these values, with
+any prefix. The 51Did and Human Confidence clients write `(hidden)` for what a
+call sent in the reason too. A Flow Element of your own can change the
+Pipeline's entries in the same way, by implementing `core.ErrorLogTexter`. An
+error of your own HTTP client is inside the engine's error as it was, for
+`errors.As` to find. The engine never follows a redirect.
 
 ### Without a Pipeline
 
@@ -228,8 +280,10 @@ holds, as `High`, `Medium` or `Low`, with HumanConfidenceSource `Passive` or
 service can't be reached, or answers with a status other than 200 or 503,
 `Redeem` returns an error and a nil result, and reading HumanConfidence from that nil
 result gives `Medium` with no source, so the visitor counts as `Medium`. The
-client never follows a redirect, and no error it returns holds the License
-Key, the sealed result or the transaction. See the example in
+client never follows a redirect, and writes `(hidden)` for the License Key, the
+sealed result, and the transaction in the message of an error it returns.
+`errors.As` finds the error of your own HTTP client in it as it was. See the
+example in
 `examples/pipeline/human_confidence_redeem`.
 
 The engine follows the
@@ -286,10 +340,21 @@ Engine's Element Data must not share a parallel group with any of these
 Flow Elements that also reads it, and the other members of the group that
 read it must all take the same lock.
 
+Where one of those Flow Elements is added to a parallel group with other
+members, and an on-premise Engine is before the group or in it, `Build` runs
+it just after the group and logs a warning. The group's data key then lists
+the members left in it, and `FlowElements` lists the one moved after it. A
+JSON Builder that is moved has the Element Data and errors of the whole group
+in its JSON. `core.ReadsElementData` and `core.SingleReader` let your own Flow
+Elements follow the same rule, and a Flow Element of yours that wraps one of
+ours needs to declare the same method.
+
 `FlowData.Close` returns the values of its Element Data to a pool, to be used
 again by a later Flow Data. Call it once the Flow Data and its values are no
-longer needed. After that, a read of the Element Data, or of the Flow Data,
-returns an error that wraps `core.ErrElementDataClosed`, and `AsMap` panics
+longer needed. Keeping a reference to Element Data after Close is not
+supported, so copy the values you want to keep first. After Close, a read of
+the Element Data, or of the Flow Data, returns an error that wraps
+`core.ErrElementDataClosed`, and `AsMap` panics
 with one. The on-premise Device Detection and IP Intelligence data return
 their own `ErrDataFreed`. A reference kept after Close never reads another
 request's values, even while another goroutine closes the Flow Data.
@@ -315,6 +380,25 @@ goes back to a pool.
 
 This follows the Pipeline specification's
 [thread-safety page](https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/thread-safety.md).
+
+## Package name and version
+
+Each Flow Element in a 51Degrees package has the methods `PackageName` and
+`PackageVersion`, which give the path of its Go module and the version of it
+in use, such as `github.com/51Degrees/51degrees-go/pipeline/v4` and `v4.6.2`.
+Both come from the build information Go puts in a program. The version is
+`(devel)` where the module is built from its folder.
+
+The methods are in the optional interface `core.PackageInfo`. Your own Flow
+Elements build and run without it, and have no package name, even where they
+embed a type from this module. To give yours a name and version, add the two
+methods. `core.ElementPackage` reads both from any Flow Element.
+
+Both methods can return what `core.ModulePath` and `core.ModuleVersion` give when
+called with the Flow Element.
+
+This follows the Pipeline specification's
+[package name and version](https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/conceptual-overview.md#package-name-and-version).
 
 ## Design notes
 

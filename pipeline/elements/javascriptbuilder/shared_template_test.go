@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -137,6 +137,7 @@ func TestScriptIsTheSharedTemplateRendered(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, err := core.NewPipelineBuilder().
+				AddFlowElement(acceptsEveryKey()).
 				AddFlowElement(sequence.New(nil)).
 				AddFlowElement(jsonbuilder.New(nil, nil)).
 				AddFlowElement(NewBuilder().SetEndpoint(DefaultEndpoint).

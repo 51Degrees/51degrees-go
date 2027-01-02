@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -236,7 +236,7 @@ type accessibleProperties struct {
 // HTTP request, whether the Resource Key carries HumanConfidence. A key
 // without it gets no Value, so every visitor would count as Medium.
 func carriesHumanConfidence(cfg config) (bool, error) {
-	client := &http.Client{Timeout: cfg.Timeout}
+	client := &http.Client{Timeout: cfg.Timeout, CheckRedirect: checkRedirect}
 	response, err := client.Get(cfg.API + "accessibleproperties?resource=" +
 		url.QueryEscape(cfg.Resource))
 	if err != nil {
@@ -258,6 +258,11 @@ func carriesHumanConfidence(cfg config) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// checkRedirect is the CheckRedirect setting of the example's client.
+func checkRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // randomHex returns n bytes of random as hex.

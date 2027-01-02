@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -33,7 +33,7 @@ import (
 // It carries the underlying cause (for example a JSON parse error) so callers
 // can inspect or log it, and, for a response-level failure, the HTTP status
 // code and response headers so a caller can inspect them (for example a 429
-// Retry-After).
+// Retry-After). The engine ends Message with the Retry-After value of a 429.
 //
 // When the errors array of a cloud answer holds more than one entry, Message
 // joins them with "; ", and Unwrap gives a *CloudRequestErrors holding one
@@ -53,7 +53,7 @@ type CloudRequestError struct {
 	// or is nil when the array held one entry or none.
 	entries *CloudRequestErrors
 	// listed is set where the error is the answer's errors array, so its
-	// message is the remote server's own words.
+	// message is the remote server's own words, and then any Retry-After.
 	listed bool
 }
 

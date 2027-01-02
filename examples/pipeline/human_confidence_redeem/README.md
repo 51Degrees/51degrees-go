@@ -36,6 +36,15 @@ a value from a session with no transaction to the cloud, and counts each as
 Medium. When the cloud can't be reached, or takes more than 2 seconds, the
 Value is Medium with no source.
 
+Where a page sets a Content Security Policy, it must allow these for the
+browser tests to run. Otherwise `HumanConfidenceSource` stays `Passive`.
+
+| Directive | Must allow |
+| --- | --- |
+| `script-src` | The cloud's host, and `'unsafe-eval'` |
+| `connect-src` | The cloud's host |
+| `worker-src` | `blob:` |
+
 ## The server code you write
 
 ```go

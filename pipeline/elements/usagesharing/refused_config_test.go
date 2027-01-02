@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -137,7 +137,8 @@ func TestAQueueSizeAtTheMinimumEntriesIsAccepted(t *testing.T) {
 // With an add timeout of zero an entry is added whenever the queue has room,
 // so a queue with room for every entry discards none.
 func TestAnAddTimeoutOfZeroAddsWhileTheQueueHasRoom(t *testing.T) {
-	e := NewBuilder().SetAddTimeout(0).SetMaximumQueueSize(1000).Build()
+	e := NewBuilder().SetAddTimeout(0).SetMaximumQueueSize(1000).
+		SetShareUsageURL("http://127.0.0.1:1/").Build()
 	defer e.Close()
 	for i := 0; i < 500; i++ {
 		if !e.add(&record{}) {

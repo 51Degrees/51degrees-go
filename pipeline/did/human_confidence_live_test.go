@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -43,6 +43,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/51Degrees/51degrees-go/pipeline/v4/internal/hiding"
 )
 
 const (
@@ -88,7 +90,7 @@ func newHCLive(t *testing.T) *hcLive {
 
 // hide returns the text with the keys and the sealed results left out.
 func (l *hcLive) hide(text string, sealed ...string) string {
-	return hide(text, append([]string{l.resource, l.license}, sealed...))
+	return hide(text, hiding.New(l.resource, l.license).With(sealed...))
 }
 
 // sealed asks the cloud for HumanConfidence with a browser's User-Agent,

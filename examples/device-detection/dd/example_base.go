@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,10 +73,20 @@ type Property struct {
 	Value string
 }
 
-// Enterprise returns each of EnterpriseProperties with its value in the
+// Enterprise returns what ReadEnterprise does, and ends the program with a
+// log entry where a value can't be read.
+func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
+	shown, missing, err := ReadEnterprise(results)
+	if err != nil {
+		log.Fatalln(err)
+	}
+	return shown, missing
+}
+
+// ReadEnterprise returns each of EnterpriseProperties with its value in the
 // results, or NeedsEnterprise when the data file does not have it, and
 // whether any needed it.
-func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
+func ReadEnterprise(results *dd.ResultsHash) ([]Property, bool, error) {
 	shown := make([]Property, 0, len(EnterpriseProperties))
 	missing := false
 	for _, property := range EnterpriseProperties {
@@ -86,7 +97,7 @@ func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
 		}
 		hasValues, err := results.HasValues(property)
 		if err != nil {
-			log.Fatalln(err)
+			return nil, false, err
 		}
 		if !hasValues {
 			shown = append(shown, Property{property, "no value for this device"})
@@ -94,11 +105,11 @@ func Enterprise(results *dd.ResultsHash) ([]Property, bool) {
 		}
 		value, err := results.ValuesString(property, ",")
 		if err != nil {
-			log.Fatalln(err)
+			return nil, false, err
 		}
 		shown = append(shown, Property{property, value})
 	}
-	return shown, missing
+	return shown, missing, nil
 }
 
 // EnterpriseValues returns a line for each of EnterpriseProperties, starting
@@ -156,6 +167,26 @@ func ShowEnterprise(dataFilePath, contactUs string) string {
 		output += EnterpriseNote(contactUs)
 	}
 	return output
+}
+
+// ListenPort returns the port a web example listens on, being the first one
+// the _51DEGREES_EXAMPLE_HTTP_PORTS environment variable lists, or 5151.
+func ListenPort() string {
+	ports := os.Getenv("_51DEGREES_EXAMPLE_HTTP_PORTS")
+	if port := strings.TrimSpace(strings.Split(ports, ",")[0]); port != "" {
+		return port
+	}
+	return "5151"
+}
+
+// Listen listens on ListenPort, and returns the listener with the port in
+// use, which the system chooses when ListenPort is 0.
+func Listen() (net.Listener, int, error) {
+	listener, err := net.Listen("tcp", "localhost:"+ListenPort())
+	if err != nil {
+		return nil, 0, err
+	}
+	return listener, listener.Addr().(*net.TCPAddr).Port, nil
 }
 
 // The data repository, the data submodule of cxx, has a link file in

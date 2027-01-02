@@ -1,0 +1,288 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+/**
+@example onpremise/getting_started_web/main.go
+# Device Detection on-premise, in a web application
+
+This example shows how to use the on-premise engine in a web server to detect
+the device, operating system, and browser each request comes from.
+
+The Pipeline is built from the options file `options.json`, which names its
+elements in the order they run. The Pipeline's web middleware wraps the
+application's handler. For each request, it adds the headers, cookies, and
+query to a Flow Data as evidence, processes it, and sets the response headers
+the results ask for. The handler then reads the results from the request's
+context.
+
+The page also loads a script the middleware serves. The script gathers more
+evidence in the browser, such as User-Agent Client Hints, and sends it to the
+server, and the page then shows the values that evidence gives.
+
+A Flow Data can't be used by two goroutines at once. The handler copies the
+value it needs out of the Flow Data before it starts a goroutine, and gives
+the goroutine the copy.
+
+The last element shares usage data with 51Degrees, which helps keep the data
+up to date. Take `ShareUsageElement` out of `options.json` to turn it off.
+
+The options name no `Properties`, so the engine gives every Property in the
+data file. To use less memory, list the ones you need. Keep the
+`SetHeader...Accept-CH` and `Javascript...` Properties in that list, because
+the response headers and the script come from them.
+
+This example is available in full on [GitHub](https://github.com/51Degrees/51degrees-go/tree/main/examples/device-detection/onpremise/getting_started_web).
+
+@include{doc} example-require-datafile.txt
+
+## Running the example
+
+```
+cd examples/device-detection
+go run ./onpremise/getting_started_web
+```
+
+Then open http://localhost:5151 in a browser. To listen on another port, put it
+in the `_51DEGREES_EXAMPLE_HTTP_PORTS` environment variable.
+*/
+
+package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"log"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/51Degrees/51degrees-go/device-detection/v4/onpremise"
+	examples "github.com/51Degrees/51degrees-go/examples/device-detection/dd"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/javascriptbuilder"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/setheaders"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/usagesharing"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/web"
+)
+
+// options is the options file the Pipeline is built from.
+//
+//go:embed options.json
+var options []byte
+
+// page is the template of the page the example serves.
+//
+//go:embed page.html
+var page string
+
+var pageTemplate = template.Must(template.New("page").Parse(page))
+
+// dataFilePlaceholder stands in the options file for the path of the data file,
+// which the example puts in its place.
+const dataFilePlaceholder = "!!YOUR_DATA_FILE!!"
+
+// contactUs is where to ask for a copy of the Enterprise data file, which has
+// the Properties the free data file leaves out.
+const contactUs = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-go&utm_content=examples-device-detection-onpremise-getting_started_web-main.go&utm_term=enterprise-data-file"
+
+// entry is a name and the text shown for it. Key is the name in lower case,
+// as the page's script reads a Property.
+type entry struct {
+	Name, Key, Value string
+}
+
+// properties are the Properties the page shows. The free data file has the
+// first five, and the Enterprise data file has them all.
+var properties = append([]string{
+	"IsMobile",
+	"PlatformName",
+	"PlatformVersion",
+	"BrowserName",
+	"BrowserVersion",
+}, examples.EnterpriseProperties...)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run serves the page until the program ends.
+func run() error {
+	// The data file is the free Lite file, found or downloaded, unless the
+	// _51DEGREES_DD_PATH environment variable names another.
+	pipeline, err := buildPipeline(examples.DataFilePath())
+	if err != nil {
+		return fmt.Errorf("could not build the Pipeline: %w", err)
+	}
+	defer pipeline.Close()
+
+	// The Pipeline is made once and used for every request. The middleware
+	// runs it for each request before the handler.
+	handler := web.NewMiddleware(pipeline).Handler(http.HandlerFunc(servePage))
+
+	listener, port, err := examples.Listen()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Server listening on port: %d\n", port)
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return server.Serve(listener)
+}
+
+// buildPipeline builds the Pipeline from the options file, with dataFile in
+// place of the placeholder.
+func buildPipeline(dataFile string) (core.Pipeline, error) {
+	var opts core.PipelineOptions
+	if err := json.Unmarshal(options, &opts); err != nil {
+		return nil, err
+	}
+	for _, element := range opts.Elements {
+		if element.BuildParameters["DataFile"] == dataFilePlaceholder {
+			element.BuildParameters["DataFile"] = dataFile
+		}
+	}
+
+	// Each element the options name is built by the factory registered under
+	// its BuilderName.
+	registry := core.NewBuilderRegistry()
+	registry.Register("SequenceElement", sequence.Factory)
+	registry.Register(onpremise.BuilderName, onpremise.Factory)
+	registry.Register("SetHeadersElement", setheaders.Factory)
+	registry.Register("JsonBuilderElement", jsonbuilder.Factory)
+	registry.Register("JavaScriptBuilderElement", javascriptbuilder.Factory)
+	registry.Register("ShareUsageElement", usagesharing.Factory)
+	return registry.BuildFromConfiguration(opts, nil)
+}
+
+// servePage answers a request with the results of its Flow Data.
+func servePage(w http.ResponseWriter, r *http.Request) {
+	// The middleware keeps the request's Flow Data in the request's context.
+	fd, ok := web.FromContext(r.Context())
+	if !ok {
+		http.Error(w, "The request has no Flow Data.", http.StatusInternalServerError)
+		return
+	}
+	data, err := core.Get[*onpremise.DeviceData](fd)
+	if err != nil {
+		log.Printf("no Device Detection results: %v", err)
+		http.Error(w, "The device could not be detected.", http.StatusInternalServerError)
+		return
+	}
+
+	model := struct {
+		Properties, Evidence, ResponseHeaders []entry
+		FindOutMore                           []examples.Property
+		NeedsEnterprise                       bool
+		ContactUs, Script                     string
+	}{
+		Evidence:        evidenceUsed(fd),
+		ResponseHeaders: headersSet(w.Header()),
+		FindOutMore: examples.FindOutMoreLinks(
+			"examples-device-detection-onpremise-getting_started_web-main.go"),
+		ContactUs: contactUs,
+		Script:    web.DefaultJavaScriptURL,
+	}
+	for _, name := range properties {
+		key := strings.ToLower(name)
+		text, included := valueText(data, key)
+		if !included {
+			model.NeedsEnterprise = true
+		}
+		model.Properties = append(model.Properties, entry{name, key, text})
+	}
+
+	// A Flow Data can't be used by two goroutines at once, so the value is
+	// copied out here and the goroutine is given the copy. It must not be
+	// given fd or data.
+	isMobile, _ := valueText(data, "ismobile")
+	go logVisit(r.URL.Path, isMobile)
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := pageTemplate.Execute(w, model); err != nil {
+		log.Printf("could not write the page: %v", err)
+	}
+}
+
+// logVisit stands for work done after the response, such as writing to a
+// database.
+func logVisit(path, isMobile string) {
+	log.Printf("%q was visited with IsMobile %q", path, isMobile)
+}
+
+// evidenceUsed gives the evidence in fd that the engine uses, in the order of
+// its names.
+func evidenceUsed(fd core.FlowData) []entry {
+	engine := fd.Pipeline().GetElement(onpremise.DataKey)
+	var used []entry
+	for key, value := range fd.Evidence().AsMap() {
+		if engine.EvidenceKeyFilter().Include(key) {
+			used = append(used, entry{Name: key, Value: fmt.Sprint(value)})
+		}
+	}
+	sort.Slice(used, func(i, j int) bool { return used[i].Name < used[j].Name })
+	return used
+}
+
+// headersSet gives the headers in header, in the order of their names.
+func headersSet(header http.Header) []entry {
+	var set []entry
+	for name, values := range header {
+		set = append(set, entry{Name: name, Value: strings.Join(values, ", ")})
+	}
+	sort.Slice(set, func(i, j int) bool { return set[i].Name < set[j].Name })
+	return set
+}
+
+// valueText gives a Property's value as text, or the reason it has none, and
+// whether the data file has the Property. A list gives each of its values.
+func valueText(data *onpremise.DeviceData, name string) (string, bool) {
+	value, err := data.Get(name)
+	if err != nil {
+		return examples.NeedsEnterprise, false
+	}
+	switch v := value.(type) {
+	case engines.AspectPropertyValue[[]string]:
+		values, err := v.Value()
+		if err != nil {
+			return v.NoValueMessage(), true
+		}
+		return strings.Join(values, ", "), true
+	case engines.AspectPropertyValue[string]:
+		text, err := v.Value()
+		if err != nil {
+			return v.NoValueMessage(), true
+		}
+		return text, true
+	}
+	return fmt.Sprint(value), true
+}

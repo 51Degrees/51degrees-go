@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -96,12 +96,15 @@ type FlowData interface {
 	// Element Data back to the pools it came from, and leaves the Flow Data
 	// holding none. Element Data that a cache holds is neither closed nor
 	// pooled. Call it once the Flow Data and its Element Data are no longer
-	// needed. A read of the Element Data after Close gives an error that
+	// needed. Keeping a reference to Element Data after Close is not
+	// supported. Copy the values to keep first.
+	// A read of the Element Data after Close gives an error that
 	// wraps ErrElementDataClosed, as does Get on the closed Flow Data, so a
 	// kept reference never reads another request's values. A closed Flow Data
 	// cannot be processed, and a second Close does nothing. It returns the errors the Element Data gave
 	// when closed, joined, or nil.
 	// See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/features/resource-cleanup.md?plain=1#L87-L101
+	// and https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/features/resource-cleanup.md#reusing-element-data
 	Close() error
 
 	// markStarted is called internally to enforce single processing. It returns
@@ -323,18 +326,19 @@ func (fd *flowData) HasErrors() bool {
 func (fd *flowData) AddError(err error, element FlowElement) {
 	if fd.finished.Load() {
 		if fd.closed.Load() {
-			finishedPanic(fmt.Sprintf("the error '%v'", err))
+			finishedPanic(fmt.Sprintf("an error of type %T", err))
 		}
 		w := &fd.pipeline.lateWrites
 		if place, first := w.first(lateErrorMessage); first {
-			w.log(lateErrorMessage, place, "error", err)
+			w.log(lateErrorMessage, place, "error", ErrorLogText(fmt.Sprint(err), fd))
 		}
 	}
 	if fd.parallel.Load() > 0 {
 		fd.errMu.Lock()
 		defer fd.errMu.Unlock()
 	}
-	fd.errs = append(fd.errs, FlowError{Element: element, Err: err})
+	fd.errs = append(fd.errs, FlowError{Element: element, Err: err,
+		shown: &shownText{err: err, data: fd}})
 }
 
 func (fd *flowData) markStarted() bool {
@@ -359,6 +363,13 @@ func (fd *flowData) markFinished() {
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L5-L13
 // See https://github.com/51Degrees/specifications/blob/d79bbe3b2aef86273570742f6b660f29bfe72816/pipeline-specification/features/resource-cleanup.md?plain=1#L103-L112
 func (fd *flowData) Close() error {
+	// What an element leaves out of a text can be in its Element Data, so
+	// the texts are made while that can be read.
+	if !fd.closed.Load() {
+		for _, e := range fd.Errors() {
+			e.shown.keep()
+		}
+	}
 	if !fd.closed.CompareAndSwap(false, true) {
 		return nil
 	}

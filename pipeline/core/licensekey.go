@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // licenseKeyVisible is how many of a license key's last characters a message
@@ -49,6 +50,9 @@ var licenseKeyParameters = map[string]bool{
 
 // licenseKeySeparator separates several license keys in one parameter.
 const licenseKeySeparator = "|"
+
+// plainSeparators decodes a licenseKeySeparator.
+var plainSeparators = strings.NewReplacer("%7C", licenseKeySeparator, "%7c", licenseKeySeparator)
 
 // MaskLicenseKey returns key with every character before its last 4 replaced
 // by '*', so two keys can be told apart but neither can be used. A key of 4
@@ -81,9 +85,13 @@ func LicenseKeysInURL(rawURL string) []string {
 		if !found || !licenseKeyParameters[strings.ToLower(unescape(name))] {
 			continue
 		}
-		for _, key := range strings.Split(unescape(value), licenseKeySeparator) {
+		for _, written := range strings.Split(plainSeparators.Replace(value), licenseKeySeparator) {
+			key := unescape(written)
 			if key != "" {
 				keys = append(keys, key)
+			}
+			if written != key {
+				keys = append(keys, written)
 			}
 		}
 	}
@@ -96,12 +104,20 @@ func LicenseKeysInURL(rawURL string) []string {
 // key that holds another is masked whole.
 func MaskLicenseKeysIn(text string, keys []string) string {
 	for _, key := range longestFirst(keys) {
-		text = strings.ReplaceAll(text, key, MaskLicenseKey(key))
+		text = strings.ReplaceAll(text, key, maskWritten(key))
 		if encoded := url.QueryEscape(key); encoded != key {
-			text = strings.ReplaceAll(text, encoded, MaskLicenseKey(encoded))
+			text = strings.ReplaceAll(text, encoded, maskWritten(encoded))
 		}
 	}
 	return text
+}
+
+// maskWritten returns key with its characters masked.
+func maskWritten(key string) string {
+	if utf8.RuneCountInString(unescape(key)) <= licenseKeyVisible {
+		return strings.Repeat(licenseKeyMask, utf8.RuneCountInString(key))
+	}
+	return MaskLicenseKey(key)
 }
 
 // MaskLicenseKeysInError returns err with no key in its message. Each URL it

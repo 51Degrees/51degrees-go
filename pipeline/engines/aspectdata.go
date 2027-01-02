@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -62,6 +62,8 @@ type BaseAspectData struct {
 // reason for a missing Property is decided from.
 type dataSource struct {
 	engine missingproperty.Engine
+	// pipeline is the Pipeline the data was first added in.
+	pipeline core.Pipeline
 	// dataType is the type of the Aspect Data as the Flow Data holds it,
 	// which has the typed accessors. The type is kept rather than the data,
 	// so that the data holds no reference to itself, which would stop a
@@ -116,7 +118,8 @@ func (d *BaseAspectData) AddedToFlowData(fd core.FlowData, key string, data core
 	if !ok {
 		return
 	}
-	s := &dataSource{engine: engine, dataType: reflect.TypeOf(data)}
+	s := &dataSource{engine: engine, pipeline: fd.Pipeline(),
+		dataType: reflect.TypeOf(data)}
 	if c, ok := engine.(cloudRequestState); ok {
 		s.cloudRequestFailed = c.CloudRequestFailed(fd)
 	}
@@ -145,6 +148,7 @@ func (d *BaseAspectData) Get(propertyName string) (any, error) {
 		[]missingproperty.Engine{s.engine}, missingproperty.Context{
 			CloudRequestFailed: s.cloudRequestFailed,
 			Accessors:          s.accessorNames(),
+			Pipeline:           s.pipeline,
 		})
 }
 

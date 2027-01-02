@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -77,6 +77,9 @@ type PropertyMetadata struct {
 	// ShowValues says the Property's values are shown where values are
 	// listed.
 	ShowValues bool
+	// IsJavaScript says a value of the Property is a script to run on the
+	// client device. It is read as text.
+	IsJavaScript bool
 }
 
 // Properties gives the metadata of every Property the data file defines,
@@ -106,6 +109,7 @@ func (manager *ResourceManager) Properties() ([]PropertyMetadata, error) {
 		}
 		m := PropertyMetadata{
 			Type:         propertyValueType(valueType).goType(bool(isList)),
+			IsJavaScript: propertyValueType(valueType) == javaScriptValueType,
 			Available:    bool(isAvailable),
 			IsList:       bool(isList),
 			IsObsolete:   bool(isObsolete),

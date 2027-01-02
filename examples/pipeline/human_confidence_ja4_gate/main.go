@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,6 +29,10 @@
 //	_51DEGREES_LICENSE_KEY=... _51DEGREES_JA4_HEADER=x-ja4 \
 //	  _51DEGREES_H2_HEADER=x-h2 go run main.go
 //
+// Options:
+//
+//	-license-key  the License Key, used in place of its environment variable
+//
 // Environment variables:
 //
 //	_51DEGREES_LICENSE_KEY         stays on the server
@@ -43,6 +47,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -80,13 +85,19 @@ const (
 // Headers on the cloud's list that a visitor can set to anything. They are
 // never sent. protocol describes the connection, which only the server
 // knows. Send the signature headers only if your server verifies Web Bot
-// Auth.
-var dropped = map[string]bool{"protocol": true, "id.usage": true,
+// Auth. The last three are for your own server.
+var dropped = map[string]bool{"protocol": true, "request-method": true, "id.usage": true,
 	"id.email": true, "id.salt": true, "signature": true,
-	"signature-input": true, "signature-agent": true}
+	"signature-input": true, "signature-agent": true,
+	"cookie": true, "authorization": true, "proxy-authorization": true}
 
 // client calls the cloud. Its limit covers the whole call, answer included.
-var client = &http.Client{Timeout: timeout}
+var client = &http.Client{Timeout: timeout, CheckRedirect: checkRedirect}
+
+// checkRedirect is the CheckRedirect setting of the example's client.
+func checkRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
 
 // cloud calls the cloud, with a GET, or a POST of the form body when there
 // is one. It returns the JSON answer, or nil for an error status or an
@@ -188,7 +199,12 @@ func humanCheck(r *http.Request) *human {
 			// visitor sends.
 			if headers[name] && !dropped[name] && name != "ja4" &&
 				name != "h2" && name != "client-ip" {
-				add(name, strings.Join(value, ", "))
+				text := strings.Join(value, ", ")
+				if name == "referer" {
+					// The Referer goes without its query string.
+					text, _, _ = strings.Cut(text, "?")
+				}
+				add(name, text)
 			}
 		}
 		sort.Strings(evidence)
@@ -243,7 +259,12 @@ type human struct {
 var (
 	mu       sync.Mutex
 	sessions = map[string]*session{}
+	// The ids of the sessions, the oldest first.
+	sessionIDs []string
 )
+
+// maxSessions is the most sessions kept at once. The oldest goes first.
+const maxSessions = 10000
 
 // randomHex returns 32 random bytes as hex.
 func randomHex() string {
@@ -264,7 +285,12 @@ func sessionOf(w http.ResponseWriter, r *http.Request) *session {
 	}
 	fresh := randomHex()
 	s := &session{}
+	if len(sessionIDs) >= maxSessions {
+		delete(sessions, sessionIDs[0])
+		sessionIDs = sessionIDs[1:]
+	}
 	sessions[fresh] = s
+	sessionIDs = append(sessionIDs, fresh)
 	http.SetCookie(w, &http.Cookie{Name: "sid", Value: fresh, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	return s
@@ -360,7 +386,35 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	send(w, http.StatusNotFound, "Not found")
 }
 
+// readOptions takes the License Key from the command line, where it is given there.
+// An option wins over its environment variable. It describes the options and
+// ends the program when asked to, or when it can't read them.
+func readOptions(arguments []string) {
+	options := flag.NewFlagSet("human_confidence_ja4_gate", flag.ContinueOnError)
+	// The message below is printed in place of the package's own.
+	options.SetOutput(io.Discard)
+	options.Func("license-key", "the License `Key`, in place of "+
+		"_51DEGREES_LICENSE_KEY", func(value string) error {
+		licenseKey = value
+		return nil
+	})
+	err := options.Parse(arguments)
+	if err == nil {
+		return
+	}
+	code := 0
+	if err != flag.ErrHelp {
+		code = 2
+		fmt.Fprintln(os.Stderr, "The options could not be read.")
+	}
+	fmt.Fprintln(os.Stderr, "Options:")
+	options.SetOutput(os.Stderr)
+	options.PrintDefaults()
+	os.Exit(code)
+}
+
 func main() {
+	readOptions(os.Args[1:])
 	listener, err := net.Listen("tcp", "localhost:"+port)
 	if err != nil {
 		log.Fatal(err)

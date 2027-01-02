@@ -188,7 +188,7 @@ describes.
 
 ### Cloud examples
 
-Two examples call the 51Degrees cloud service. The first,
+Five examples call the 51Degrees cloud service. The first,
 `examples/ip-intelligence/getting_started_cloud`, needs a Resource Key in
 the `_51DEGREES_RESOURCE_KEY` environment variable or as its first argument.
 Run with none, it says where to create one and which variable to put it in,
@@ -197,10 +197,28 @@ settings (`TestGettingStartedCloudWithNoResourceKey`) and with the cloud
 service only when a key is set. The second,
 `examples/device-detection/cloud/getting_started`, does the same for Device
 Detection with no key, and builds its Pipeline from the options file
-`getting_started.json` beside it, so run it from its own folder. Its two
-tests never call the cloud service, as one runs it with no key and the other
-builds its Pipeline from the options file against a stand-in for the
-service. The other examples work on-premise, with a data file. The Pipeline
+`getting_started.json` beside it, which it finds from any folder, such as
+its module's folder, where an IDE runs it (`optionsPath` in `main.go`). A
+program built with `-trimpath`, or run where its source is not present, reads
+the file from the folder it runs in instead, and the example prints which file
+it reads. Its tests never call the cloud service,
+as one runs it with no key and the rest build its Pipeline from the options
+file against a stand-in for the service, three of them running the built
+example from another folder. The third,
+`examples/device-detection/cloud/tac_lookup`, lists the
+devices that match two TACs through the Hardware Profile Lookup Cloud Engine.
+TAC lookup needs a paid subscription, so with no key, or with a key that does
+not include it, the example says what is missing and ends without an error.
+Its tests run it against a stand-in for the service, and
+`TestTACLookupAgainstTheCloud` runs it against the cloud service with
+`_51DEGREES_RESOURCE_KEY_BESPOKE`, which
+`.github/workflows/cloud-tac-lookup.yml` sets. The last two,
+`examples/device-detection/cloud/getting_started_web` and
+`examples/ip-intelligence/getting_started_web_cloud`, are web applications
+with their options file and page built in, so they run from any folder. With
+no key they end as the first does, and their tests run them against a
+stand-in for the service. The other examples work
+on-premise, with a data file. The Pipeline
 API's `examples/pipeline/4_cloud_engine` shows a cloud engine against a
 stand-in for the service that the example starts itself, with the
 placeholder key `example-resource-key`.
@@ -363,6 +381,16 @@ module carries no submodule, so
 by hand. The JavaScript templates check (`ci/check-javascript-templates.ps1`)
 fails when the copy differs from the submodule, and the nightly package update
 moves the submodule and the copy together.
+
+The update moves `javascript-templates` and `derived-properties` to the head
+of their branch with the same name as the branch the update goes into, so
+`rc` here follows their `rc`. A release from `rc` therefore carries commits
+those repositories haven't released yet. A submodule only moves forward. When
+the head of its branch doesn't hold the commit recorded here, the submodule
+stays and the update writes a warning, until the submodule's `main` is merged
+back into its `rc`. The nightly update reads the branch from its own
+`update-packages/rc`. To run `ci/update-packages.ps1` on any other branch, name
+the branch with `-Branch rc`.
 
 ## The derived property scripts
 

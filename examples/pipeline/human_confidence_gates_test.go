@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -52,9 +52,11 @@ const (
 	h2Value      = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
 )
 
-// cloudCall is one request the stand-in cloud was sent.
+// cloudCall is one request the stand-in cloud was sent. gaveUp is closed when
+// the gate stops waiting for the answer.
 type cloudCall struct {
 	method, path, license, body, contentType string
+	gaveUp                                   <-chan struct{}
 }
 
 // standIn is a stand-in cloud. answer writes the answer to each call.
@@ -71,7 +73,7 @@ func newStandIn(t *testing.T, answer func(w http.ResponseWriter, call cloudCall)
 		body, _ := io.ReadAll(r.Body)
 		call := cloudCall{r.Method, r.URL.RequestURI(),
 			r.Header.Get("X-51D-License-Key"), string(body),
-			r.Header.Get("Content-Type")}
+			r.Header.Get("Content-Type"), r.Context().Done()}
 		s.mu.Lock()
 		s.calls = append(s.calls, call)
 		s.mu.Unlock()
@@ -111,9 +113,11 @@ func ja4Answer(status int, body string) func(http.ResponseWriter, cloudCall) {
 	return func(w http.ResponseWriter, call cloudCall) {
 		if strings.HasSuffix(call.path, "/evidencekeys") {
 			io.WriteString(w, `["header.user-agent","header.accept-language",`+
-				`"header.client-ip","header.protocol","header.signature",`+
+				`"header.client-ip","header.protocol","header.request-method",`+
+				`"header.signature",`+
 				`"header.signature-input","header.ja4","header.h2",`+
-				`"query.ja4","cookie.x"]`)
+				`"header.referer","header.cookie","header.authorization",`+
+				`"header.proxy-authorization","query.ja4","cookie.x"]`)
 			return
 		}
 		w.WriteHeader(status)
@@ -156,10 +160,8 @@ func (g *gate) waitFor(text string) bool {
 	return false
 }
 
-// startGate builds the example in folder and starts it with the
-// environment given, and no other _51DEGREES_ variables. It stops it when
-// the test ends, and fails the test if it wrote an unhandled error.
-func startGate(t *testing.T, folder string, environment ...string) *gate {
+// buildGate builds the example in folder, and returns the program's path.
+func buildGate(t *testing.T, folder string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), folder)
 	if runtime.GOOS == "windows" {
@@ -168,19 +170,42 @@ func startGate(t *testing.T, folder string, environment ...string) *gate {
 	if output, err := exec.Command("go", "build", "-o", binary, "./"+folder).CombinedOutput(); err != nil {
 		t.Fatalf("building %s: %v\n%s", folder, err, output)
 	}
+	return binary
+}
+
+// withoutVariables returns the environment without _51DEGREES_ variables.
+func withoutVariables() []string {
+	var kept []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(variable), "_51DEGREES_") {
+			kept = append(kept, variable)
+		}
+	}
+	return kept
+}
+
+// startGate starts the example in folder as startGateWithOptions does, with
+// no options.
+func startGate(t *testing.T, folder string, environment ...string) *gate {
+	t.Helper()
+	return startGateWithOptions(t, folder, nil, environment...)
+}
+
+// startGateWithOptions builds the example in folder and starts it with the
+// options and the environment given, and no other _51DEGREES_ variables. It
+// stops it when the test ends, and fails the test if it wrote an unhandled
+// error.
+func startGateWithOptions(t *testing.T, folder string, options []string, environment ...string) *gate {
+	t.Helper()
+	binary := buildGate(t, folder)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	listener.Close()
-	cmd := exec.Command(binary)
-	for _, variable := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(variable), "_51DEGREES_") {
-			cmd.Env = append(cmd.Env, variable)
-		}
-	}
-	cmd.Env = append(cmd.Env, "_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
+	cmd := exec.Command(binary, options...)
+	cmd.Env = append(withoutVariables(), "_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
 	cmd.Env = append(cmd.Env, environment...)
 	reader, writer := io.Pipe()
 	cmd.Stdout, cmd.Stderr = writer, writer
@@ -402,17 +427,14 @@ func TestGateCountsAnUnreachableCloudAsMedium(t *testing.T) {
 }
 
 func TestGateCountsASlowCloudAsMedium(t *testing.T) {
-	cloud := newStandIn(t, func(w http.ResponseWriter, _ cloudCall) {
-		time.Sleep(3 * time.Second)
-		io.WriteString(w, `{"status":"success","humanConfidence":"High"}`)
+	// The cloud answers only once the gate has given up, so a gate that waits
+	// for the answer never ends the request.
+	cloud := newStandIn(t, func(_ http.ResponseWriter, call cloudCall) {
+		<-call.gaveUp
 	})
 	v := newVisitor(t, startStepOne(t, cloud.endpoint()))
 	v.holdingPage()
-	start := time.Now()
 	v.humanCheck("sealed-value")
-	if took := time.Since(start); took > 2800*time.Millisecond {
-		t.Errorf("/human-check took %v", took)
-	}
 	v.expectRedirect("/challenge")
 }
 
@@ -568,6 +590,52 @@ func TestGateSendsNothingToGA4(t *testing.T) {
 	}
 }
 
+// keepsSessionsUpToTheLimit checks that a new session takes the place of the
+// oldest one once 10,000 are kept, and that every session is kept until then.
+func keepsSessionsUpToTheLimit(t *testing.T, g *gate) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	// visit returns the session id the gate set, or empty when it knew the
+	// one sent.
+	visit := func(id string) string {
+		request, _ := http.NewRequest(http.MethodGet, g.base+"/not-a-page", nil)
+		if id != "" {
+			request.AddCookie(&http.Cookie{Name: "sid", Value: id})
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		io.Copy(io.Discard, response.Body)
+		for _, cookie := range response.Cookies() {
+			return cookie.Value
+		}
+		return ""
+	}
+	oldest := visit("")
+	for i := 1; i < 10000; i++ {
+		visit("")
+	}
+	if visit(oldest) != "" {
+		t.Error("the oldest session was dropped before the limit")
+	}
+	newest := visit("")
+	if visit(newest) != "" {
+		t.Error("the newest session was dropped")
+	}
+	if visit(oldest) == "" {
+		t.Error("the oldest session was kept past the limit")
+	}
+}
+
+func TestGateKeepsSessionsUpToTheLimit(t *testing.T) {
+	keepsSessionsUpToTheLimit(t, startStepOne(t, closedEndpoint(t)))
+}
+
+func TestJA4GateKeepsSessionsUpToTheLimit(t *testing.T) {
+	keepsSessionsUpToTheLimit(t, startJA4(t, closedEndpoint(t)))
+}
+
 func startJA4(t *testing.T, endpoint string) *gate {
 	return startGate(t, "human_confidence_ja4_gate",
 		"_51DEGREES_CLOUD_ENDPOINT="+endpoint,
@@ -593,7 +661,11 @@ func TestJA4GateSendsOnlyListedHeadersAndClientIPLast(t *testing.T) {
 	v := newJA4Visitor(t, startJA4(t, cloud.endpoint()))
 	v.header.Set("Accept-Language", "en-GB")
 	v.header.Set("Authorization", "Bearer secret")
+	v.header.Set("Proxy-Authorization", "Basic secret")
+	v.header.Set("Cookie", "a=b")
+	v.header.Set("Referer", "https://example.com/a?b=c?d")
 	v.header.Set("Protocol", "HTTP/3")
+	v.header.Set("Request-Method", "PUT")
 	v.header.Set("Signature", "forged")
 	v.header.Set("Signature-Input", "forged")
 	v.header.Set("ja4", "forged")
@@ -617,12 +689,13 @@ func TestJA4GateSendsOnlyListedHeadersAndClientIPLast(t *testing.T) {
 		names = append(names, name)
 		form.Add(name, value)
 	}
-	want := "accept-language,user-agent,ja4,h2,license,values,client-ip"
+	want := "accept-language,referer,user-agent,ja4,h2,license,values,client-ip"
 	if got := strings.Join(names, ","); got != want {
 		t.Errorf("sent %s, want %s", got, want)
 	}
 	for name, value := range map[string]string{
 		"accept-language": "en-GB",
+		"referer":         "https://example.com/a",
 		"user-agent":      "test-agent",
 		"ja4":             ja4Value,
 		"h2":              h2Value,
@@ -708,14 +781,15 @@ func TestJA4GateCountsASlowCloudAsMedium(t *testing.T) {
 	list := ja4Answer(200, high)
 	cloud := newStandIn(t, func(w http.ResponseWriter, call cloudCall) {
 		if strings.HasSuffix(call.path, "/json") {
-			time.Sleep(3 * time.Second)
+			<-call.gaveUp
+			return
 		}
 		list(w, call)
 	})
 	v := newJA4Visitor(t, startJA4(t, cloud.endpoint()))
-	start := time.Now()
 	v.expectRedirect("/challenge")
-	if took := time.Since(start); took > 2800*time.Millisecond {
-		t.Errorf("the check took %v", took)
+	// The gate asks the cloud once.
+	if calls := cloud.callsTo("json"); len(calls) != 1 {
+		t.Errorf("the slow cloud was asked %d times, want once", len(calls))
 	}
 }

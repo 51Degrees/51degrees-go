@@ -13,8 +13,8 @@ The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, in place of the free Lite file | The Device Detection and mixed examples, and their tests |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, in place of the free Lite file | The IP Intelligence and mixed examples, the IP Intelligence tests, and the performance tests |
 | `_51DEGREES_EVIDENCE_YAML` | The path of a YAML evidence file, in place of the free evidence file | The on-premise examples and their tests |
-| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine, the 51Did client, and the Human Confidence client, when `SetEndpoint` is not used, and the Human Confidence examples |
-| `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on, 5151 unless set. The first is used when there are several, separated by commas | The two Human Confidence gate examples, and their tests |
+| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine, the 51Did client, and the Human Confidence client, when `SetEndpoint` is not used, and the Human Confidence examples. The tests of the Device Detection and IP Intelligence cloud examples set it to a stand-in for the service |
+| `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on, 5151 unless set. The first is used when there are several, separated by commas | The two Human Confidence gate examples, the Device Detection `web`, `uach`, `cloud/getting_started_web`, and `onpremise/getting_started_web` examples, the IP Intelligence `getting_started_web` and `getting_started_web_cloud` examples, and their tests |
 | `_51DEGREES_JA4_HEADER` | The name of the request header that holds the visitor's JA4, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
 | `_51DEGREES_H2_HEADER` | The name of the request header that holds the visitor's HTTP/2 settings, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
 | `_51DEGREES_GA4_MEASUREMENT_ID` | Your GA4 measurement ID, `G-...`. With `_51DEGREES_GA4_API_SECRET` set too, the server sends the Human Confidence level to Google Analytics | The Human Confidence gate example, and its tests |
@@ -31,7 +31,7 @@ The Device Detection and IP Intelligence modules compile their C code with `-Wal
 
 ## Names the tests read
 
-The test of the IP Intelligence cloud example runs it with `_51DEGREES_RESOURCE_KEY` set to `_51DEGREES_RESOURCE_KEY_BESPOKE`, and requires the values that key gives for a known address. It is skipped when the key is not set. `.github/workflows/cloud-ip-intelligence.yml` sets the key and fails when the test is skipped.
+The test of the IP Intelligence cloud example runs it with `_51DEGREES_RESOURCE_KEY` set to `_51DEGREES_RESOURCE_KEY_BESPOKE`, and requires the values that key gives for a known address. It is skipped when the key is not set. `.github/workflows/cloud-ip-intelligence.yml` sets the key and fails when the test is skipped. The test of the Device Detection cloud TAC lookup example runs it with `_51DEGREES_RESOURCE_KEY_BESPOKE`, and requires at least one device for each TAC. It is skipped when the key is not set. `.github/workflows/cloud-tac-lookup.yml` sets the key and fails when the test is skipped.
 
 | Name | Holds |
 | --- | --- |
@@ -75,3 +75,4 @@ The `Examples vs Published Modules` workflow sets the name below from its `versi
 | Name | Holds |
 | --- | --- |
 | `_51DEGREES_WEB_ETAG_CHILD` | Set by the ETag test for the child process it starts |
+| `_51DEGREES_AGENT_SIGNATURE_LOGGER_CHILD` | Set by the agent signature test of a logger that panics, for the child process it starts |

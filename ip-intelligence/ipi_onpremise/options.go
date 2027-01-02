@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -203,13 +203,22 @@ func WithProduct(product string) EngineOptions {
 func WithDataUpdateUrl(urlStr string) EngineOptions {
 	return func(cfg *Engine) error {
 		if _, err := url.ParseRequestURI(urlStr); err != nil {
-			return err
+			return updateURLError(err, urlStr)
 		}
 
 		cfg.SetDataFileUrl(urlStr)
 
 		return nil
 	}
+}
+
+// updateURLError returns err with license keys masked.
+func updateURLError(err error, rawURL string) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = common_go.MaskLicenseKeysIn(urlErr.URL, common_go.LicenseKeysInURL(rawURL))
+	}
+	return err
 }
 
 // WithMaxRetries sets the maximum number of retries to pull the data file if request fails
@@ -247,7 +256,8 @@ func WithCustomLogger(logger common_go.LogWriter) EngineOptions {
 }
 
 // WithFileWatch enables or disables file watching in case 3rd party updates the data file
-// engine will automatically reload the data file.  Default is true
+// engine will automatically reload the data file when its published date is later than that of the data loaded,
+// and an older file is loaded by RefreshData or a restart.  Default is true
 func WithFileWatch(enabled bool) EngineOptions {
 	return func(cfg *Engine) error {
 		cfg.SetIsFileWatcherEnabled(enabled)
@@ -285,7 +295,7 @@ func WithUpdateCallback(fn func(common_go.UpdateComplete)) EngineOptions {
 // WithAutoUpdate enables or disables auto update
 // default is true
 // if enabled, engine will automatically pull the data file from the distributor or custom URL
-// if disabled options like WithDataUpdateUrl, WithLicenseKey will be ignored
+// if disabled, the data file URL and the license key are used only by WithUpdateOnStart and CheckForUpdate
 func WithAutoUpdate(enabled bool) EngineOptions {
 	return func(cfg *Engine) error {
 		cfg.SetIsAutoUpdateEnabled(enabled)

@@ -1,10 +1,10 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2025 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
- * This Original Work is licensed under the European Union Public Licence (EUPL)
- * v.1.2 and is subject to its terms as set out below.
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
  *
  * If a copy of the EUPL was not distributed with this file, You can obtain
  * one at https://opensource.org/licenses/EUPL-1.2.
@@ -105,6 +105,22 @@ func (b *CountriesTranslationEngineBuilder) Build() (*CountriesTranslationEngine
 	return newCountriesTranslationEngine(b.logger, sources, allCountries), nil
 }
 
+// CountriesBuilderName is the name a configuration file gives the engine's
+// builder. Registered under it, CountriesFactory also builds an element named
+// CountriesTranslationEngine.
+const CountriesBuilderName = "CountriesTranslationEngineBuilder"
+
+// CountriesFactory builds a CountriesTranslationEngine from configuration for
+// core.BuilderRegistry. It reads no build parameters.
+// See https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/features/pipeline-configuration.md?plain=1#L8-L10
+func CountriesFactory(_ map[string]any, logger *slog.Logger) (core.FlowElement, error) {
+	engine, err := NewCountriesTranslationEngineBuilder(logger).Build()
+	if err != nil {
+		return nil, err
+	}
+	return engine, nil
+}
+
 // newCountriesTranslationEngine builds the engine from country name sources,
 // each keyed by a file name that names its locale, and the known countries.
 // The English names are added as a source of their own, so that a request
@@ -188,6 +204,13 @@ func collatorPool(tag language.Tag) *sync.Pool {
 	}
 	return &sync.Pool{New: func() any { return collate.New(tag) }}
 }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *CountriesTranslationEngine) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *CountriesTranslationEngine) PackageVersion() string { return core.ModuleVersion(e) }
 
 // Process translates the weighted names and builds the complete lists in
 // the request's language. When no language is asked for, or none that has a
@@ -349,3 +372,7 @@ func value(fd core.FlowData, key, property string) any {
 	}
 	return v
 }
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*CountriesTranslationEngine) ReadsElementData() string { return "Countries Translation Engine" }

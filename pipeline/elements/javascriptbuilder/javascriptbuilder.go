@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -41,6 +41,7 @@ import (
 	"github.com/51Degrees/51degrees-go/pipeline/v4/core"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/jsonbuilder"
 	"github.com/51Degrees/51degrees-go/pipeline/v4/elements/sequence"
+	"github.com/51Degrees/51degrees-go/pipeline/v4/engines"
 )
 
 // The generated artifact is JavaScript, and the Mustache renderer deliberately
@@ -264,6 +265,13 @@ func (d *Data) JavaScript() string {
 	return ""
 }
 
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
+
 // Process renders the client-side JavaScript from the JSON Builder output.
 func (e *Element) Process(fd core.FlowData) error {
 	jsonStr := e.jsonObject(fd)
@@ -423,16 +431,27 @@ const (
 	humanConfidencePageField = "humanconfidencepage"
 )
 
-// queryParameters returns a JSON object of the query.* Evidence values (with the
-// "query." prefix removed) for relaying in client-side callbacks. The session id
-// and sequence are excluded (the template adds them explicitly), as are a sealed
-// Human Confidence result and its page id, and both keys and values are
-// URL-encoded so the client can append them to the callback URL directly.
+// queryParameters returns a JSON object of the query.* Evidence values that a
+// Flow Element in the Pipeline accepts (with the "query." prefix removed) for
+// relaying in client-side callbacks. The session id and sequence are excluded
+// (the template adds them explicitly), as are a sealed Human Confidence result
+// and its page id, and the keys core.IsNeverPassedOn gives, and both keys and values are URL-encoded so the client can
+// append them to the callback URL directly. Flow Data with no Pipeline, or a
+// Pipeline with no filter, accepts nothing.
+// See https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process
 func (e *Element) queryParameters(fd core.FlowData) string {
+	var accepted core.EvidenceKeyFilter
+	if p := fd.Pipeline(); p != nil {
+		accepted = p.EvidenceKeyFilter()
+	}
+	if accepted == nil {
+		return "{}"
+	}
 	params := map[string]string{}
 	for key, val := range fd.Evidence().AsMap() {
 		prefix, field := core.SplitEvidenceKey(key)
-		if prefix != core.PrefixQuery {
+		if prefix != core.PrefixQuery || core.IsNeverPassedOn(key) ||
+			!accepted.Include(key) {
 			continue
 		}
 		switch field {
@@ -466,36 +485,44 @@ func (e *Element) cookiesEnabled(fd core.FlowData) bool {
 }
 
 // supportsPromises reports whether Device Detection is present and its "promise"
-// Property reports "Full".
+// Property reports "Full". With it the script makes its object before it runs
+// any script Property, and an error from one of those is logged.
 func (e *Element) supportsPromises(fd core.FlowData) bool {
 	for _, data := range fd.ElementDataAsMap() {
-		if v, err := data.Get("promise"); err == nil {
-			if s, ok := v.(string); ok && strings.EqualFold(s, "Full") {
-				return true
-			}
+		if s, ok := valueOf(data, "promise").(string); ok && strings.EqualFold(s, "Full") {
+			return true
 		}
 	}
 	return false
 }
 
-// supportsFetch reports whether the client supports the Fetch API. If a "fetch"
-// Property is present (e.g. from Device Detection) it is honored; otherwise it
-// defaults to true. When false, the template emits the XMLHttpRequest fallback.
+// supportsFetch reports whether the client supports the Fetch API, which is
+// what a "fetch" Property says, such as that of Device Detection. When false,
+// as it is with no such Property or no value for it, the template emits the
+// XMLHttpRequest fallback.
 func (e *Element) supportsFetch(fd core.FlowData) bool {
 	for _, data := range fd.ElementDataAsMap() {
-		if v, err := data.Get("fetch"); err == nil {
-			switch t := v.(type) {
-			case bool:
-				return t
-			case string:
-				return !strings.EqualFold(t, "false") && !strings.EqualFold(t, "none")
-			}
+		switch t := valueOf(data, "fetch").(type) {
+		case bool:
+			return t
+		case string:
+			return !strings.EqualFold(t, "false") && !strings.EqualFold(t, "none")
 		}
 	}
-	// Default to false when no Fetch property is present, so the generated
-	// script uses the XMLHttpRequest fallback rather than assuming fetch() is
-	// available.
 	return false
+}
+
+// valueOf gives the value a Property has in data, whether or not it is held in
+// an AspectPropertyValue, and nil when it has none.
+func valueOf(data core.ElementData, name string) any {
+	v, err := data.Get(name)
+	if err != nil {
+		return nil
+	}
+	if held, ok := v.(engines.PropertyValueAccessor); ok {
+		return held.AsInterface()
+	}
+	return v
 }
 
 func evidenceString(fd core.FlowData, key string) string {
@@ -543,3 +570,9 @@ func lightMinify(src string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+var _ core.ReadsElementData = (*Element)(nil)
+
+// ReadsElementData names the element for core.ReadsElementData, as it reads
+// the Element Data of the Flow Elements before it.
+func (*Element) ReadsElementData() string { return "JavaScript Builder Element" }

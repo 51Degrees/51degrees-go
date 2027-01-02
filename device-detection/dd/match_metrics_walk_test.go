@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -58,7 +58,7 @@ func walkFailsAfterHardware(t *testing.T) *ResultsHash {
 func walkFailsAfter(t *testing.T, config *ConfigHash, userAgent string,
 	properties ...string) *ResultsHash {
 	t.Helper()
-	data, err := os.ReadFile(testDataFilePath)
+	data, err := os.ReadFile(testDataFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestMatchMetricsWhenAWalkFails(t *testing.T) {
 
 // After Free, the totals give 0 and the method none.
 func TestMatchMetricsAfterFree(t *testing.T) {
-	results := NewResultsHash(newManager(t, testDataFilePath), 1, 0)
+	results := NewResultsHash(newManager(t, testDataFilePath(t)), 1, 0)
 	t.Cleanup(results.Free)
 	if err := results.MatchUserAgent(uaMobile); err != nil {
 		t.Fatal(err)
@@ -225,7 +225,7 @@ func TestMatchMetricsAfterEveryWalkHasFailed(t *testing.T) {
 
 // A negative index gives an error, as an index past the last result does.
 func TestUserAgentWithANegativeIndex(t *testing.T) {
-	results := NewResultsHash(newManager(t, testDataFilePath), 1, 0)
+	results := NewResultsHash(newManager(t, testDataFilePath(t)), 1, 0)
 	t.Cleanup(results.Free)
 	if err := results.MatchUserAgent(uaMobile); err != nil {
 		t.Fatal(err)

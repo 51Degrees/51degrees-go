@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -23,8 +23,10 @@
 package dd
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -120,5 +122,30 @@ func TestGetFilePathByNameDownloads(t *testing.T) {
 	}
 	if len(source) != 0 {
 		t.Errorf("Expected no source in GitHub Actions, but got %s.", source)
+	}
+}
+
+// Test that Listen gives the port in use, being the one the variable names,
+// or the one the system chooses when it names port 0.
+func TestListenGivesThePortInUse(t *testing.T) {
+	t.Setenv(portsVariable, "0")
+	first, port, err := Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, used, _ := net.SplitHostPort(first.Addr().String())
+	first.Close()
+	if port == 0 || strconv.Itoa(port) != used {
+		t.Errorf("with port 0, Listen gives port %d, want %s", port, used)
+	}
+
+	t.Setenv(portsVariable, used+",1")
+	second, again, err := Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Close()
+	if again != port {
+		t.Errorf("with port %s, Listen gives port %d", used, again)
 	}
 }

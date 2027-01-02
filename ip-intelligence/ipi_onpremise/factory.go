@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -97,6 +97,7 @@ func Factory(params map[string]any, logger *slog.Logger) (core.FlowElement, erro
 	if err != nil {
 		return nil, err
 	}
+	warnOfConcurrency(params, logger)
 	return newPipelineEngine(engine, logger), nil
 }
 
@@ -196,15 +197,50 @@ func listOption(option func([]string) EngineOptions) func(map[string]any, string
 	}
 }
 
-// concurrencyOption reads the Concurrency build parameter, a whole number
-// from 0 to 65535, as WithConcurrency.
+// concurrencyOption reads the Concurrency build parameter, a whole number, as
+// WithConcurrency. A number outside 0 to 65535 is brought to the nearest of the
+// two.
+// See https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/ip-intelligence-specification/pipeline-elements/ip-intelligence-on-premise.md?plain=1#L626
 func concurrencyOption(params map[string]any, name string) (EngineOptions, error) {
+	if nearest, outside := nearestConcurrency(params, name); outside {
+		return WithConcurrency(nearest), nil
+	}
 	v, ok := core.IntParam(params, name)
-	if !ok || v < 0 || v > math.MaxUint16 {
+	if !ok {
 		return nil, fmt.Errorf("the build parameter %s is not a whole "+
 			"number from 0 to %d", name, math.MaxUint16)
 	}
 	return WithConcurrency(uint16(v)), nil
+}
+
+// nearestConcurrency reports whether the build parameter is a number outside
+// 0 to 65535, and gives the nearest of the two to it.
+func nearestConcurrency(params map[string]any, name string) (uint16, bool) {
+	v, ok := core.FloatParam(params, name)
+	switch {
+	case ok && v <= -1:
+		return 0, true
+	case ok && v >= math.MaxUint16+1:
+		return math.MaxUint16, true
+	default:
+		return 0, false
+	}
+}
+
+// warnOfConcurrency logs a Concurrency build parameter that is brought into
+// range.
+func warnOfConcurrency(params map[string]any, logger *slog.Logger) {
+	const name = "Concurrency"
+	nearest, outside := nearestConcurrency(params, name)
+	if !outside {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	given, _ := core.Param(params, name)
+	logger.Warn("the build parameter Concurrency is outside 0 to 65535, so "+
+		"the nearest of the two is used", "given", given, "used", nearest)
 }
 
 // performanceProfileOption reads the PerformanceProfile build parameter, the

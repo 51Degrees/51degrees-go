@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2019 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -47,11 +47,11 @@ func TestInitManagerFromFile(t *testing.T) {
 		manager,
 		*config,
 		"",
-		testDataFilePath,
+		testDataFilePath(t),
 	)
 	if err != nil {
 		t.Errorf("Failed to initialize resource manager from file \"%s\"\n.",
-			testDataFilePath)
+			testDataFilePath(t))
 	}
 }
 
@@ -306,11 +306,11 @@ func TestGetUniqueHeaders(t *testing.T) {
 		manager,
 		*config,
 		"",
-		testDataFilePath,
+		testDataFilePath(t),
 	)
 	if err != nil {
 		t.Errorf("Failed to initialize resource manager from file \"%s\"\n.",
-			testDataFilePath)
+			testDataFilePath(t))
 	}
 
 	uniqueHeaders := getUniqueHeaders(manager)
@@ -341,11 +341,11 @@ func TestInitHttpHeaderKeys(t *testing.T) {
 		manager,
 		*config,
 		"",
-		testDataFilePath,
+		testDataFilePath(t),
 	)
 	if err != nil {
 		t.Errorf("Failed to initialize resource manager from file \"%s\"\n.",
-			testDataFilePath)
+			testDataFilePath(t))
 	}
 
 	if len(manager.HttpHeaderKeys) <= 0 {
@@ -400,7 +400,7 @@ func TestIsPseudoHeader(t *testing.T) {
 // A file of the wrong version is refused by the status alone, so a reload of
 // one must still return an error, and the data set in use must still answer.
 func TestReloadReportsStatusFailure(t *testing.T) {
-	good, err := os.ReadFile(testDataFilePath)
+	good, err := os.ReadFile(testDataFilePath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

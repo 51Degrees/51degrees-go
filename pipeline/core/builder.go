@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -120,6 +120,148 @@ func warnMovedOutOfGroup(logger *slog.Logger, r RunsLast, e FlowElement) {
 		"group to the end of the Pipeline.", r.RunsLast(), e.DataKey()))
 }
 
+// SingleReader is implemented by a Flow Element whose Element Data is read by
+// one goroutine at a time, as that of an on-premise Engine is, because it
+// reads its values from native results.
+type SingleReader interface {
+	SingleReader() bool
+}
+
+// ReadsElementData is implemented by a Flow Element that reads the Element
+// Data of the Flow Elements before it and takes no lock to do so. Build runs
+// it after its ParallelElements group, not in it, where a SingleReader comes
+// before the group or is in it. ReadsElementData names the element for the
+// warning Build logs then. A Flow Element that holds one of these in a field
+// has the methods only if it declares them itself.
+type ReadsElementData interface {
+	ReadsElementData() string
+}
+
+// readersAfterGroups gives elements with each member of a group, at any
+// depth, that is a ReadsElementData moved to just after the group, in the
+// order they were added, where a SingleReader comes before the group or is in
+// it. It logs one warning for each one moved, and one for each in a group of
+// another type that IsConcurrent, which it can't change. A group of one member is left as it is,
+// as is any group with no SingleReader before or in it.
+func readersAfterGroups(logger *slog.Logger, elements []FlowElement) []FlowElement {
+	out := make([]FlowElement, 0, len(elements))
+	single := false
+	for _, e := range elements {
+		single = single || isSingleReader(e)
+		if lister, ok := e.(childLister); !ok || !single || membersOf(lister) < 2 {
+			out = append(out, e)
+			continue
+		}
+		var moved []FlowElement
+		if group, ok := e.(*ParallelElements); ok {
+			var rest *ParallelElements
+			rest, moved = without(group, isReader)
+			e = nil
+			if rest != nil {
+				e = rest
+			}
+			for _, m := range moved {
+				logger.Warn(fmt.Sprintf("%s '%s' reads Element Data, and that "+
+					"of '%s' is read by one goroutine at a time. It runs after "+
+					"its parallel group, not in it.", readerName(m), m.DataKey(),
+					singleReaderKey(elements)))
+			}
+		}
+		if e != nil {
+			out = append(out, e)
+		}
+		if lister, ok := e.(childLister); ok && membersOf(lister) > 1 {
+			for _, m := range readersIn(e, false) {
+				logger.Warn(fmt.Sprintf("%s '%s' reads Element Data, and that "+
+					"of '%s' is read by one goroutine at a time. It is in a "+
+					"concurrent group that is not a ParallelElements, so it is "+
+					"built where it was added. Add it after the group.", readerName(m),
+					m.DataKey(), singleReaderKey(elements)))
+			}
+		}
+		out = append(out, moved...)
+	}
+	return out
+}
+
+// isReader reports whether e is a ReadsElementData.
+func isReader(e FlowElement) bool {
+	_, reads := e.(ReadsElementData)
+	return reads
+}
+
+// readerName gives the name e has in a warning.
+func readerName(e FlowElement) string {
+	return e.(ReadsElementData).ReadsElementData()
+}
+
+// readersIn gives the members of group, at any depth, that are a
+// ReadsElementData, where group or a group in it runs its members at the same
+// time, which its IsConcurrent says.
+func readersIn(group FlowElement, concurrent bool) []FlowElement {
+	lister, ok := group.(childLister)
+	if !ok {
+		return nil
+	}
+	concurrent = concurrent || group.IsConcurrent()
+	var readers []FlowElement
+	for _, c := range lister.Children() {
+		if isReader(c) {
+			if concurrent {
+				readers = append(readers, c)
+			}
+		} else {
+			readers = append(readers, readersIn(c, concurrent)...)
+		}
+	}
+	return readers
+}
+
+// singleReaderKey gives the data key of the first of elements that is, or has
+// a member that is, a SingleReader.
+func singleReaderKey(elements []FlowElement) string {
+	for _, e := range elements {
+		if s, ok := e.(SingleReader); ok && s.SingleReader() {
+			return e.DataKey()
+		}
+		if group, ok := e.(childLister); ok {
+			if key := singleReaderKey(group.Children()); key != "" {
+				return key
+			}
+		}
+	}
+	return ""
+}
+
+// isSingleReader reports whether e, or a member of it where it is a group, is
+// a SingleReader.
+func isSingleReader(e FlowElement) bool {
+	if s, ok := e.(SingleReader); ok && s.SingleReader() {
+		return true
+	}
+	if group, ok := e.(childLister); ok {
+		for _, c := range group.Children() {
+			if isSingleReader(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// membersOf counts the members of group at any depth, a group not being one.
+func membersOf(group childLister) int {
+	count := 0
+	for _, c := range group.Children() {
+		if inner, ok := c.(childLister); ok {
+			count += membersOf(inner)
+		} else {
+			count++
+		}
+	}
+	return count
+}
+
 // moveToEnd gives elements with each element that must run last, whether
 // added before another element or to a ParallelElements group at any depth,
 // moved to the end in the order it was added, and logs one warning for each
@@ -139,7 +281,10 @@ func moveToEnd(logger *slog.Logger, elements []FlowElement) []FlowElement {
 			kept = append(kept, e)
 			continue
 		}
-		rest, out := withoutRunsLast(group)
+		rest, out := without(group, func(m FlowElement) bool {
+			_, last := m.(RunsLast)
+			return last
+		})
 		for _, m := range out {
 			warnMovedOutOfGroup(logger, m.(RunsLast), m)
 		}
@@ -151,19 +296,19 @@ func moveToEnd(logger *slog.Logger, elements []FlowElement) []FlowElement {
 	return append(kept, moved...)
 }
 
-// withoutRunsLast gives group without its members, at any depth, that must
-// run last, and those members. It gives group itself when it has none, and
-// no group when it has no other members.
-func withoutRunsLast(group *ParallelElements) (*ParallelElements,
-	[]FlowElement) {
+// without gives group without its members, at any depth, that move is true of,
+// and those members. It gives group itself when it has none, and no group when
+// it has no other members.
+func without(group *ParallelElements, move func(FlowElement) bool) (
+	*ParallelElements, []FlowElement) {
 	var kept, moved []FlowElement
 	for _, c := range group.children {
-		if _, ok := c.(RunsLast); ok {
+		if move(c) {
 			moved = append(moved, c)
 			continue
 		}
 		if inner, ok := c.(*ParallelElements); ok {
-			rest, out := withoutRunsLast(inner)
+			rest, out := without(inner, move)
 			moved = append(moved, out...)
 			if rest != nil {
 				kept = append(kept, rest)
@@ -191,7 +336,7 @@ func (b *PipelineBuilder) Build() (Pipeline, error) {
 		logger = slog.Default()
 	}
 
-	elements := moveToEnd(logger, b.elements)
+	elements := readersAfterGroups(logger, moveToEnd(logger, b.elements))
 
 	filters := make([]EvidenceKeyFilter, 0, len(elements))
 	// Flow Data adds Element Data with a compare and swap if that was asked

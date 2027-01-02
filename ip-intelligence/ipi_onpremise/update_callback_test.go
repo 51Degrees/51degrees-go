@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -91,8 +91,8 @@ func (l *reportLog) check(t *testing.T, dataFile string) {
 }
 
 // withPastNextUpdate returns the data file with the date it expects its next
-// update moved to the marked year, because the first pull waits for that
-// date, which a recently published file has not reached.
+// update moved to a past year, because the first pull waits for that date,
+// which a recently published file has not reached.
 func withPastNextUpdate(t *testing.T, good []byte) []byte {
 	t.Helper()
 	e := newReloadTestEngine(t, WithDataFile(writeDataFile(t, good)), WithAutoUpdate(false), WithFileWatch(false))
@@ -110,7 +110,7 @@ func withPastNextUpdate(t *testing.T, good []byte) []byte {
 		t.Fatalf("next update date %v not found in the header", next)
 	}
 	moved := append([]byte{}, good...)
-	binary.LittleEndian.PutUint16(moved[i:], reloadTestMarkedYear)
+	binary.LittleEndian.PutUint16(moved[i:], reloadTestPastYear)
 	return moved
 }
 
@@ -139,6 +139,10 @@ func TestUpdateCallbackHearsEachPull(t *testing.T) {
 		return reports.count(common_go.UpdateNotNeeded) > 0
 	})
 	server.publish(bad.data)
+	waitFor(t, "the header that cannot be read to be reported", func() bool {
+		return reports.count(common_go.UpdateUnknownError) > 0
+	})
+	server.publish(cutShortFile(t, good).data)
 	waitFor(t, "the failed load to be reported", func() bool {
 		return reports.count(common_go.UpdateRefreshFailed) > 0
 	})

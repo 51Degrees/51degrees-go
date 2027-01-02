@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -22,10 +22,11 @@
 
 package requestengine
 
-// The request carries every Evidence value apart from the reserved names and
-// the web request view, and the keys the cloud service lists still bound the
-// engine's Evidence key filter, which is what a cache key is built from.
-// See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
+// The request carries every Evidence value apart from the reserved names, the
+// web request view and the keys the specification lists as left out, and the
+// keys the cloud service lists still bound the engine's Evidence key filter,
+// which is what a cache key is built from.
+// See https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing
 
 import (
 	"net/http/httptest"
@@ -40,9 +41,10 @@ import (
 // list.
 const unlistedHeader = "header.sec-ch-ua-platform"
 
-// Evidence the cloud service does not list is sent all the same, under the
-// query, header and cookie prefixes, because what the service uses changes
-// over time and knowing about the other Evidence matters to it.
+// Evidence the cloud service does not list is sent all the same, being a
+// header, a 51D_ cookie or parameter, or a value under any other prefix,
+// because what the service uses changes over time and knowing about the
+// other Evidence matters to it.
 func TestEvidenceTheServiceDoesNotListIsStillSent(t *testing.T) {
 	cs := &cloudServer{jsonBody: `{"device":{"ismobile":true}}`}
 	srv := httptest.NewServer(cs.handler())
@@ -58,7 +60,7 @@ func TestEvidenceTheServiceDoesNotListIsStillSent(t *testing.T) {
 	fd := p.CreateFlowData()
 	fd.AddEvidence("header.user-agent", "ua-header")
 	fd.AddEvidence(unlistedHeader, "Windows")
-	fd.AddEvidence("query.my-own-thing", "alpha")
+	fd.AddEvidence("query.51D_my-own-thing", "alpha")
 	fd.AddEvidence("cookie.51d_experiment", "beta")
 	if err := processAndRead(fd); err != nil {
 		t.Fatalf("process: %v", err)
@@ -67,7 +69,7 @@ func TestEvidenceTheServiceDoesNotListIsStillSent(t *testing.T) {
 	for field, want := range map[string]string{
 		"user-agent":         "ua-header",
 		"sec-ch-ua-platform": "Windows",
-		"my-own-thing":       "alpha",
+		"51d_my-own-thing":   "alpha",
 		"51d_experiment":     "beta",
 	} {
 		if got := cs.lastForm.Get(field); got != want {
@@ -132,9 +134,9 @@ func TestTheReservedNamesAreNeverSentFromEvidence(t *testing.T) {
 	defer p.Close()
 
 	fd := p.CreateFlowData()
-	fd.AddEvidence("query.Resource", "not-the-resource-key")
+	fd.AddEvidence("header.Resource", "not-the-resource-key")
 	fd.AddEvidence("header.License", "not-the-license-key")
-	fd.AddEvidence("cookie.LICENCE", "not-the-license-key-either")
+	fd.AddEvidence("server.LICENCE", "not-the-license-key-either")
 	fd.AddEvidence("other.VALUES", "not-the-property-list")
 	fd.AddEvidence("RESOURCE", "bare-and-still-reserved")
 	fd.AddEvidence("values", "bare-and-still-reserved-too")

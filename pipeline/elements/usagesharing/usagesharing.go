@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -110,11 +110,8 @@ type Element struct {
 	rng      *rand.Rand
 	startOne sync.Once
 
-	staticMu  sync.Mutex
-	staticSet bool
-	flowNames []string
-	// packages are the 51Degrees modules in use, read once when the element
-	// is built, as they do not change while the program runs.
+	// packages are the 51Degrees modules built into the program, read once
+	// when the element is built, as they do not change while it runs.
 	packages []packageVersion
 
 	closeOnce sync.Once
@@ -151,6 +148,9 @@ type Element struct {
 const invariantInterval = time.Hour
 
 type record struct {
+	// pipeline is the Pipeline the record comes from, whose Flow Elements the
+	// invariant values name.
+	pipeline  core.Pipeline
 	sessionID string
 	sequence  int
 	dateSent  time.Time
@@ -164,6 +164,13 @@ type record struct {
 // group so that nothing changes the Evidence while it reads it.
 // See https://github.com/51Degrees/specifications/blob/a90ba516a3bfadc58dd7a51535d83af6bdaed291/pipeline-specification/pipeline-elements/usage-sharing-element.md?plain=1#L106-L119
 func (e *Element) RunsLast() string { return "the usage sharing element" }
+
+// PackageName gives the path of the Go module this Flow Element is from.
+func (e *Element) PackageName() string { return core.ModulePath(e) }
+
+// PackageVersion gives the version in use of the Go module this Flow Element
+// is from.
+func (e *Element) PackageVersion() string { return core.ModuleVersion(e) }
 
 // Process samples and enqueues the request's shareable Evidence.
 func (e *Element) Process(fd core.FlowData) error {
@@ -194,6 +201,7 @@ func (e *Element) Process(fd core.FlowData) error {
 	}
 
 	rec := &record{
+		pipeline: fd.Pipeline(),
 		dateSent: time.Now().UTC(),
 		evidence: ev,
 		clientIP: foundClientIP(fd),
@@ -228,23 +236,28 @@ func (e *Element) sample() bool {
 }
 
 // shareableEvidence returns the values the element finds that isSharedFor
-// lets through, keyed by their Evidence key. It finds every Evidence value and,
-// when the Evidence holds the web request as core.EvidenceHTTPRequest, the
-// request's parts too. A key found in both keeps the Evidence value, and the
-// request itself is never shared.
+// lets through, as core.PassedOnValue gives them, keyed by their Evidence key.
+// It finds every Evidence value and, when the Evidence holds the web request
+// as core.EvidenceHTTPRequest, the request's parts too. A key found in both
+// keeps the Evidence value, and the request itself is never shared.
 // See https://github.com/51Degrees/specifications/blob/e89679e/pipeline-specification/pipeline-elements/usage-sharing-element.md#accepted-evidence
 func (e *Element) shareableEvidence(fd core.FlowData) map[string]string {
 	out := map[string]string{}
+	share := func(key, val string) {
+		if val, ok := core.PassedOnValue(key, val); ok {
+			out[key] = val
+		}
+	}
 	all := fd.Evidence().AsMap()
 	for key, val := range all {
 		if key != core.EvidenceHTTPRequest && e.isSharedFor(fd, key) {
-			out[key] = fmt.Sprintf("%v", val)
+			share(key, fmt.Sprintf("%v", val))
 		}
 	}
 	if w, ok := all[core.EvidenceHTTPRequest].(core.WebRequest); ok {
 		for key, val := range requestEvidence(w) {
 			if _, found := all[key]; !found && e.isSharedFor(fd, key) {
-				out[key] = val
+				share(key, val)
 			}
 		}
 	}
@@ -375,25 +388,13 @@ func (e *Element) add(rec *record) bool {
 	}
 }
 
-// OnPipelineAdded records the fully-qualified Flow Element names used in the
-// invariant values, which a record carries only when invariantsDue says so.
+// OnPipelineAdded refuses the Pipeline when the element's configuration is not
+// valid.
 func (e *Element) OnPipelineAdded(p core.Pipeline) error {
 	if e.cfg.err != nil {
 		return e.cfg.err
 	}
-	if err := e.BaseElement.OnPipelineAdded(p); err != nil {
-		return err
-	}
-	e.staticMu.Lock()
-	defer e.staticMu.Unlock()
-	if e.staticSet {
-		return nil
-	}
-	for _, el := range p.FlowElements() {
-		e.flowNames = append(e.flowNames, typeName(el))
-	}
-	e.staticSet = true
-	return nil
+	return e.BaseElement.OnPipelineAdded(p)
 }
 
 // --- background consumer -------------------------------------------------
@@ -577,13 +578,44 @@ func (e *Element) send(batch []*record) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if status := postStatus(resp); status != http.StatusOK {
 		content, _ := io.ReadAll(io.LimitReader(resp.Body, maxLoggedResponseBytes))
 		e.Logger().Warn("usage sharing: the service refused the message",
-			"status", resp.StatusCode, "content", string(content))
+			"status", status, "content", string(content))
 		return false
 	}
 	return true
+}
+
+// maxRedirects is the most redirects of one send.
+const maxRedirects = 10
+
+// sendingClient gives the HTTP client that makes the sends.
+func sendingClient(client *http.Client) *http.Client {
+	sending := *client
+	sending.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return http.ErrUseLastResponse
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
+	}
+	return &sending
+}
+
+// postStatus gives the status code that answers the POST of a send.
+func postStatus(resp *http.Response) int {
+	status := resp.StatusCode
+	for req := resp.Request; req != nil && req.Method != http.MethodPost &&
+		req.Response != nil; req = req.Response.Request {
+		status = req.Response.StatusCode
+	}
+	return status
 }
 
 // maxLoggedResponseBytes limits how much of a refused message's response is
@@ -625,25 +657,13 @@ func (e *Element) Close() error {
 // --- XML construction ----------------------------------------------------
 
 func (e *Element) buildXML(batch []*record) ([]byte, error) {
-	// Snapshot the flow names once under the lock: they are written during
-	// pipeline setup and this runs on the background flush goroutine.
-	flowNames := e.flowNamesSnapshot()
 	var b strings.Builder
 	b.WriteString("<Devices>")
 	for _, rec := range batch {
-		e.writeDevice(&b, rec, flowNames, e.invariantsDue())
+		e.writeDevice(&b, rec, e.invariantsDue())
 	}
 	b.WriteString("</Devices>")
 	return []byte(b.String()), nil
-}
-
-// flowNamesSnapshot returns a copy of the flow names read under staticMu.
-func (e *Element) flowNamesSnapshot() []string {
-	e.staticMu.Lock()
-	defer e.staticMu.Unlock()
-	out := make([]string, len(e.flowNames))
-	copy(out, e.flowNames)
-	return out
 }
 
 // invariantsDue reports whether the next record is to carry the invariant
@@ -664,9 +684,9 @@ func (e *Element) invariantsDue() bool {
 
 // writeDevice writes one record. Every record starts with the process
 // identifier, and only a record for which invariants is true carries the
-// invariant values.
-func (e *Element) writeDevice(b *strings.Builder, rec *record, flowNames []string,
-	invariants bool) {
+// invariant values. They name the Flow Elements of the Pipeline the record comes
+// from, and the packages it uses.
+func (e *Element) writeDevice(b *strings.Builder, rec *record, invariants bool) {
 	b.WriteString("<Device>")
 	// Field order and always-present fields are fixed so the payload validates
 	// against the server-side schema.
@@ -678,10 +698,14 @@ func (e *Element) writeDevice(b *strings.Builder, rec *record, flowNames []strin
 	if invariants {
 		writeElement(b, "Version", coreVersion())
 		writeElement(b, "Product", productName)
-		for _, name := range flowNames {
-			writeElement(b, "FlowElement", name)
+		var elements []core.FlowElement
+		if rec.pipeline != nil {
+			elements = rec.pipeline.FlowElements()
 		}
-		for _, p := range e.packages {
+		for _, el := range elements {
+			writeElement(b, "FlowElement", typeName(el))
+		}
+		for _, p := range packagesUsed(e.packages, elementPackages(elements)) {
 			writePackage(b, p)
 		}
 		writeElement(b, "Language", "Go")
@@ -898,21 +922,45 @@ func isUniquenessKey(key string) bool {
 
 // --- duplicate tracker ---------------------------------------------------
 
-// tracker holds the time each Evidence hash was last shared.
+// maximumTracked is the most Evidence hashes each of a tracker's two maps
+// holds.
+const maximumTracked = 100000
+
+// tracker holds the time each Evidence hash was last shared. The hashes are in
+// two maps. A new one goes in recent, and when recent has been filled for one
+// interval, or is full, it takes the place of earlier, whose entries are
+// dropped together. The specification lets an entry be removed early to limit
+// memory, and its Evidence is then shared as new when next seen.
 // See https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#session-tracking
 type tracker struct {
 	mu       sync.Mutex
 	interval time.Duration
-	seen     map[uint64]time.Time
-	clock    clock
+	maximum  int
+	recent   map[uint64]time.Time
+	earlier  map[uint64]time.Time
+	// started is when recent took its first entry.
+	started time.Time
+	clock   clock
 }
 
 func newTracker(interval time.Duration) *tracker {
 	return &tracker{
 		interval: interval,
-		seen:     make(map[uint64]time.Time),
+		maximum:  maximumTracked,
+		recent:   make(map[uint64]time.Time),
 		clock:    systemClock{},
 	}
+}
+
+// last gives when Evidence with hash h was last shared, and the map that has
+// it, which is nil where neither does.
+func (t *tracker) last(h uint64) (time.Time, map[uint64]time.Time) {
+	for _, m := range []map[uint64]time.Time{t.recent, t.earlier} {
+		if at, ok := m[h]; ok {
+			return at, m
+		}
+	}
+	return time.Time{}, nil
 }
 
 // share reports whether Evidence with hash h is to be shared now, being when
@@ -920,31 +968,30 @@ func newTracker(interval time.Duration) *tracker {
 // shared. Evidence seen again within the interval leaves the time as it is,
 // so Evidence seen continuously is still shared once in each interval. undo
 // restores the entry as it was, for Evidence that was then not shared.
-// Entries whose interval has passed are removed once there are many.
 func (t *tracker) share(h uint64) (shared bool, undo func()) {
 	now := t.clock.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	last, existed := t.seen[h]
-	if existed && now.Sub(last) < t.interval {
+	last, held := t.last(h)
+	if held != nil && now.Sub(last) < t.interval {
 		return false, func() {}
 	}
-	t.seen[h] = now
-	if len(t.seen) > 10000 {
-		for k, ts := range t.seen {
-			if now.Sub(ts) >= t.interval {
-				delete(t.seen, k)
-			}
-		}
+	if len(t.recent) > 0 &&
+		(now.Sub(t.started) >= t.interval || len(t.recent) >= t.maximum) {
+		t.earlier, t.recent = t.recent, make(map[uint64]time.Time)
 	}
+	if len(t.recent) == 0 {
+		t.started = now
+	}
+	t.recent[h] = now
 	return true, func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		if current, ok := t.seen[h]; ok && current.Equal(now) {
-			if existed {
-				t.seen[h] = last
+		if current, m := t.last(h); m != nil && current.Equal(now) {
+			if held != nil {
+				m[h] = last
 			} else {
-				delete(t.seen, h)
+				delete(m, h)
 			}
 		}
 	}
