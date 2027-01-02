@@ -8,7 +8,8 @@
 ## Introduction
 
 This repository contains the Go implementation of the 51Degrees Pipeline API.
-The Device Detection and IP Intelligence modules in this repository don't use it yet.
+The Device Detection and IP Intelligence modules in this repository use it, and each
+has an on-premise engine that you can add to a Pipeline.
 
 The [specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/README.md)
 is also available on GitHub and is recommended reading if you wish to understand
@@ -106,7 +107,7 @@ device detection, then these are available in this repository's
 | [5. Usage Sharing](../examples/pipeline/5_usage_sharing)              | Shows how to share usage with 51Degrees, configured from an options file. This helps us to keep our products up to date and accurate. |
 | [6. Result Caching](../examples/pipeline/6_caching)                   | Shows how the result caching feature works. |
 | [7. Derived Property](../examples/pipeline/7_derived_property)        | Shows how the Derived Property Element computes a property from properties other elements have produced, with a script held in code, a script file beside the example and the same Pipeline built from a configuration file, and what a script gives when a source property is missing. |
-| [Human Confidence gate](../examples/pipeline/human_confidence_gate) | Shows a Human Confidence gate in front of product pages and a price API, using only the standard library. A holding page gets a sealed value from the cloud, and the server redeems it with the License Key. With `_51DEGREES_GA4_MEASUREMENT_ID` and `_51DEGREES_GA4_API_SECRET` set, the holding page sends its GA4 client ID and session ID with the sealed value, and the server sends the level to GA4 as `derived_humanconfidence` on the page's `fod` event, through the Measurement Protocol. |
+| [Human Confidence gate](../examples/pipeline/human_confidence_gate) | Shows a Human Confidence gate in front of product pages and a price API, using only the standard library. A holding page gets a sealed value from the cloud, and the server redeems it with the License Key. With `_51DEGREES_GA4_MEASUREMENT_ID` and `_51DEGREES_GA4_API_SECRET` set, the holding page sends its GA4 client ID and session ID with the sealed value, and the server sends the level to GA4 as `derived_humanconfidence` on the page's `fod` event, through the Measurement Protocol. With no Resource Key, it says where to create one and ends without an error. |
 | [Human Confidence JA4 gate](../examples/pipeline/human_confidence_ja4_gate) | Shows a Human Confidence gate for a host whose TLS terminator reports the visitor's JA4 and HTTP/2 settings. The server sends them to the cloud, with no holding page. |
 
 Each example is a runnable program in [examples/pipeline](../examples/pipeline), a module of its own that uses
@@ -115,6 +116,16 @@ the published Pipeline module. For example, from that folder:
 ```
 go run ./1_simple_element
 ```
+
+The two Human Confidence gates take their keys from environment variables or as options. An option is used in
+place of its variable, `_51DEGREES_RESOURCE_KEY` or `_51DEGREES_LICENSE_KEY`. The JA4 gate takes `-license-key` only.
+
+```
+go run ./human_confidence_gate -resource-key YOUR_RESOURCE_KEY -license-key YOUR_LICENSE_KEY
+```
+
+Other users of the computer may be able to see the options a program was started with, so use the variables on a
+computer you share.
 
 ## Tests
 
@@ -340,8 +351,10 @@ ours needs to declare the same method.
 
 `FlowData.Close` returns the values of its Element Data to a pool, to be used
 again by a later Flow Data. Call it once the Flow Data and its values are no
-longer needed. After that, a read of the Element Data, or of the Flow Data,
-returns an error that wraps `core.ErrElementDataClosed`, and `AsMap` panics
+longer needed. Keeping a reference to Element Data after Close is not
+supported, so copy the values you want to keep first. After Close, a read of
+the Element Data, or of the Flow Data, returns an error that wraps
+`core.ErrElementDataClosed`, and `AsMap` panics
 with one. The on-premise Device Detection and IP Intelligence data return
 their own `ErrDataFreed`. A reference kept after Close never reads another
 request's values, even while another goroutine closes the Flow Data.

@@ -63,6 +63,9 @@ used:
 ```
 curl -A [User-Agent string] localhost:5151
 ```
+
+To listen on another port, put it in the _51DEGREES_EXAMPLE_HTTP_PORTS
+environment variable.
 */
 
 import (
@@ -226,7 +229,10 @@ func main() {
 	defer manager.Free()
 
 	http.HandleFunc("/", handler)
-	const port = 5151
+	listener, port, err := examples.Listen()
+	if err != nil {
+		log.Fatal(err)
+	}
 	fmt.Printf("Server listening on port: %d\n", port)
-	log.Fatal(http.ListenAndServe(fmt.Sprintf("localhost:%d", port), nil))
+	log.Fatal(http.Serve(listener, nil))
 }

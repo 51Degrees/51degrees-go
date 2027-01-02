@@ -158,10 +158,8 @@ func (g *gate) waitFor(text string) bool {
 	return false
 }
 
-// startGate builds the example in folder and starts it with the
-// environment given, and no other _51DEGREES_ variables. It stops it when
-// the test ends, and fails the test if it wrote an unhandled error.
-func startGate(t *testing.T, folder string, environment ...string) *gate {
+// buildGate builds the example in folder, and returns the program's path.
+func buildGate(t *testing.T, folder string) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), folder)
 	if runtime.GOOS == "windows" {
@@ -170,19 +168,42 @@ func startGate(t *testing.T, folder string, environment ...string) *gate {
 	if output, err := exec.Command("go", "build", "-o", binary, "./"+folder).CombinedOutput(); err != nil {
 		t.Fatalf("building %s: %v\n%s", folder, err, output)
 	}
+	return binary
+}
+
+// withoutVariables returns the environment without _51DEGREES_ variables.
+func withoutVariables() []string {
+	var kept []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(variable), "_51DEGREES_") {
+			kept = append(kept, variable)
+		}
+	}
+	return kept
+}
+
+// startGate starts the example in folder as startGateWithOptions does, with
+// no options.
+func startGate(t *testing.T, folder string, environment ...string) *gate {
+	t.Helper()
+	return startGateWithOptions(t, folder, nil, environment...)
+}
+
+// startGateWithOptions builds the example in folder and starts it with the
+// options and the environment given, and no other _51DEGREES_ variables. It
+// stops it when the test ends, and fails the test if it wrote an unhandled
+// error.
+func startGateWithOptions(t *testing.T, folder string, options []string, environment ...string) *gate {
+	t.Helper()
+	binary := buildGate(t, folder)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 	listener.Close()
-	cmd := exec.Command(binary)
-	for _, variable := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(variable), "_51DEGREES_") {
-			cmd.Env = append(cmd.Env, variable)
-		}
-	}
-	cmd.Env = append(cmd.Env, "_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
+	cmd := exec.Command(binary, options...)
+	cmd.Env = append(withoutVariables(), "_51DEGREES_EXAMPLE_HTTP_PORTS="+port)
 	cmd.Env = append(cmd.Env, environment...)
 	reader, writer := io.Pipe()
 	cmd.Stdout, cmd.Stderr = writer, writer

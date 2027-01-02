@@ -23,6 +23,7 @@ package main
 
 import (
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -58,9 +59,11 @@ type fakeCloud struct {
 	redeemForm  url.Values
 	redeemHead  http.Header
 	redeemCalls int
-	// jsonCalls counts calls to the JSON path, which the example never
-	// makes.
+	// jsonCalls counts calls to the JSON path, which the example makes only
+	// where the key has no HumanConfidence. jsonBody, where set, is the
+	// answer.
 	jsonCalls int
+	jsonBody  string
 }
 
 func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
@@ -87,6 +90,10 @@ func newFakeCloud(t *testing.T, properties ...string) *fakeCloud {
 		cloud.mu.Lock()
 		cloud.jsonCalls++
 		cloud.mu.Unlock()
+		if cloud.jsonBody != "" {
+			io.WriteString(w, cloud.jsonBody)
+			return
+		}
 		http.Error(w, "not expected", http.StatusTeapot)
 	})
 	mux.HandleFunc("/api/v4/hc/redeem", func(w http.ResponseWriter, r *http.Request) {
@@ -416,7 +423,7 @@ func TestRedeemWhenTheCloudFailsGivesMedium(t *testing.T) {
 	example := startExample(t, cloud)
 	browser := visitor(t)
 	openPage(t, browser, example)
-	if got := humanCheck(t, browser, example, "sealed-High", nil); got != (answer{"Medium", "HTTP 500 with no JSON answer"}) {
+	if got := humanCheck(t, browser, example, "sealed-High", nil); got != (answer{"Medium", "HTTP 500"}) {
 		t.Errorf("a failed call gives %+v", got)
 	}
 	cloud.mu.Lock()
@@ -452,6 +459,49 @@ func TestMissingPropertyLinksToContactUs(t *testing.T) {
 	if !strings.Contains(contactUs, "utm_campaign=51degrees-go") ||
 		!strings.Contains(contactUs, "utm_content=human-confidence") {
 		t.Errorf("the contact link is not tagged, %s", contactUs)
+	}
+}
+
+// Where the key has no HumanConfidence, the console and the page give the
+// message the Property has in place of a value, being the cloud's own reason
+// where the answer gives one.
+func TestMissingPropertyShowsWhyItHasNoValue(t *testing.T) {
+	for _, test := range []struct{ name, body, message string }{
+		{"the answer holds it as null", `{"derived":{"humanconfidence":null,` +
+			`"humanconfidencenullreason":"Not with <this> key."}}`,
+			"Not with <this> key."},
+		{"the answer leaves it out", `{"device":{"ismobile":true}}`,
+			"your resource key does not include access to this property"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cloud := newFakeCloud(t, "BrowserName")
+			cloud.jsonBody = test.body
+			var console strings.Builder
+			e, err := newExample(cloud.config(), cloud.server.Client(), &console)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			example := httptest.NewServer(e)
+			defer example.Close()
+			response, err := http.Get(example.URL + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(console.String(), test.message) {
+				t.Errorf("the console does not give the message:\n%s", console.String())
+			}
+			if body := readBody(t, response); !strings.Contains(body,
+				html.EscapeString(test.message)) {
+				t.Error("the page does not give the message")
+			}
+			cloud.mu.Lock()
+			defer cloud.mu.Unlock()
+			if cloud.jsonCalls != 1 {
+				t.Errorf("the example called the JSON path %d times, want once",
+					cloud.jsonCalls)
+			}
+		})
 	}
 }
 

@@ -14,7 +14,7 @@ The test `TestEveryVariableHasA51DegreesName` in [`common/variable_names_test.go
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, in place of the free Lite file | The IP Intelligence and mixed examples, the IP Intelligence tests, and the performance tests |
 | `_51DEGREES_EVIDENCE_YAML` | The path of a YAML evidence file, in place of the free evidence file | The on-premise examples and their tests |
 | `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one | The Cloud Request Engine, the 51Did client, and the Human Confidence client, when `SetEndpoint` is not used, and the Human Confidence examples |
-| `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on, 5151 unless set. The first is used when there are several, separated by commas | The two Human Confidence gate examples, and their tests |
+| `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on, 5151 unless set. The first is used when there are several, separated by commas | The two Human Confidence gate examples, the Device Detection `web` and `uach` examples, and their tests |
 | `_51DEGREES_JA4_HEADER` | The name of the request header that holds the visitor's JA4, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
 | `_51DEGREES_H2_HEADER` | The name of the request header that holds the visitor's HTTP/2 settings, set by your TLS terminator or load balancer | The Human Confidence JA4 gate example, and its tests |
 | `_51DEGREES_GA4_MEASUREMENT_ID` | Your GA4 measurement ID, `G-...`. With `_51DEGREES_GA4_API_SECRET` set too, the server sends the Human Confidence level to Google Analytics | The Human Confidence gate example, and its tests |

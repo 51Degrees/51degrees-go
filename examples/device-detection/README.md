@@ -37,7 +37,7 @@ go env -w CGO_ENABLED=1
 ## Examples
 
 - All examples under `dd` / `onpremise` directories are console program examples and are run using `go run`.
-- Example under the `web` and `uach` directories are Go web applications that can also be run using `go run`.
+- Example under the `web` and `uach` directories are Go web applications that can also be run using `go run`. Each listens on port 5151, or on the port `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
 - The examples under `cloud` are console programs that call the 51Degrees cloud service. Run each with `go run .` from its own folder, because `getting_started` reads the options file `getting_started.json` from the folder it runs in.
 
 Below is a table that describes the examples:
